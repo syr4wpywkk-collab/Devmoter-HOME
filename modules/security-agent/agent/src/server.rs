@@ -3,6 +3,8 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_HEAD: u64 = 8 * 1024;
@@ -111,9 +113,28 @@ pub fn bind(addr: SocketAddr) -> Result<TcpListener, String> {
     TcpListener::bind(addr).map_err(|e| e.to_string())
 }
 
-pub fn serve(listener: TcpListener, token: &str, posture: &dyn Fn() -> String) {
+const MAX_CONNECTIONS: usize = 32;
+
+/// Each connection is handled on its own thread, so a client that connects
+/// and sends nothing cannot stall other requests until its read timeout.
+/// Connections beyond `MAX_CONNECTIONS` are closed immediately.
+pub fn serve(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String + Send + Sync>) {
+    let token: Arc<str> = Arc::from(token);
+    let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
-        let _ = handle(stream, token, posture);
+        if active.fetch_add(1, Ordering::SeqCst) >= MAX_CONNECTIONS {
+            active.fetch_sub(1, Ordering::SeqCst);
+            drop(stream);
+            continue;
+        }
+        let (token, posture, slot) = (token.clone(), posture.clone(), active.clone());
+        let spawned = std::thread::Builder::new().name("posture-conn".into()).spawn(move || {
+            let _ = handle(stream, &token, posture.as_ref());
+            slot.fetch_sub(1, Ordering::SeqCst);
+        });
+        if spawned.is_err() {
+            active.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
