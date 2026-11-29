@@ -94,8 +94,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 .or_else(|_| format!("[{host}]:{port}").parse())
                 .map_err(|_| "invalid --host/--port".to_string())?;
             let listener = server::bind(addr)?;
-            eprintln!("Security Agent posture API on http://{addr} (read-only)");
-            server::serve(listener, &posture_json);
+            let token = server::ensure_token(&state_dir()).map_err(|e| format!("api token: {e}"))?;
+            eprintln!(
+                "Security Agent posture API on http://{addr} (read-only; token in {})",
+                state_dir().join("api-token").display()
+            );
+            server::serve(listener, &token, &posture_json);
             Ok(())
         }
         Some("status") => {

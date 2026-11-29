@@ -1,6 +1,6 @@
 use devmoter_security::adapters::{self, Runner};
 use devmoter_security::posture::{self, AuditState, ScanReport, POSTURE_VERSION};
-use devmoter_security::server::{self, route};
+use devmoter_security::server;
 use dsa_core::detection::Coverage;
 use std::cell::RefCell;
 use std::os::unix::process::ExitStatusExt;
@@ -187,6 +187,19 @@ fn posture_report_roundtrip_and_audit_state() {
 #[test]
 fn server_is_read_only_and_loopback_only() {
     let body = || r#"{"x":1}"#.to_string();
+    const TOKEN: &str = "0123456789abcdef0123456789abcdef";
+    let route = |m: &str, p: &str, h: Option<&str>, b: &dyn Fn() -> String| server::route(m, p, h, Some("Bearer 0123456789abcdef0123456789abcdef"), TOKEN, b);
+    assert_eq!(server::route("GET", "/v1/posture", Some("127.0.0.1"), None, TOKEN, &body).status, 401);
+    assert_eq!(
+        server::route("GET", "/v1/posture", Some("127.0.0.1"), Some("Bearer wrong"), TOKEN, &body).status,
+        401
+    );
+    assert_eq!(
+        server::route("GET", "/v1/posture", Some("127.0.0.1"), Some("Bearer "), "", &body).status,
+        401,
+        "empty token never matches"
+    );
+    assert_eq!(server::route("GET", "/v1/health", Some("127.0.0.1"), None, TOKEN, &body).status, 200);
     assert_eq!(route("GET", "/v1/posture", Some("127.0.0.1:8795"), &body).status, 200);
     assert_eq!(route("GET", "/v1/health", Some("localhost:8795"), &body).status, 200);
     assert_eq!(route("GET", "/v1/health", Some("[::1]:8795"), &body).status, 200);
@@ -206,13 +219,33 @@ fn server_answers_over_tcp() {
     use std::io::{Read, Write};
     let l = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
     let addr = l.local_addr().unwrap();
-    std::thread::spawn(move || server::serve(l, &|| r#"{"ok":1}"#.to_string()));
+    let dir = std::env::temp_dir().join(format!("dsa-tok-{}", dsa_core::crypto::random_id("t").unwrap()));
+    let token = server::ensure_token(&dir).unwrap();
+    assert_eq!(server::ensure_token(&dir).unwrap(), token, "token is stable across restarts");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(dir.join("api-token")).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let t2 = token.clone();
+    std::thread::spawn(move || server::serve(l, &t2, &|| r#"{"ok":1}"#.to_string()));
     let mut s = std::net::TcpStream::connect(addr).unwrap();
-    write!(s, "GET /v1/posture HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port()).unwrap();
+    write!(
+        s,
+        "GET /v1/posture HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {token}\r\n\r\n",
+        addr.port()
+    )
+    .unwrap();
     let mut out = String::new();
     s.read_to_string(&mut out).unwrap();
     assert!(out.starts_with("HTTP/1.1 200"), "{out}");
     assert!(out.contains("Cache-Control: no-store") && out.ends_with(r#"{"ok":1}"#));
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(s, "GET /v1/posture HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 401"), "{out}");
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 #[test]

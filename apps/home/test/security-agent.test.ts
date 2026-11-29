@@ -3,6 +3,13 @@ import assert from "node:assert/strict";
 import { assess, fetchAgentReport, parseAgentPosture } from "../server/security-agent.ts";
 import { securityPosture } from "../server/security.ts";
 import type { HomeRuntime } from "@devmoter/contracts";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+
+const tokenDir = mkdtempSync(path.join(tmpdir(), "home-sec-"));
+const TOKEN = "0123456789abcdef0123456789abcdef";
+writeFileSync(path.join(tokenDir, "api-token"), `${TOKEN}\n`);
 
 const runtime: HomeRuntime = { version: "0", startedAt: "", bind: { host: "127.0.0.1", port: 1, loopbackOnly: true }, telemetry: "disabled" };
 
@@ -59,16 +66,22 @@ test("agent URL must be loopback; failures are unreachable, never ok", async () 
   assert.deepEqual(await fetchAgentReport({ DEVMOTER_HOME_SECURITY_URL: "http://192.168.1.5:8795" }, spy), { agent: "unreachable" });
   assert.deepEqual(await fetchAgentReport({ DEVMOTER_HOME_SECURITY_URL: "http://user:pw@127.0.0.1:8795" }, spy), { agent: "unreachable" });
   assert.equal(called, false, "non-loopback targets are never contacted");
-  const env = { DEVMOTER_HOME_SECURITY_URL: "http://127.0.0.1:8795" };
+  assert.deepEqual(await fetchAgentReport({ DEVMOTER_HOME_SECURITY_URL: "http://127.0.0.1:8795", DEVMOTER_HOME_SECURITY_TOKEN_FILE: path.join(tokenDir, "missing") }, spy), { agent: "unreachable" });
+  assert.equal(called, false, "without the token nothing is contacted");
+  const env = { DEVMOTER_HOME_SECURITY_URL: "http://127.0.0.1:8795", DEVMOTER_HOME_SECURITY_TOKEN_FILE: path.join(tokenDir, "api-token") };
   assert.deepEqual(await fetchAgentReport(env, async () => new Response("nope", { status: 500 })), { agent: "unreachable" });
   assert.deepEqual(await fetchAgentReport(env, async () => new Response("{bad json")), { agent: "unreachable" });
   assert.deepEqual(await fetchAgentReport(env, async () => new Response("x".repeat(600 * 1024))), { agent: "unreachable" });
   let seen: URL | null = null;
-  const ok = await fetchAgentReport(env, async (url) => {
+  let auth = "";
+  const ok = await fetchAgentReport(env, async (url, init) => {
     seen = url;
+    auth = init.headers.authorization ?? "";
     return new Response(JSON.stringify(posture([scanned("ast_grep")])));
   });
   assert.equal(String(seen), "http://127.0.0.1:8795/v1/posture");
+  assert.equal(auth, `Bearer ${TOKEN}`);
+  assert.ok(ok.agent === "connected" && !JSON.stringify(ok).includes(TOKEN), "token never leaves the server");
   assert.equal(ok.agent, "connected");
 });
 

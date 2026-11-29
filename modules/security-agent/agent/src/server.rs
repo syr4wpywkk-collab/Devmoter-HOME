@@ -27,8 +27,16 @@ pub struct Response {
     pub body: String,
 }
 
-/// Pure request router, so it can be tested without sockets.
-pub fn route(method: &str, path: &str, host: Option<&str>, posture: &dyn Fn() -> String) -> Response {
+fn bearer_ok(authorization: Option<&str>, token: &str) -> bool {
+    authorization
+        .and_then(|v| v.trim().strip_prefix("Bearer "))
+        .is_some_and(|t| !token.is_empty() && dsa_core::crypto::constant_time_eq(t.trim().as_bytes(), token.as_bytes()))
+}
+
+/// Pure request router, so it can be tested without sockets. `/v1/posture`
+/// needs the owner-only API token: loopback alone does not identify the OS
+/// user, and other local accounts must not read scan results.
+pub fn route(method: &str, path: &str, host: Option<&str>, authorization: Option<&str>, token: &str, posture: &dyn Fn() -> String) -> Response {
     let json = |status, body: &str| Response {
         status,
         body: body.to_string(),
@@ -41,7 +49,8 @@ pub fn route(method: &str, path: &str, host: Option<&str>, posture: &dyn Fn() ->
     }
     match path.split('?').next().unwrap_or("") {
         "/v1/health" => json(200, &format!(r#"{{"ok":true,"version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
-        "/v1/posture" => json(200, &posture()),
+        "/v1/posture" if bearer_ok(authorization, token) => json(200, &posture()),
+        "/v1/posture" => json(401, r#"{"error":"unauthorized"}"#),
         _ => json(404, r#"{"error":"not-found"}"#),
     }
 }
@@ -49,6 +58,7 @@ pub fn route(method: &str, path: &str, host: Option<&str>, posture: &dyn Fn() ->
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
+        401 => "Unauthorized",
         404 => "Not Found",
         405 => "Method Not Allowed",
         421 => "Misdirected Request",
@@ -56,7 +66,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn handle(stream: TcpStream, posture: &dyn Fn() -> String) -> std::io::Result<()> {
+fn handle(stream: TcpStream, token: &str, posture: &dyn Fn() -> String) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD));
@@ -65,6 +75,7 @@ fn handle(stream: TcpStream, posture: &dyn Fn() -> String) -> std::io::Result<()
     let mut parts = request_line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     let mut host = None;
+    let mut authorization = None;
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
@@ -73,10 +84,12 @@ fn handle(stream: TcpStream, posture: &dyn Fn() -> String) -> std::io::Result<()
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("host") {
                 host = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("authorization") {
+                authorization = Some(v.trim().to_string());
             }
         }
     }
-    let r = route(&method, &path, host.as_deref(), posture);
+    let r = route(&method, &path, host.as_deref(), authorization.as_deref(), token, posture);
     let body = if method == "HEAD" { "" } else { r.body.as_str() };
     let mut stream = stream;
     write!(
@@ -98,8 +111,31 @@ pub fn bind(addr: SocketAddr) -> Result<TcpListener, String> {
     TcpListener::bind(addr).map_err(|e| e.to_string())
 }
 
-pub fn serve(listener: TcpListener, posture: &dyn Fn() -> String) {
+pub fn serve(listener: TcpListener, token: &str, posture: &dyn Fn() -> String) {
     for stream in listener.incoming().flatten() {
-        let _ = handle(stream, posture);
+        let _ = handle(stream, token, posture);
     }
+}
+
+/// Reads the API token from `<state>/api-token`, creating it (0600) once.
+pub fn ensure_token(state: &std::path::Path) -> std::io::Result<String> {
+    let path = state.join("api-token");
+    if let Ok(t) = std::fs::read_to_string(&path) {
+        if t.trim().len() >= 32 {
+            return Ok(t.trim().to_string());
+        }
+    }
+    std::fs::create_dir_all(state)?;
+    let token = dsa_core::crypto::hex(&dsa_core::crypto::random_bytes::<32>().map_err(|e| std::io::Error::other(e.to_string()))?);
+    let tmp = state.join(format!("api-token.{}.tmp", std::process::id()));
+    {
+        let mut opts = std::fs::OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
+        let mut f = opts.open(&tmp)?;
+        f.write_all(token.as_bytes())?;
+    }
+    std::fs::rename(tmp, &path)?;
+    Ok(token)
 }

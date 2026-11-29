@@ -9,10 +9,14 @@ import {
   type SecurityPosture,
   type SecurityScanSummary
 } from "@devmoter/contracts";
+import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
 import { parseLoopbackUrl } from "./loopback.ts";
 import type { Fetcher } from "./module-status.ts";
 
 export const SECURITY_URL_ENV = "DEVMOTER_HOME_SECURITY_URL";
+export const SECURITY_TOKEN_FILE_ENV = "DEVMOTER_HOME_SECURITY_TOKEN_FILE";
 const MAX_POSTURE_BYTES = 512 * 1024;
 const MAX_FINDINGS = 50;
 const SAFE_TEXT = /[\u0000-\u001f\u007f]/g;
@@ -122,6 +126,17 @@ async function readCapped(response: Response): Promise<string | null> {
   return Buffer.concat(chunks).toString("utf8");
 }
 
+/** The agent's owner-only API token (`devmoter-security serve` creates it). Never sent to the UI. */
+async function readToken(env: NodeJS.ProcessEnv): Promise<string | null> {
+  const file = env[SECURITY_TOKEN_FILE_ENV] || path.join(env.HOME || homedir(), ".devmoter", "security", "api-token");
+  try {
+    const token = (await readFile(file, "utf8")).trim();
+    return /^[0-9a-f]{32,128}$/.test(token) ? token : null;
+  } catch {
+    return null;
+  }
+}
+
 export type AgentResult = { agent: "not-connected" } | { agent: "unreachable" } | { agent: "connected"; report: SecurityAgentReport };
 
 /** Reads the posture from a loopback Security Agent. GET only, no credentials. */
@@ -130,11 +145,13 @@ export async function fetchAgentReport(env: NodeJS.ProcessEnv, fetcher: Fetcher 
   if (!configured) return { agent: "not-connected" };
   const base = parseLoopbackUrl(configured);
   if (!base) return { agent: "unreachable" };
+  const token = await readToken(env);
+  if (!token) return { agent: "unreachable" };
   try {
     const response = await fetcher(new URL("/v1/posture", base), {
       signal: AbortSignal.timeout(timeoutMs),
       redirect: "manual",
-      headers: { accept: "application/json" }
+      headers: { accept: "application/json", authorization: `Bearer ${token}` }
     });
     if (!response.ok) {
       await response.body?.cancel();
