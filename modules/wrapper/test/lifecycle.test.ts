@@ -31,7 +31,9 @@ test("simple wrapper: generate, start, serve with CSP, stop, export, delete", as
     assert.equal(config.framed, true);
     assert.equal((await fetch(`${url}__wrapper/data/bookmarks`)).status, 404, "no backend, no data API");
     assert.equal((await fetch(`${url}..%2f..%2fapp.json`)).status, 404);
-    assert.equal(service.getApp(id).app.workflow.find((s) => s.id === "smoke")?.status, "done");
+    const workflow = service.getApp(id).app.workflow;
+    assert.equal(workflow.find((s) => s.id === "terms")?.status, "attention", "a terms link is a notice, not a stop");
+    assert.equal(workflow.find((s) => s.id === "smoke")?.status, "done");
     await service.stop(id);
     await assert.rejects(fetch(url));
     assert.equal(service.getApp(id).app.status, "stopped");

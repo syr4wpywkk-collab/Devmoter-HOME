@@ -7,7 +7,7 @@ import { ActivityLog } from "./activity.ts";
 import { directorySize, listFiles, readJson, resolveInside, writeFiles, writeJsonAtomic } from "./fs-util.ts";
 import { analyzeService, type AnalysisReport } from "./analyzer/analyze.ts";
 import { DEFAULT_WEIGHTS, proposeArchitecture, type ArchitectureProposal, type ArchitectureRequest, type Weights } from "./architecture/engine.ts";
-import { detectHost, type HostCapabilities } from "./build/host.ts";
+import { androidToolchain, detectHost, type HostCapabilities } from "./build/host.ts";
 import { runSandboxed } from "./build/sandbox.ts";
 import { parseCreateAppInput, InputError, type CreateAppInput } from "./input.ts";
 import { buildManifest, manifestHash, slugify } from "./manifest/create.ts";
@@ -56,6 +56,15 @@ export interface AppRecord {
   apiSkipped: { method: string; path: string; reason: string }[];
   quarantine: { reason: string; at: string } | null;
   workflow: WorkflowStep[];
+  artifacts?: ArtifactRecord[];
+}
+
+export interface ArtifactRecord {
+  name: string;
+  kind: "apk" | "ios-project";
+  build: string;
+  at: string;
+  bytes: number;
 }
 
 export interface AppView extends AppRecord {
@@ -73,6 +82,7 @@ export interface ServiceOptions {
   host?: HostCapabilities;
   sandboxAvailable?: () => boolean;
   buildCheck?: BuildCheck;
+  apkRunner?: typeof runSandboxed;
   env?: NodeJS.ProcessEnv;
 }
 
@@ -98,6 +108,7 @@ export class WrapperService {
   private readonly fetcher: typeof safeFetch;
   private readonly hostOverride: HostCapabilities | undefined;
   private readonly buildCheck: BuildCheck;
+  private readonly apkRunner: typeof runSandboxed;
   private readonly env: NodeJS.ProcessEnv;
   private readonly sandboxAvailable: () => boolean;
   private readonly busy = new Set<string>();
@@ -114,6 +125,7 @@ export class WrapperService {
     this.sandboxAvailable = options.sandboxAvailable ?? (() => this.host().sandbox.bubblewrap);
     this.deployer = new LocalDeployer({ portRange: config.appPortRange, sandboxAvailable: this.sandboxAvailable });
     this.buildCheck = options.buildCheck ?? ((dir, manifest) => this.defaultBuildCheck(dir, manifest));
+    this.apkRunner = options.apkRunner ?? runSandboxed;
   }
 
   host(): HostCapabilities {
@@ -155,8 +167,12 @@ export class WrapperService {
   private view(record: AppRecord, manifest: ApplicationManifest): AppView {
     const dir = this.appDir(record.id);
     const approved = readJson<ApplicationManifest | null>(path.join(dir, "approved-manifest.json"), null);
+    // Records from before the terms step became a notice may still say "blocked".
+    const workflow = record.workflow.map((s) => (s.id === "terms" && s.status === "blocked" ? { ...s, status: "attention" as StepStatus } : s));
     return {
       ...record,
+      artifacts: record.artifacts ?? [],
+      workflow,
       status: this.status(record),
       running: this.deployer.get(record.id),
       pendingEscalations: record.approvedHash === record.manifestHash ? [] : permissionEscalations(approved, manifest),
@@ -220,7 +236,7 @@ export class WrapperService {
       record.analysis = await analyzeService(input.url, { allowPrivateNetwork: input.allowPrivateNetwork }, this.fetcher);
       setStep(record, "analysis", record.analysis.error ? "failed" : "done", record.analysis.error ?? `HTTP ${record.analysis.status}`);
       setStep(record, "terms", record.analysis.termsLinks.length ? "attention" : "skipped",
-        record.analysis.termsLinks.length ? `利用規約を確認してください: ${record.analysis.termsLinks[0]}` : "規約リンクは見つからなかった。対象サービスの規約は利用者が確認する");
+        record.analysis.termsLinks.length ? `注意: 利用規約の確認は利用者の責任です（処理は続行）: ${record.analysis.termsLinks[0]}` : "規約リンクは見つからなかった。対象サービスの規約は利用者の責任で確認する");
     } else {
       setStep(record, "analysis", "skipped", "URL なし");
       setStep(record, "terms", "skipped", "URL なし");
@@ -229,7 +245,7 @@ export class WrapperService {
     if (input.apiSpecUrl) {
       try {
         const spec = await this.fetcher(input.apiSpecUrl, { allowPrivateNetwork: input.allowPrivateNetwork, maxBytes: 2 * 1024 * 1024, accept: "application/json" });
-        const parsed = parseOpenApi(JSON.parse(spec.body), spec.finalUrl);
+        const parsed = parseOpenApi(JSON.parse(spec.body), spec.finalUrl, input.apiBaseUrl);
         operations = parsed.operations;
         record.apiSkipped = parsed.skipped;
         if (!input.apiBaseUrl && parsed.baseUrl) input.apiBaseUrl = parsed.baseUrl;
@@ -517,8 +533,63 @@ export class WrapperService {
     return { file, name, bytes: data.length };
   }
 
+  /**
+   * Debug APK from the approved build's Android project. Gradle runs in bubblewrap: the project copy is the only
+   * writable tree besides the Gradle/Android caches, the SDK is read-only, and the network is used for Maven downloads.
+   */
+  async buildApk(id: string): Promise<{ app: AppView; artifact: ArtifactRecord }> {
+    const { record, manifest } = this.load(id);
+    if (record.quarantine) throw new RefusedError(`quarantined: ${record.quarantine.reason}`, 423);
+    if (!record.currentBuild) throw new RefusedError("build the app first", 409);
+    const build = record.builds.find((b) => b.id === record.currentBuild);
+    if (!build || build.manifestHash !== record.approvedHash) throw new RefusedError("the current build does not match the approved manifest; rebuild", 409);
+    const project = path.join(this.appDir(id), "builds", record.currentBuild, "mobile", "android");
+    if (!fs.existsSync(project)) throw new RefusedError("this build has no Android project; add the Android platform and rebuild", 409);
+    const toolchain = androidToolchain();
+    if (toolchain.missing.length) throw new RefusedError(`APK cannot be built on this host: missing ${toolchain.missing.join(", ")}`, 412);
+    if (this.busy.has(id)) throw new RefusedError("another operation is running for this app", 409);
+    this.busy.add(id);
+    const work = path.join(this.appDir(id), "work", `android-${Date.now()}`);
+    try {
+      fs.mkdirSync(path.dirname(work), { recursive: true, mode: 0o700 });
+      fs.cpSync(project, work, { recursive: true });
+      const gradleHome = path.join(this.config.dataDir, "cache", "gradle");
+      const androidUser = path.join(this.config.dataDir, "cache", "android-user");
+      for (const d of [gradleHome, androidUser]) fs.mkdirSync(d, { recursive: true, mode: 0o700 });
+      const gradleRoot = path.dirname(path.dirname(toolchain.gradle!));
+      const roBinds = [toolchain.sdk!, gradleRoot, ...(toolchain.javaHome!.startsWith("/usr/") ? [] : [toolchain.javaHome!])];
+      const result = await this.apkRunner(toolchain.gradle!, ["--no-daemon", "--console=plain", "assembleDebug"], work,
+        { timeoutMs: 20 * 60_000, memoryBytes: 0, cpuSeconds: 4 * 3600, maxOutputBytes: 64 * 1024, maxFileBytes: 1024 ** 3 },
+        { writableWork: true, shareNet: true, roBinds, rwBinds: [gradleHome, androidUser],
+          env: { JAVA_HOME: toolchain.javaHome!, ANDROID_HOME: toolchain.sdk!, ANDROID_SDK_ROOT: toolchain.sdk!, GRADLE_USER_HOME: gradleHome, ANDROID_USER_HOME: androidUser, PATH: `${toolchain.javaHome}/bin:/usr/bin:/bin`, LANG: "C.UTF-8" } });
+      const logDir = path.join(this.appDir(id), "logs");
+      fs.mkdirSync(logDir, { recursive: true, mode: 0o700 });
+      fs.writeFileSync(path.join(logDir, "apk-build.log"), result.output, { mode: 0o600 });
+      const apk = path.join(work, "app", "build", "outputs", "apk", "debug", "app-debug.apk");
+      if (!result.ran || result.exitCode !== 0 || !fs.existsSync(apk)) {
+        const reason = result.refusedReason ?? (result.timedOut ? "Gradle timed out" : `Gradle failed (exit ${result.exitCode})`);
+        const tail = result.output.trim().split("\n").slice(-12).join("\n");
+        this.activity.record("apk", id, reason, result.ran ? "failed" : "refused");
+        throw new RefusedError(`${reason}${tail ? `\n${tail}` : ""}`, result.ran ? 422 : 412);
+      }
+      const name = `${id}-${record.currentBuild}-debug.apk`;
+      const dest = path.join(this.exportsDir(), name);
+      fs.copyFileSync(apk, dest);
+      fs.chmodSync(dest, 0o600);
+      const artifact: ArtifactRecord = { name, kind: "apk", build: record.currentBuild, at: new Date().toISOString(), bytes: fs.statSync(dest).size };
+      const latest = this.load(id).record;
+      latest.artifacts = [artifact, ...(latest.artifacts ?? []).filter((a) => a.name !== name)].slice(0, 10);
+      this.save(latest);
+      this.activity.record("apk", id, `${name} (${artifact.bytes} bytes)`, "ok");
+      return { app: this.view(latest, manifest), artifact };
+    } finally {
+      fs.rmSync(work, { recursive: true, force: true });
+      this.busy.delete(id);
+    }
+  }
+
   exportFile(name: string): string {
-    if (!/^[a-z0-9-]+-(source|backup)\.tar\.gz$/.test(name)) throw new RefusedError("invalid export name", 400);
+    if (!/^[a-z0-9-]+-((source|backup|ios)\.tar\.gz|debug\.apk)$/.test(name)) throw new RefusedError("invalid export name", 400);
     const file = resolveInside(this.exportsDir(), name);
     if (!fs.existsSync(file)) throw new RefusedError("export not found", 404);
     return file;

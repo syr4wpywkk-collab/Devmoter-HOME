@@ -19,7 +19,7 @@ export type GenerationMode = (typeof GENERATION_MODES)[number];
 /** Modes the current generator can produce. The rest are designed but refused. */
 export const IMPLEMENTED_MODES: readonly GenerationMode[] = ["simple-wrapper", "enhanced-wrapper", "api-native"];
 
-export const OUTPUT_TARGETS = ["pwa", "tauri", "electron"] as const;
+export const OUTPUT_TARGETS = ["pwa", "tauri", "electron", "android"] as const;
 export type OutputTarget = (typeof OUTPUT_TARGETS)[number];
 
 export const PERMISSIONS = [

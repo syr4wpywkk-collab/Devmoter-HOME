@@ -123,7 +123,7 @@ export function createWrapperServer(service: WrapperService): WrapperServer {
     }
     if (a === "exports" && id && method === "GET") {
       const file = service.exportFile(id);
-      res.writeHead(200, { "content-type": "application/gzip", "content-disposition": `attachment; filename="${id}"`, "cache-control": "no-store" });
+      res.writeHead(200, { "content-type": id.endsWith(".apk") ? "application/vnd.android.package-archive" : "application/gzip", "content-disposition": `attachment; filename="${id}"`, "cache-control": "no-store" });
       fs.createReadStream(file).pipe(res);
       return;
     }
@@ -161,6 +161,7 @@ export function createWrapperServer(service: WrapperService): WrapperServer {
       case "release": return json(res, 200, service.release(id));
       case "export": { const r = service.exportSource(id); return json(res, 200, { name: r.name, bytes: r.bytes, files: r.files }); }
       case "backup": { const r = service.backup(id); return json(res, 200, { name: r.name, bytes: r.bytes }); }
+      case "apk": return json(res, 200, await service.buildApk(id));
       default: throw new HttpError(404, "not found");
     }
   }

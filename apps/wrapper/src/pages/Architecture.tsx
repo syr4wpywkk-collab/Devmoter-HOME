@@ -58,6 +58,8 @@ export function Architecture({ boot, apps }: Shared) {
               <h3>総合スコア</h3>
               <ScoreBars data={proposal.runtimes.map((r) => ({ label: r.name, value: r.total, muted: !r.eligible }))} />
               {proposal.runtimes.filter((r) => !r.eligible).map((r) => <p key={r.id} className="muted">{r.name}: {r.ineligibleReason}</p>)}
+              <h3>評価軸ごとの素点（1〜5）</h3>
+              <p className="muted">重みは上の総合スコアに反映されます。この図は各形式の素点です。</p>
               <Radar axes={labels} series={proposal.runtimes.map((r) => ({ name: r.name, values: boot.criteria.map((c) => r.scores[c.id]) }))} />
               <table className="kv"><tbody>
                 <tr><th scope="row">選択</th><td>{proposal.selected.join(" / ")}</td></tr>

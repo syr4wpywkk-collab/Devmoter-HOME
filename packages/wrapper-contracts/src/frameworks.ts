@@ -8,7 +8,7 @@ export type FrameworkCategory = "frontend" | "desktop" | "mobile" | "backend" | 
 export type FrameworkId =
   | "vanilla-ts" | "react" | "vue" | "svelte" | "existing-webview"
   | "pwa" | "tauri" | "electron"
-  | "capacitor" | "react-native"
+  | "android" | "capacitor" | "react-native"
   | "node" | "hono" | "fastify" | "fastapi" | "axum"
   | "sqlite" | "postgresql" | "duckdb" | "valkey";
 
@@ -41,6 +41,7 @@ export const FRAMEWORKS: readonly FrameworkEntry[] = Object.freeze([
   { id: "pwa", name: "Progressive Web App", category: "desktop", license: "n/a (web standard)", mitCompatible: true, source: "https://www.w3.org/TR/appmanifest/", licenseCheckedAt: "2026-11-30", targets: ["web", "linux", "windows", "macos", "android"], toolchain: [], generator: "implemented" },
   { id: "tauri", name: "Tauri 2", category: "desktop", license: "MIT OR Apache-2.0", mitCompatible: true, licenseNote: "Dual licensed; Wrapper uses it under MIT. Bundled system WebView (WebKitGTK/WebView2/WKWebView) keeps its own license.", source: "https://github.com/tauri-apps/tauri", licenseCheckedAt: "2026-11-30", targets: ["linux", "windows", "macos", "android", "ios"], toolchain: ["cargo", "rustc"], generator: "export-only" },
   { id: "electron", name: "Electron", category: "desktop", license: "MIT", mitCompatible: true, licenseNote: "Ships Chromium; redistributed binaries carry Chromium's third-party notices (LICENSES.chromium.html).", source: "https://github.com/electron/electron", licenseCheckedAt: "2026-11-30", targets: ["linux", "windows", "macos"], toolchain: ["node"], generator: "export-only" },
+  { id: "android", name: "Android WebView (Gradle)", category: "mobile", license: "Apache-2.0", mitCompatible: true, licenseNote: "Android Gradle Plugin and the platform WebView are Apache-2.0 (AOSP); the generated project vendors no third-party code.", source: "https://developer.android.com/build", licenseCheckedAt: "2026-11-30", targets: ["android"], toolchain: ["java", "gradle"], generator: "export-only" },
   { id: "capacitor", name: "Capacitor", category: "mobile", license: "MIT", mitCompatible: true, source: "https://github.com/ionic-team/capacitor", licenseCheckedAt: "2026-11-30", targets: ["android", "ios", "web"], toolchain: ["node"], generator: "planned" },
   { id: "react-native", name: "React Native", category: "mobile", license: "MIT", mitCompatible: true, source: "https://github.com/facebook/react-native", licenseCheckedAt: "2026-11-30", targets: ["android", "ios"], toolchain: ["node"], generator: "planned" },
   { id: "node", name: "Node.js (built-in http)", category: "backend", license: "MIT", mitCompatible: true, source: "https://github.com/nodejs/node", licenseCheckedAt: "2026-11-30", targets: ["linux", "windows", "macos"], toolchain: ["node"], generator: "implemented" },

@@ -1,5 +1,34 @@
 import { spawnSync } from "node:child_process";
+import fs from "node:fs";
+import path from "node:path";
 import { arch, platform } from "node:os";
+
+export interface AndroidToolchain {
+  sdk: string | null;
+  gradle: string | null;
+  javaHome: string | null;
+  missing: string[];
+}
+
+function onPath(cmd: string): string | null {
+  for (const dir of (process.env.PATH ?? "").split(path.delimiter)) {
+    const file = path.join(dir, cmd);
+    try { if (fs.statSync(file).isFile()) return fs.realpathSync(file); } catch { /* next */ }
+  }
+  return null;
+}
+
+/** JDK 17 + Android SDK + Gradle, found via ANDROID_HOME / DEVMOTER_GRADLE / JAVA_HOME or PATH. */
+export function androidToolchain(): AndroidToolchain {
+  const sdkEnv = process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT || null;
+  const sdk = sdkEnv && fs.existsSync(path.join(sdkEnv, "platforms")) ? fs.realpathSync(sdkEnv) : null;
+  const gradleEnv = process.env.DEVMOTER_GRADLE || onPath("gradle");
+  const gradle = gradleEnv && fs.existsSync(gradleEnv) ? fs.realpathSync(gradleEnv) : null;
+  const java = process.env.JAVA_HOME ? path.join(process.env.JAVA_HOME, "bin", "java") : onPath("java");
+  const javaHome = java && fs.existsSync(java) ? path.dirname(path.dirname(fs.realpathSync(java))) : null;
+  const missing = [!sdk && "Android SDK (ANDROID_HOME)", !gradle && "Gradle (DEVMOTER_GRADLE or PATH)", !javaHome && "JDK 17 (JAVA_HOME or PATH)"].filter((x): x is string => Boolean(x));
+  return { sdk, gradle, javaHome, missing };
+}
 
 export interface TargetCapability {
   id: string;
@@ -51,7 +80,7 @@ export function detectHost(refresh = false): HostCapabilities {
     python3: has("python3"),
     git: has("git"),
     xcodebuild: os === "darwin" && has("xcodebuild", ["-version"]),
-    "android-sdk": Boolean(process.env.ANDROID_HOME || process.env.ANDROID_SDK_ROOT)
+    "android-sdk": androidToolchain().missing.length === 0
   };
   const bubblewrap = os === "linux" && bubblewrapUsable();
   const prlimit = has("prlimit");
@@ -64,7 +93,7 @@ export function detectHost(refresh = false): HostCapabilities {
     { id: "linux-appimage", label: "Linux AppImage / deb", buildable: false, exportable: true, reason: "via the exported Tauri/Electron project on a host with the toolchain" },
     { id: "windows", label: "Windows exe / msi", buildable: false, exportable: true, reason: "needs a Windows host (or a signing setup) for signed installers" },
     { id: "macos", label: "macOS app / dmg", buildable: false, exportable: true, reason: "needs macOS with Xcode and an Apple Developer ID for signing/notarization" },
-    { id: "android", label: "Android APK / AAB", buildable: false, exportable: true, reason: tools["android-sdk"] ? "mobile generator not implemented yet (Capacitor planned)" : "Android SDK not found; mobile generator not implemented yet" },
+    { id: "android", label: "Android APK", buildable: tools["android-sdk"] && bubblewrap, exportable: true, reason: tools["android-sdk"] && bubblewrap ? "debug APK built by Wrapper: Gradle runs in bubblewrap (network only for Maven downloads, SDK read-only)" : `Gradle project generated; building the APK here needs ${[...androidToolchain().missing, ...(bubblewrap ? [] : ["bubblewrap"])].join(", ")}` },
     { id: "ios", label: "iOS Xcode project / IPA", buildable: false, exportable: false, reason: "needs macOS, Xcode and an Apple Developer account for signing; not generated yet" }
   ];
   cached = { os, arch: cpu, tools, sandbox: { bubblewrap, prlimit, reason: sandboxReason }, targets };

@@ -149,7 +149,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
 
       <section className="section danger">
         <h2>削除</h2>
-        <p>アプリの削除とデータの削除は別です。データを残すと <span className="mono">trash/</span> に移します。</p>
+        <p>アプリの削除とデータの削除は別です。データを残すと Wrapper のデータフォルダの <span className="mono">retained/</span> に移します。</p>
         <label className="check"><input type="checkbox" checked={deleteData} onChange={(e) => setDeleteData(e.target.checked)} /> データ（SQLite など）も削除する</label>
         <label className="field">確認のため <span className="mono">{id}</span> と入力<input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" /></label>
         <button type="button" className="destructive" disabled={confirm !== id || !!busy} onClick={() => act("delete", () => request("DELETE", `/api/apps/${id}`, { confirm, deleteData }), () => go("apps"))}>削除する</button>
@@ -159,5 +159,5 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
 }
 
 function stepText(status: string): string {
-  return ({ done: "完了", skipped: "不要", failed: "失敗", pending: "未実行", blocked: "停止", attention: "要確認" } as Record<string, string>)[status] ?? status;
+  return ({ done: "完了", skipped: "不要", failed: "失敗", pending: "未実行", blocked: "停止", attention: "注意（続行）" } as Record<string, string>)[status] ?? status;
 }

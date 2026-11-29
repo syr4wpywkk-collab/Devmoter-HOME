@@ -119,3 +119,28 @@ test("tar export rejects unsafe paths and writes long names with a prefix", () =
   assert.equal(spawnSync("tar", ["-xzf", "t.tar.gz"], { cwd: dir }).status, 0);
   assert.equal(fs.readFileSync(path.join(dir, long), "utf8"), "hello");
 });
+
+test("generator: Android project keeps remote content unprivileged", async () => {
+  const site = await mockServer(siteHandler());
+  const service = new WrapperService(tempConfig());
+  try {
+    const { manifest, issues } = await service.createApp({ name: "Mobile", url: site.url, allowPrivateNetwork: true, platforms: ["pwa", "android"] });
+    assert.deepEqual(issues, []);
+    assert.ok(manifest.platforms.includes("android"));
+    const files = generateApp(manifest, { frameAllowed: true, generatedAt: "2026-01-01T00:00:00Z" });
+    const activity = files["mobile/android/app/src/main/java/dev/devmoter/wrapper/mobile/MainActivity.java"];
+    assert.ok(activity, "MainActivity generated under the app package");
+    assert.match(activity, /START_URL = "http:\/\/10\.0\.2\.2:\d+\/"/, "loopback targets map to the emulator host alias");
+    assert.doesNotMatch(activity, /addJavascriptInterface/);
+    const net = files["mobile/android/app/src/main/res/xml/network_security_config.xml"];
+    assert.match(net, /<base-config cleartextTrafficPermitted="false">/);
+    assert.match(net, /<domain includeSubdomains="false">10\.0\.2\.2<\/domain>/);
+    assert.deepEqual(scanGenerated(manifest, files).filter((f) => f.severity === "block"), []);
+    const bridged = { ...files, "mobile/android/app/src/main/java/dev/devmoter/wrapper/mobile/MainActivity.java": activity.replace("setContentView(web);", "web.addJavascriptInterface(this, \"x\"); setContentView(web);") };
+    assert.ok(scanGenerated(manifest, bridged).some((f) => f.rule === "android-bridge"));
+    const perms = { ...files, "mobile/android/app/src/main/AndroidManifest.xml": files["mobile/android/app/src/main/AndroidManifest.xml"].replace("<application", "<uses-permission android:name=\"android.permission.CAMERA\" />\n    <application") };
+    assert.ok(scanGenerated(manifest, perms).some((f) => f.rule === "android-permissions"));
+  } finally {
+    await site.close();
+  }
+});

@@ -43,6 +43,18 @@ export function scanGenerated(manifest: ApplicationManifest, files: FileMap, sec
     if (conf.app?.withGlobalTauri) findings.push({ severity: "block", rule: "tauri-global", message: "withGlobalTauri exposes the API to page scripts", file: "desktop/tauri/src-tauri/tauri.conf.json" });
   }
   if (manifest.network.allowedOrigins.some((o) => o.startsWith("http://"))) findings.push({ severity: "warn", rule: "plain-http", message: "an allowed origin uses plain HTTP" });
+  const activityFile = Object.keys(files).find((f) => f.startsWith("mobile/android/") && f.endsWith("/MainActivity.java"));
+  if (activityFile) {
+    const src = files[activityFile];
+    for (const needle of ["setAllowFileAccess(false)", "setAllowContentAccess(false)", "MIXED_CONTENT_NEVER_ALLOW", "shouldOverrideUrlLoading", "request.deny()"]) {
+      if (!src.includes(needle)) findings.push({ severity: "block", rule: "android-webview", message: `missing ${needle}`, file: activityFile });
+    }
+    if (/addJavascriptInterface|setAllowUniversalAccessFromFileURLs|setAllowFileAccessFromFileURLs|MIXED_CONTENT_ALWAYS_ALLOW/.test(src)) findings.push({ severity: "block", rule: "android-bridge", message: "remote content must not get a JavaScript bridge or file access", file: activityFile });
+    const androidManifest = files["mobile/android/app/src/main/AndroidManifest.xml"] ?? "";
+    if (!androidManifest.includes('android:allowBackup="false"') || /usesCleartextTraffic="true"/.test(androidManifest)) findings.push({ severity: "block", rule: "android-manifest", message: "allowBackup must be false and cleartext must be limited by network_security_config", file: "mobile/android/app/src/main/AndroidManifest.xml" });
+    const perms = [...androidManifest.matchAll(/uses-permission android:name="([^"]+)"/g)].map((m) => m[1]);
+    if (perms.some((p) => p !== "android.permission.INTERNET")) findings.push({ severity: "block", rule: "android-permissions", message: `unexpected Android permissions: ${perms.join(", ")}`, file: "mobile/android/app/src/main/AndroidManifest.xml" });
+  }
   if (manifest.platforms.includes("electron")) findings.push({ severity: "info", rule: "electron-size", message: "Electron bundles Chromium; each app is ~100 MB+" });
   return findings;
 }

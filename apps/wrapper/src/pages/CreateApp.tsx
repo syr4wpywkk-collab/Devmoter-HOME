@@ -4,7 +4,7 @@ import type { Shared } from "../App.tsx";
 import type { AppView } from "../types.ts";
 import { PageHeader, ErrorText } from "./common.tsx";
 
-const PLATFORMS = [["pwa", "PWA（ブラウザでインストール）"], ["tauri", "Tauri デスクトップ（ソース出力）"], ["electron", "Electron デスクトップ（ソース出力）"]] as const;
+const PLATFORMS = [["pwa", "PWA（ブラウザでインストール）"], ["tauri", "Tauri デスクトップ（ソース出力）"], ["electron", "Electron デスクトップ（ソース出力）"], ["android", "Android（APK 用プロジェクト）"]] as const;
 const MODES = [["auto", "自動で判定"], ["simple-wrapper", "Simple Wrapper"], ["enhanced-wrapper", "Enhanced Wrapper（ブックマーク）"], ["api-native", "API Native"]] as const;
 
 export function CreateApp({ refresh, go }: Shared) {

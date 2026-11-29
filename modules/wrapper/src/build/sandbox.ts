@@ -22,20 +22,37 @@ export interface SandboxResult {
 
 export class SandboxUnavailableError extends Error {}
 
+export interface SandboxOptions {
+  /** Mount the work directory writable (default read-only). */
+  writableWork?: boolean;
+  /** Keep the host network (dependency downloads). Default: no network. */
+  shareNet?: boolean;
+  /** Extra host paths mounted read-only at the same path. */
+  roBinds?: string[];
+  /** Extra host paths mounted writable at the same path (caches). */
+  rwBinds?: string[];
+  /** Environment for the command (the host environment is never inherited). */
+  env?: Record<string, string>;
+}
+
 /**
  * Run a command inside bubblewrap: no network, no host home, the work directory
  * read-only, a private /tmp, and CPU/memory/process limits. Refuses (never falls
  * back to plain host execution) when the sandbox cannot start. Environment is
  * cleared, so no secrets reach the process.
  */
-export function runSandboxed(command: string, args: string[], workDir: string, limits: SandboxLimits = DEFAULT_LIMITS): Promise<SandboxResult> {
+export function runSandboxed(command: string, args: string[], workDir: string, limits: SandboxLimits = DEFAULT_LIMITS, options: SandboxOptions = {}): Promise<SandboxResult> {
   const host = detectHost();
   if (!host.sandbox.bubblewrap) return Promise.resolve({ ran: false, exitCode: null, timedOut: false, output: "", refusedReason: `sandbox unavailable: ${host.sandbox.reason}` });
-  const bwrap = ["--die-with-parent", "--new-session", "--unshare-all", "--clearenv", "--setenv", "PATH", "/usr/local/bin:/usr/bin:/bin", "--setenv", "HOME", "/tmp",
-    "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"];
-  for (const p of ["/usr", "/bin", "/lib", "/lib64", "/etc/alternatives", "/etc/ssl", "/etc/ld.so.cache"]) bwrap.push("--ro-bind-try", p, p);
+  const env = { PATH: "/usr/local/bin:/usr/bin:/bin", HOME: "/tmp", ...options.env };
+  const bwrap = ["--die-with-parent", "--new-session", "--unshare-all", ...(options.shareNet ? ["--share-net"] : []), "--clearenv",
+    ...Object.entries(env).flatMap(([k, v]) => ["--setenv", k, v]), "--proc", "/proc", "--dev", "/dev", "--tmpfs", "/tmp"];
+  const etc = options.shareNet ? ["/etc/resolv.conf", "/etc/hosts", "/etc/nsswitch.conf", "/etc/ca-certificates", "/etc/java-17-openjdk", "/etc/java-21-openjdk"] : [];
+  for (const p of ["/usr", "/bin", "/lib", "/lib64", "/etc/alternatives", "/etc/ssl", "/etc/ld.so.cache", ...etc]) bwrap.push("--ro-bind-try", p, p);
   bwrap.push("--ro-bind-try", process.execPath, process.execPath);
-  bwrap.push("--ro-bind", workDir, "/work", "--chdir", "/work");
+  for (const p of options.roBinds ?? []) bwrap.push("--ro-bind", p, p);
+  for (const p of options.rwBinds ?? []) bwrap.push("--bind", p, p);
+  bwrap.push(options.writableWork ? "--bind" : "--ro-bind", workDir, "/work", "--chdir", "/work");
   const inner = host.sandbox.prlimit
     ? ["prlimit", ...(limits.memoryBytes > 0 ? [`--as=${limits.memoryBytes}`] : []), `--cpu=${limits.cpuSeconds}`, `--fsize=${limits.maxFileBytes}`, "--", command, ...args]
     : [command, ...args];
@@ -43,7 +60,8 @@ export function runSandboxed(command: string, args: string[], workDir: string, l
     const child = spawn("bwrap", [...bwrap, "--", ...inner], { stdio: ["ignore", "pipe", "pipe"], env: {} });
     let output = "";
     let timedOut = false;
-    const take = (chunk: Buffer) => { if (output.length < limits.maxOutputBytes) output += chunk.toString("utf8").slice(0, limits.maxOutputBytes - output.length); };
+    // Keep the tail: build tools print the failure at the end.
+    const take = (chunk: Buffer) => { output += chunk.toString("utf8"); if (output.length > limits.maxOutputBytes) output = output.slice(-limits.maxOutputBytes); };
     child.stdout.on("data", take);
     child.stderr.on("data", take);
     const timer = setTimeout(() => { timedOut = true; child.kill("SIGKILL"); }, limits.timeoutMs);
