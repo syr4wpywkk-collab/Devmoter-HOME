@@ -45,3 +45,14 @@ test("notices never claim safety", () => {
 test("ja and en catalogs have the same keys", () => {
   assert.deepEqual(Object.keys(messages.en).sort(), Object.keys(messages.ja).sort());
 });
+
+test("security summary never shows ok without a connected agent", async () => {
+  const { securitySummary } = await import("../src/features/security/summary.ts");
+  const base = { selfChecks: [] };
+  assert.equal(securitySummary(undefined), "unavailable");
+  assert.equal(securitySummary({ ...base, agent: "not-connected", assessment: "unknown" }), "not-connected");
+  assert.equal(securitySummary({ ...base, agent: "unreachable", assessment: "unknown" }), "unreachable");
+  assert.equal(securitySummary({ ...base, agent: "connected", assessment: "unknown" }), "partial");
+  assert.equal(securitySummary({ ...base, agent: "connected", assessment: "attention" }), "attention");
+  assert.equal(securitySummary({ ...base, agent: "connected", assessment: "ok" }), "ok");
+});

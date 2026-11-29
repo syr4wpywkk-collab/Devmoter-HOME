@@ -7,6 +7,7 @@ import { isLoopbackHost } from "./loopback.ts";
 import { MetricsCollector } from "./metrics.ts";
 import { resolveModuleStatus, type Fetcher } from "./module-status.ts";
 import { securityPosture } from "./security.ts";
+import { fetchAgentReport, SECURITY_URL_ENV, type AgentResult } from "./security-agent.ts";
 
 export interface HomeApiOptions {
   root: string;
@@ -36,7 +37,7 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   const metrics = new MetricsCollector(options.root);
   const events = new EventLog(50, now);
   events.add({ code: "home.started" });
-  events.add({ code: "security.agent-not-connected" });
+  if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
 
   const ttl = options.statusTtlMs ?? 5000;
   let cached: { at: number; reports: Promise<ModuleStatusReport[]> } | null = null;
@@ -70,9 +71,16 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     return cached.reports;
   }
 
+  let agentCache: { at: number; result: Promise<AgentResult> } | null = null;
+  function agentReport(): Promise<AgentResult> {
+    const at = now().getTime();
+    if (!agentCache || at - agentCache.at >= ttl) agentCache = { at, result: fetchAgentReport(options.env, options.fetch) };
+    return agentCache.result;
+  }
+
   async function overview(): Promise<HomeOverview> {
-    const [system, modules] = await Promise.all([metrics.collect(), moduleReports()]);
-    return { home: runtime, system, modules, security: securityPosture(runtime), events: events.list() };
+    const [system, modules, agent] = await Promise.all([metrics.collect(), moduleReports(), agentReport()]);
+    return { home: runtime, system, modules, security: securityPosture(runtime, agent), events: events.list() };
   }
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {

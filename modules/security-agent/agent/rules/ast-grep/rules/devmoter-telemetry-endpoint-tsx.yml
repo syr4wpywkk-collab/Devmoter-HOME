@@ -1,0 +1,23 @@
+id: devmoter-telemetry-endpoint-tsx
+language: Tsx
+severity: warning
+message: Telemetry setting enabled; DevMoter keeps telemetry off by default.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - pattern: process.env.BETTER_AUTH_TELEMETRY_ENDPOINT
+    - all:
+        - kind: pair
+        - has: { field: key, regex: '^"?telemetry"?$' }
+        - has:
+            field: value
+            has:
+              stopBy: end
+              kind: pair
+              all:
+                - has: { field: key, regex: '^"?enabled"?$' }
+                - has: { field: value, regex: '^true$' }

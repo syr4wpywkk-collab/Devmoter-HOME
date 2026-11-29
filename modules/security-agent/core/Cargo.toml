@@ -1,6 +1,6 @@
 [package]
 name = "dsa-core"
-version = "0.1.0"
+version.workspace = true
 description = "DevMoter Security Agent: deterministic Security Core (authorization, audit, incidents, countermeasure policy)"
 edition.workspace = true
 rust-version.workspace = true

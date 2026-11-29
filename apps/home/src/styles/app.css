@@ -129,6 +129,12 @@ button { font: inherit; color: inherit; }
 .dm-security__areas li, .dm-security__checks li, .dm-capabilities li { display: flex; align-items: center; gap: 8px; font-size: 13px; }
 .dm-security__areas li span:first-of-type, .dm-security__checks li span:first-of-type, .dm-capabilities li span:first-child { flex: 1; }
 .dm-security__checks { display: grid; gap: 8px; }
+.dm-security__report { display: grid; gap: 16px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); }
+.dm-security__report h3 { margin: 0 0 4px; font-size: 14px; }
+.dm-security__list { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.dm-security__list li { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
+.dm-security__list li > span:not(.dm-badge) { flex: 1; overflow-wrap: anywhere; }
+.dm-security__list code { font-size: 12px; }
 .dm-security__recovery { display: grid; gap: 6px; justify-items: start; border-top: 1px solid var(--border); padding-top: 12px; }
 
 /* Module page, settings */

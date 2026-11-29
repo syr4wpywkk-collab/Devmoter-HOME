@@ -1,4 +1,4 @@
-import type { HomeOverview } from "@devmoter/contracts";
+import type { HomeOverview, SecurityAgentReport, SecurityPosture } from "@devmoter/contracts";
 import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge, type IconName } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
@@ -17,6 +17,7 @@ const AREA_ICONS: Record<string, IconName> = {
 export function SecurityCenter({ data, module, compact = false }: { data: HomeOverview | null; module: ModuleDefinition | undefined; compact?: boolean }) {
   const { t, text } = useI18n();
   const security = data?.security;
+  const report = security?.agent === "connected" ? security.report : undefined;
   return (
     <section className="dm-section" aria-labelledby="security-title">
       <div className="dm-section__head">
@@ -33,18 +34,19 @@ export function SecurityCenter({ data, module, compact = false }: { data: HomeOv
           <div>
             <div className="dm-security__row">
               <strong>{t("securityCenter.agent")}</strong>
-              <StatusBadge tone="muted" label={security?.agent === "connected" ? t("overview.connected") : t("securityCenter.notConnected")} />
+              <StatusBadge tone={agentTone(security)} label={agentLabel(security, t)} />
             </div>
-            <p>{security ? t("securityCenter.unknown") : t("overview.unavailable")}</p>
+            <p>{assessmentText(security, t)}</p>
           </div>
         </div>
+        {!compact && report ? <AgentReportView report={report} /> : null}
         {module ? (
           <ul className="dm-security__areas" aria-label={t("securityCenter.capabilities")}>
             {module.capabilities.map((capability) => (
               <li key={capability.id}>
                 <Icon name={AREA_ICONS[capability.id] ?? "shield"} size={16} />
                 <span>{text(capability.label)}</span>
-                <span className="dm-pill">{capability.status === "available" ? t("module.available") : t("module.planned")}</span>
+                <span className="dm-pill">{capabilityLabel(capability.id, capability.status, report, t)}</span>
               </li>
             ))}
           </ul>
@@ -73,5 +75,82 @@ export function SecurityCenter({ data, module, compact = false }: { data: HomeOv
         </div>
       </div>
     </section>
+  );
+}
+
+type T = ReturnType<typeof useI18n>["t"];
+
+function agentTone(security: SecurityPosture | undefined): "success" | "warning" | "muted" {
+  if (security?.agent !== "connected") return "muted";
+  if (security.assessment === "ok") return "success";
+  return "warning";
+}
+
+function agentLabel(security: SecurityPosture | undefined, t: T): string {
+  if (security?.agent === "connected") return t("overview.connected");
+  if (security?.agent === "unreachable") return t("securityCenter.unreachable");
+  return t("securityCenter.notConnected");
+}
+
+function assessmentText(security: SecurityPosture | undefined, t: T): string {
+  if (!security) return t("overview.unavailable");
+  if (security.agent === "unreachable") return t("securityCenter.unreachableNote");
+  if (security.agent !== "connected") return t("securityCenter.unknown");
+  return t(`securityCenter.assessment.${security.assessment}` as MessageKey);
+}
+
+function capabilityLabel(id: string, status: "available" | "planned", report: SecurityAgentReport | undefined, t: T): string {
+  const live = report?.mechanisms.find((m) => m.id === id);
+  if (live) return t(`mechanism.${live.status}` as MessageKey);
+  return status === "available" ? t("module.available") : t("module.planned");
+}
+
+function AgentReportView({ report }: { report: SecurityAgentReport }) {
+  const { t, formatTime } = useI18n();
+  return (
+    <div className="dm-security__report">
+      <div>
+        <h3>{t("securityCenter.scans")}</h3>
+        <p className="dm-muted">{report.scannedAt ? t("securityCenter.scannedAt", { time: formatTime(report.scannedAt) }) : t("securityCenter.neverScanned")}</p>
+        <ul className="dm-security__list">
+          {report.scans.map((scan) => (
+            <li key={`${scan.source}:${scan.target}`}>
+              <span>{scan.source}</span>
+              <span className="dm-muted">{scan.findingCount}</span>
+              <StatusBadge tone={scan.coverage === "scanned" ? "success" : "warning"} label={t(`coverage.${scan.coverage}` as MessageKey)} />
+            </li>
+          ))}
+        </ul>
+      </div>
+      <div>
+        <h3>{t("securityCenter.findings", { count: report.findingTotal })}</h3>
+        <ul className="dm-security__list">
+          {report.findings.map((f) => (
+            <li key={`${f.ruleId}:${f.fingerprint}:${f.target}:${f.line ?? ""}`}>
+              <StatusBadge tone={f.severity === "high" || f.severity === "critical" ? "danger" : "warning"} label={t(`severity.${f.severity}` as MessageKey)} />
+              <span>
+                <code>{f.ruleId}</code> {f.target}
+                {f.line !== null ? `:${f.line}` : ""}
+                <span className="dm-muted"> — {f.message}</span>
+              </span>
+            </li>
+          ))}
+        </ul>
+        {report.findingTotal > report.findings.length ? <p className="dm-muted">{t("securityCenter.findingsMore", { count: report.findingTotal - report.findings.length })}</p> : null}
+      </div>
+      <ul className="dm-security__list">
+        <li>
+          <span>{t("securityCenter.audit")}</span>
+          <StatusBadge tone={report.audit.state === "ok" ? "success" : report.audit.state === "broken" ? "danger" : "warning"} label={t(`audit.${report.audit.state}` as MessageKey)} />
+        </li>
+        <li>
+          <span>{t("securityCenter.recoveryKeys", { count: report.recovery.keysActive })}</span>
+        </li>
+        <li>
+          <span>{t("securityCenter.backupEngine")}</span>
+          <StatusBadge tone={report.recovery.backupEngine ? "success" : "muted"} label={report.recovery.backupEngine ? t("common.present") : t("common.absent")} />
+        </li>
+      </ul>
+    </div>
   );
 }

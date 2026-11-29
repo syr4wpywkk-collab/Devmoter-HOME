@@ -3,6 +3,8 @@ import { summarizeModules } from "@devmoter/module-registry";
 import { Icon, Meter, type IconName } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { OverviewState } from "../../hooks/useOverview.ts";
+import type { MessageKey } from "../../i18n/messages.ts";
+import { securitySummary } from "../security/summary.ts";
 
 function Tile({ icon, label, value, detail, children }: { icon: IconName; label: string; value: string; detail?: string; children?: React.ReactNode }) {
   return (
@@ -59,7 +61,7 @@ export function SystemOverview({ overview }: { overview: OverviewState }) {
           label={t("overview.modules")}
           value={summary ? t("overview.modulesValue", { running: summary.running, total: summary.total }) : t("overview.unavailable")}
         />
-        <Tile icon="shield" label={t("overview.security")} value={data ? t("overview.securityUnknown") : t("overview.unavailable")} />
+        <Tile icon="shield" label={t("overview.security")} value={t(OVERVIEW_SECURITY[securitySummary(data?.security)])} />
         {metric("cpu", t("overview.cpu"), data?.system.cpu)}
         {metric("memory", t("overview.memory"), data?.system.memory)}
         {metric("disk", t("overview.storage"), data?.system.storage)}
@@ -67,3 +69,12 @@ export function SystemOverview({ overview }: { overview: OverviewState }) {
     </section>
   );
 }
+
+const OVERVIEW_SECURITY: Record<ReturnType<typeof securitySummary>, MessageKey> = {
+  unavailable: "overview.unavailable",
+  "not-connected": "overview.securityUnknown",
+  unreachable: "overview.securityUnreachable",
+  partial: "overview.securityPartial",
+  attention: "overview.securityAttention",
+  ok: "overview.securityOk"
+};

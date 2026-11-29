@@ -1,0 +1,2 @@
+{"schema_version":"1","finding":{"rule_id":"aws-access-key","description":"AWS Access Key","confidence":"high","match":{"full":"AKIAREDACTED","value":"REDACTED","fingerprint":"a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c6d7e8f90"},"location":{"path":"/repo/infra/deploy.sh","start_line":7}}}
+{"schema_version":"1","summary":{"findings":1,"confidence":{"high":1,"medium":0,"low":0}}}

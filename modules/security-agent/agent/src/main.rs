@@ -1,0 +1,121 @@
+//! `devmoter-security`: Security Agent runtime.
+//!   scan [--root DIR]            run local scanners, store the posture report
+//!   serve [--host H] [--port N]  read-only posture API on loopback (default 127.0.0.1:8795)
+//!   status                       print the posture as JSON
+
+use devmoter_security::adapters::{self, System};
+use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
+use devmoter_security::{home_dir, recovery_dir, server, state_dir};
+use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
+use dsa_core::crypto::now_ms;
+use dsa_core::detection::Coverage;
+use dsa_core::{Principal, PrincipalKind};
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn rules_dir() -> PathBuf {
+    std::env::var_os("DEVMOTER_SECURITY_RULES")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("rules").join("ast-grep"))
+}
+
+fn backup_engine() -> bool {
+    use adapters::Runner;
+    System.find("rustic").is_some()
+}
+
+fn scan(root: &Path) -> Result<ScanReport, String> {
+    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let home = home_dir().to_string_lossy().to_string();
+    let mut scans = vec![
+        adapters::betterleaks(&System, &root),
+        adapters::ast_grep(&System, &root, &rules_dir()),
+        adapters::crowdsec(&System, &root),
+    ];
+    scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
+    let report = ScanReport {
+        version: POSTURE_VERSION,
+        agent_version: env!("CARGO_PKG_VERSION").into(),
+        generated_at_ms: now_ms(),
+        scans,
+    };
+    let state = state_dir();
+    posture::write_report(&state, &report).map_err(|e| e.to_string())?;
+    let scanned = report.scans.iter().filter(|s| s.coverage == Coverage::Scanned).count();
+    let findings: usize = report.scans.iter().map(|s| s.findings.len()).sum();
+    let rec = AuditRecord {
+        actor: Principal::new(PrincipalKind::Service, "security-agent/scanner"),
+        resource: format!("scan:{}", root.display()),
+        module: "security-agent".into(),
+        operation: "scan".into(),
+        outcome: Outcome::Allow,
+        policy: None,
+        approval: None,
+        incident_id: None,
+        result: format!("{scanned}/{} scanners ran, {findings} findings", report.scans.len()),
+    };
+    AuditLog::open(&state.join("audit"), None, Limits::default())
+        .and_then(|mut l| l.append(rec, now_ms()))
+        .map_err(|e| format!("audit: {e}"))?;
+    Ok(report)
+}
+
+fn posture_json() -> String {
+    serde_json::to_string(&posture::posture(&state_dir(), &recovery_dir(), backup_engine())).expect("posture serializes")
+}
+
+fn run(args: Vec<String>) -> Result<(), String> {
+    match args.first().map(String::as_str) {
+        Some("scan") => {
+            let root = flag(&args, "--root").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let report = scan(&root)?;
+            for s in &report.scans {
+                let cov = serde_json::to_value(s.coverage).unwrap();
+                println!(
+                    "{:<20} {:<12} {} findings{}",
+                    s.source,
+                    cov.as_str().unwrap_or(""),
+                    s.findings.len(),
+                    s.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()
+                );
+            }
+            Ok(())
+        }
+        Some("serve") => {
+            let host = flag(&args, "--host").unwrap_or_else(|| "127.0.0.1".into());
+            let port = flag(&args, "--port").unwrap_or_else(|| "8795".into());
+            let addr: SocketAddr = format!("{host}:{port}")
+                .parse()
+                .or_else(|_| format!("[{host}]:{port}").parse())
+                .map_err(|_| "invalid --host/--port".to_string())?;
+            let listener = server::bind(addr)?;
+            let token = server::ensure_token(&state_dir()).map_err(|e| format!("api token: {e}"))?;
+            eprintln!(
+                "Security Agent posture API on http://{addr} (read-only; token in {})",
+                state_dir().join("api-token").display()
+            );
+            server::serve(listener, &token, &posture_json);
+            Ok(())
+        }
+        Some("status") => {
+            println!("{}", posture_json());
+            Ok(())
+        }
+        _ => Err("usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status".into()),
+    }
+}
+
+fn main() -> ExitCode {
+    match run(std::env::args().skip(1).collect()) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(e) => {
+            eprintln!("error: {e}");
+            ExitCode::from(2)
+        }
+    }
+}

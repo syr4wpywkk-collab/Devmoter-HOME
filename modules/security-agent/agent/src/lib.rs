@@ -1,0 +1,25 @@
+//! Security Agent runtime. Runs local scanners through adapters, stores a
+//! posture report in the state dir, and serves it read-only on loopback.
+//! Adapters never enable credential validation or any other network use.
+
+pub mod adapters;
+pub mod posture;
+pub mod server;
+
+use std::path::PathBuf;
+
+pub fn home_dir() -> PathBuf {
+    std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."))
+}
+
+pub fn state_dir() -> PathBuf {
+    std::env::var_os("DEVMOTER_SECURITY_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".devmoter").join("security"))
+}
+
+pub fn recovery_dir() -> PathBuf {
+    std::env::var_os("DEVMOTER_RECOVERY_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home_dir().join(".devmoter").join("recovery"))
+}

@@ -1,0 +1,13 @@
+id: devmoter-eval-tsx
+language: Tsx
+severity: error
+message: Dynamic code evaluation (eval / new Function).
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - pattern: eval($$$ARGS)
+    - pattern: new Function($$$ARGS)

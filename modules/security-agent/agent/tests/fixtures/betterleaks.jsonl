@@ -1,0 +1,2 @@
+{"rule_id":"github-pat","description":"GitHub Personal Access Token","confidence":"high","match":{"full":"token = ghp_REDACTED","value":"REDACTED","fingerprint":"9f2c4e1b7a6d5c3e2f1a0b9c8d7e6f5a4b3c2d1e0f9a8b7c6d5e4f3a2b1c0d9e"},"location":{"path":"/repo/apps/home/.env","start_line":3,"end_line":3}}
+{"rule_id":"generic-api-key","description":"Generic API Key","confidence":"low","match":{"full":"x","value":"x"},"location":{"path":"/repo/src/config.ts","start_line":12}}

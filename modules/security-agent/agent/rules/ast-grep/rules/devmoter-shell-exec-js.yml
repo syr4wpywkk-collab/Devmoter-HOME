@@ -1,0 +1,105 @@
+id: devmoter-shell-exec-js
+language: JavaScript
+severity: warning
+message: Shell execution; use execFile/spawn with an argument array instead of a shell string.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - pattern: exec($$$ARGS)
+        - inside:
+            stopBy: end
+            kind: program
+            has:
+              stopBy: end
+              any:
+                - kind: import_specifier
+                  regex: '^exec$'
+                - kind: shorthand_property_identifier_pattern
+                  regex: '^exec$'
+                - all:
+                    - any:
+                        - pattern: const exec = $CP.exec
+                        - pattern: let exec = $CP.exec
+                        - pattern: const exec = require($M).exec
+                    - has:
+                        stopBy: end
+                        kind: member_expression
+                        has:
+                          field: object
+                          any:
+                            - regex: '^(child_process|childProcess|cp|proc)$'
+                            - all:
+                                - kind: call_expression
+                                - has:
+                                    stopBy: end
+                                    any:
+                                      - kind: string
+                                      - kind: template_string
+                                    regex: '^["''`](node:)?child_process["''`]$'
+    - all:
+        - pattern: execSync($$$ARGS)
+        - inside:
+            stopBy: end
+            kind: program
+            has:
+              stopBy: end
+              any:
+                - kind: import_specifier
+                  regex: '^execSync$'
+                - kind: shorthand_property_identifier_pattern
+                  regex: '^execSync$'
+                - all:
+                    - any:
+                        - pattern: const execSync = $CP.execSync
+                        - pattern: let execSync = $CP.execSync
+                        - pattern: const execSync = require($M).execSync
+                    - has:
+                        stopBy: end
+                        kind: member_expression
+                        has:
+                          field: object
+                          any:
+                            - regex: '^(child_process|childProcess|cp|proc)$'
+                            - all:
+                                - kind: call_expression
+                                - has:
+                                    stopBy: end
+                                    any:
+                                      - kind: string
+                                      - kind: template_string
+                                    regex: '^["''`](node:)?child_process["''`]$'
+    - all:
+        - any:
+            - pattern: $CP.exec($$$ARGS)
+            - pattern: $CP.execSync($$$ARGS)
+        - has:
+            field: function
+            has:
+              field: object
+              regex: '^(child_process|childProcess|cp|proc|shell)$'
+    - all:
+        - kind: call_expression
+        - any:
+            - has:
+                field: function
+                regex: '(^|\.)(spawn|spawnSync|crossSpawn|exec|execSync|execFile|execFileSync|fork|execa|execaSync)$'
+            - inside:
+                stopBy: end
+                kind: program
+                has:
+                  stopBy: end
+                  kind: string
+                  regex: '(child_process|cross-spawn|execa)'
+        - has:
+            field: arguments
+            has:
+              stopBy: end
+              kind: pair
+              all:
+                - has: { field: key, regex: '^["'']?shell["'']?$' }
+                - has: { field: value, regex: '^true$' }

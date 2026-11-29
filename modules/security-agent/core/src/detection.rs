@@ -131,7 +131,7 @@ pub struct Listener {
 pub fn check_listeners(listeners: &[Listener], public_allowed: &[&str]) -> Vec<Finding> {
     let mut out = Vec::new();
     for (i, l) in listeners.iter().enumerate() {
-        let loopback = l.bind == "127.0.0.1" || l.bind == "::1" || l.bind == "localhost";
+        let loopback = l.bind == "localhost" || l.bind.parse::<std::net::IpAddr>().is_ok_and(|ip| ip.is_loopback());
         if !loopback && !public_allowed.contains(&l.module.as_str()) {
             let t = format!("{}:{}", l.bind, l.port);
             out.push(Finding {

@@ -1,0 +1,24 @@
+id: devmoter-listen-all-interfaces
+language: TypeScript
+severity: error
+message: Server listens on all interfaces; DevMoter services bind to loopback by default.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  all:
+    - pattern: $S.listen($$$ARGS)
+    - has:
+        field: arguments
+        any:
+          - has:
+              nthChild: 2
+              regex: '^["''`](0\.0\.0\.0|::)["''`]$'
+          - has:
+              stopBy: end
+              kind: pair
+              all:
+                - has: { field: key, regex: '^["'']?host["'']?$' }
+                - has: { field: value, regex: '^["''`](0\.0\.0\.0|::)["''`]$' }
