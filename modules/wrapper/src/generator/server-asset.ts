@@ -6,6 +6,8 @@ export const SERVER_MJS = String.raw`import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import dns from "node:dns/promises";
+import net from "node:net";
 import { fileURLToPath } from "node:url";
 
 const ROOT = path.dirname(fileURLToPath(import.meta.url));
@@ -83,12 +85,50 @@ async function handleData(req, res, rest) {
   return send(res, 405, { error: "unsupported" });
 }
 
+function ipv4Parts(a) { return a.split(".").map(Number); }
+function unsafeAddress(a) {
+  a = a.toLowerCase();
+  if (a.startsWith("::ffff:") && net.isIPv4(a.slice(7))) return unsafeAddress(a.slice(7));
+  if (net.isIPv6(a)) return a === "::" || /^fe[89ab]/.test(a) || a.startsWith("ff");
+  const p = ipv4Parts(a);
+  return p[0] === 0 || (p[0] === 169 && p[1] === 254) || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
+}
+function localAddress(a) {
+  a = a.toLowerCase();
+  if (a.startsWith("::ffff:") && net.isIPv4(a.slice(7))) return localAddress(a.slice(7));
+  if (net.isIPv6(a)) return a === "::1" || /^f[cd]/.test(a);
+  const p = ipv4Parts(a);
+  return p[0] === 127 || p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168);
+}
+// A hostname from the API spec must not resolve to metadata/link-local/reserved addresses, nor to
+// loopback/private ones unless the approved base URL names a local address literally.
+async function targetRefusal(url) {
+  const host = url.hostname.replace(/^\[|\]$/g, "");
+  const literal = net.isIP(host) !== 0 || host === "localhost";
+  let addrs;
+  try { addrs = literal && host !== "localhost" ? [host] : (await dns.lookup(host, { all: true })).map((r) => r.address); }
+  catch { return "API host does not resolve"; }
+  for (const a of addrs) {
+    if (unsafeAddress(a)) return "API host resolves to a blocked address";
+    if (localAddress(a) && !literal) return "API host name resolves to a local address";
+  }
+  return null;
+}
+function redactDeep(value, secret) {
+  if (typeof value === "string") return value.split(secret).join("[redacted]");
+  if (Array.isArray(value)) return value.map((v) => redactDeep(v, secret));
+  if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [redactDeep(k, secret), redactDeep(v, secret)]));
+  return value;
+}
+
 async function handleGateway(req, res, opId) {
   if (req.method !== "GET") return send(res, 405, { error: "only GET operations are generated" });
   const op = manifest.target.operations.find((o) => o.id === opId);
   if (!op || !manifest.target.apiBaseUrl) return send(res, 404, { error: "unknown operation" });
   const target = new URL(manifest.target.apiBaseUrl.replace(/\/+$/, "") + op.path);
   if (!ORIGINS.has(target.origin)) return send(res, 403, { error: "API origin is not allowed by the manifest" });
+  const refusal = await targetRefusal(target);
+  if (refusal) return send(res, 403, { error: refusal });
   const headers = { accept: "application/json" };
   let secretValue = null;
   for (const s of manifest.secrets) {
@@ -113,9 +153,11 @@ async function handleGateway(req, res, opId) {
     chunks.push(value);
   }
   let text = Buffer.concat(chunks).toString("utf8");
-  if (secretValue) text = text.split(secretValue).join("[redacted]");
-  try { JSON.parse(text); } catch { return send(res, 502, { error: "API did not return JSON" }); }
-  return send(res, upstream.ok ? 200 : 502, upstream.ok ? text : { error: "API returned " + upstream.status });
+  let parsed;
+  try { parsed = JSON.parse(text); } catch { return send(res, 502, { error: "API did not return JSON" }); }
+  if (!upstream.ok) return send(res, 502, { error: "API returned " + upstream.status });
+  // Redact after decoding so escaped forms (\u0041...) of the key cannot slip through.
+  return send(res, 200, JSON.stringify(secretValue ? redactDeep(parsed, secretValue) : parsed));
 }
 
 function serveStatic(req, res) {
