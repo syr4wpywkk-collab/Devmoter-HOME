@@ -198,6 +198,13 @@ export class RunSupervisor {
         this.audit.record({ kind: 'run.stream_error', runId: run.runId, reason: err instanceof EngineError ? err.code : 'stream_error' });
       }
     }
+    if (isTerminal(run.status)) return;
+    // Without a stream nothing supervises the run any more, so cancel it in the engine first.
+    try {
+      await this.engine.stopRun(run.runId);
+    } catch {
+      this.audit.record({ kind: 'run.stop_error', runId: run.runId, reason: 'engine_stream_lost' });
+    }
     if (!isTerminal(run.status)) this.finish(run, { type: 'run.failed', error: 'engine_stream_lost' });
   }
 

@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import type { AddressInfo } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { AuditLog } from '../src/audit.ts';
 import { MockEngine } from '../src/engines/mock.ts';
 import { normalizeHermesEvent } from '../src/engines/hermes.ts';
@@ -10,6 +10,8 @@ import { createApp } from '../src/http.ts';
 import { HttpSecurityAgent, UnconfiguredSecurityAgent, type SecurityAuthorizer } from '../src/policy/security.ts';
 import { redact } from '../src/redact.ts';
 import { RunSupervisor } from '../src/runs.ts';
+import { MODES, checkToolForMode } from '../src/policy/modes.ts';
+import { classifyTool } from '../src/policy/tools.ts';
 import { SettingsStore } from '../src/settings.ts';
 
 const TOKEN = 'test-token-abcdefghijklmnopqrstuvwxyz012345';
@@ -185,6 +187,24 @@ describe('control plane', () => {
 });
 
 describe('units', () => {
+  it('gates CDP, delegation and clarify', () => {
+    expect(classifyTool('browser_cdp').privileged).toBe(true);
+    expect(checkToolForMode(MODES.ask, classifyTool('delegate_task')).allowed).toBe(false);
+    expect(classifyTool('delegate_task').privileged).toBe(true);
+    expect(checkToolForMode(MODES.agent, classifyTool('clarify'))).toEqual({ allowed: false, code: 'tool_unsupported' });
+  });
+  it('cancels the engine run when its stream is lost', async () => {
+    const engine = new MockEngine();
+    let stopped = '';
+    engine.streamRun = async function* () { throw new Error('down'); };
+    const stop = engine.stopRun.bind(engine);
+    engine.stopRun = async (id: string) => { stopped = id; await stop(id); };
+    const runs = new RunSupervisor(engine, new UnconfiguredSecurityAgent(), new AuditLog(null), async () => {});
+    const session = await engine.createSession();
+    const run = await runs.start({ sessionId: session.id, input: 'hi' }, MODES.chat);
+    await vi.waitFor(() => expect(run.status).toBe('failed'));
+    expect(stopped).toBe(run.runId);
+  });
   it('redacts credentials', () => {
     expect(redact('key sk-abcdefghijklmnopqrstuv and OPENAI_API_KEY=xyz')).not.toMatch(/abcdefghijklmnop|xyz/);
   });
