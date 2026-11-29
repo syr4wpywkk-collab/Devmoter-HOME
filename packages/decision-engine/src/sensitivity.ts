@@ -20,6 +20,7 @@ function totalsAt(problem: DecisionProblem, criterionId: string, share: number):
 
 /** Totals and ranking while one criterion's weight share moves from 0 to 1. */
 export function weightSweep(problem: DecisionProblem, criterionId: string, steps = 20): SweepPoint[] {
+  if (problem.criteria.length < 2 || !problem.criteria.some((c) => c.id === criterionId)) return [];
   return Array.from({ length: steps + 1 }, (_, i) => {
     const share = i / steps;
     const r = totalsAt(problem, criterionId, share);
@@ -30,6 +31,7 @@ export function weightSweep(problem: DecisionProblem, criterionId: string, steps
 /** Weight shares where two eligible options swap order, refined by bisection. */
 export function crossovers(problem: DecisionProblem, criterionId: string, steps = 40): Crossover[] {
   const sweep = weightSweep(problem, criterionId, steps);
+  if (!sweep.length) return [];
   const ids = sweep[0].ranking;
   const found: Crossover[] = [];
   for (let a = 0; a < ids.length; a++)
@@ -61,6 +63,7 @@ export type StabilityRow = { criterionId: string; currentWeight: number; stable:
 export function rankStability(problem: DecisionProblem, delta = 0.05): { top: string | null; rows: StabilityRow[]; stable: boolean } {
   const base = analyze(problem);
   const top = base.ranking[0] ?? null;
+  if (problem.criteria.length < 2) return { top, rows: [], stable: true };
   const rows = problem.criteria.map((c) => {
     const w = base.weights[c.id];
     const stable = [w - delta, w + delta].every((s) => totalsAt(problem, c.id, Math.min(1, Math.max(0, s))).ranking[0] === top);
@@ -107,8 +110,13 @@ export type Scenario = { name: string; weights: Record<string, number> };
 
 export function compareScenarios(problem: DecisionProblem, scenarios: Scenario[]) {
   return scenarios.map((s) => {
-    const r = analyze(problem, { weightOverrides: s.weights });
-    return { name: s.name, ranking: r.ranking, recommended: r.recommended, totals: Object.fromEntries(r.results.map((x) => [x.optionId, x.total])) };
+    const weights = Object.fromEntries(problem.criteria.map((c) => [c.id, s.weights[c.id] ?? 0]));
+    try {
+      const r = analyze(problem, { weightOverrides: weights });
+      return { name: s.name, ranking: r.ranking, recommended: r.recommended, totals: Object.fromEntries(r.results.map((x) => [x.optionId, x.total])), error: null as string | null };
+    } catch (e) {
+      return { name: s.name, ranking: [] as string[], recommended: null, totals: {} as Record<string, number>, error: (e as Error).message };
+    }
   });
 }
 

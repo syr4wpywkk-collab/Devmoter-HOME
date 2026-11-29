@@ -28,15 +28,18 @@ export function analyze(problem: DecisionProblem, opts: AnalyzeOptions = {}): An
     for (const c of problem.criteria) {
       const a = row[c.id];
       const override = opts.valueOverrides?.[o.id]?.[c.id];
-      const normalized = override !== undefined ? normalizeAssessment(c, { value: override, source: "manual" }) : normalizeAssessment(c, a);
+      const effective = override !== undefined ? { ...(a ?? { source: "manual" as const }), value: override, levelProbabilities: undefined } : a;
+      const normalized = normalizeAssessment(c, effective);
       if (normalized === null) missing.push(c.id);
       else covered += weights[c.id];
       contributions.push({ criterionId: c.id, weight: weights[c.id], normalized, contribution: normalized === null ? 0 : weights[c.id] * normalized });
-      const v = checkMandatory(c, a);
+      const v = checkMandatory(c, effective);
       if (v) violations.push(v);
     }
     if (problem.budget) {
-      const v = checkBudget(problem.budget, row[problem.budget.criterionId]);
+      const bid = problem.budget.criterionId;
+      const override = opts.valueOverrides?.[o.id]?.[bid];
+      const v = checkBudget(problem.budget, override !== undefined ? { ...(row[bid] ?? { source: "manual" as const }), value: override } : row[bid]);
       if (v) violations.push(v);
     }
     let total = contributions.reduce((s, x) => s + x.contribution, 0);
