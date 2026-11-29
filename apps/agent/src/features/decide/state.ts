@@ -110,7 +110,8 @@ export function reducer(d: Draft, a: Action): Draft {
     case "removeCriterion": {
       const matrix = Object.fromEntries(Object.entries(d.problem.matrix).map(([o, row]) => [o, Object.fromEntries(Object.entries(row).filter(([c]) => c !== a.id))]));
       const budget = d.problem.budget?.criterionId === a.id ? undefined : d.problem.budget;
-      return withProblem(d, { criteria: d.problem.criteria.filter((c) => c.id !== a.id), matrix, budget });
+      const scenarios = d.scenarios.map((s) => ({ ...s, weights: Object.fromEntries(Object.entries(s.weights).filter(([c]) => c !== a.id)) }));
+      return { ...withProblem(d, { criteria: d.problem.criteria.filter((c) => c.id !== a.id), matrix, budget }), scenarios };
     }
     case "setCell": {
       const row = { ...(d.problem.matrix[a.optionId] ?? {}) };

@@ -2,7 +2,7 @@ import { useEffect, useMemo, useReducer, useRef, useState } from "react";
 import {
   analyze, compareScenarios, crossovers, DecisionValidationError, monteCarloWinShare, ordinalLevelValues, paretoFront, rankStability, uncertaintyBounds, validateProblem, weightSweep,
 } from "../../../../../packages/decision-engine/src/index.ts";
-import type { AnalysisResult, Criterion, MandatoryRule, NumericScale } from "../../../../../packages/decision-engine/src/index.ts";
+import type { AnalysisResult, Criterion, DecisionProblem, MandatoryRule, NumericScale } from "../../../../../packages/decision-engine/src/index.ts";
 import {
   choiceProbabilityPie, contributionStack, criterionBars, heatmap, radarProfiles, rawValueBar, sensitivityLine, totalScoreBar, tradeoffScatter, waterfall, weightsDonut,
 } from "../../../../../packages/visualization/src/index.ts";
@@ -68,14 +68,18 @@ export function DecideApp() {
   const extras = useMemo(() => {
     if (!result || !focusId) return null;
     const hasRanges = p.options.some((o) => p.criteria.some((c) => p.matrix[o.id]?.[c.id]?.range));
-    return {
+    try {
+      return {
       sweep: weightSweep(p, focusId, 20),
       crossovers: crossovers(p, focusId),
       stability: rankStability(p, 0.05),
       bounds: hasRanges ? uncertaintyBounds(p) : null,
       winShare: hasRanges ? monteCarloWinShare(p, 300, 42) : null,
       scenarios: draft.scenarios.length ? compareScenarios(p, draft.scenarios) : [],
-    };
+      };
+    } catch {
+      return null;
+    }
   }, [result, focusId, draft.scenarios]);
 
   const name = (id: string | null | undefined) => p.options.find((o) => o.id === id)?.name ?? "-";
@@ -100,7 +104,9 @@ export function DecideApp() {
     try {
       const before = Object.fromEntries(result.results.map((r) => [r.optionId, r.total]));
       const out = await api.evaluate({ problem: p, statement: draft.statement, evidence: draft.evidence, provider, model });
-      dispatch({ type: "setMatrix", matrix: out.problem.matrix });
+      for (const [optionId, row] of Object.entries(out.problem.matrix as DecisionProblem["matrix"]))
+        for (const [criterionId, cell] of Object.entries(row))
+          if (cell?.source === "jev" && JSON.stringify(cell) !== JSON.stringify(p.matrix[optionId]?.[criterionId])) dispatch({ type: "setCell", optionId, criterionId, patch: cell });
       const after = Object.fromEntries(out.after.result.results.map((r: any) => [r.optionId, r.total]));
       setJev({ choice: out.choice, diff: totalsDiff(before, after), runs: out.runs });
       setNotice(`Jev 評価 ${out.runs.length} 件（キャッシュ ${out.runs.filter((r: any) => r.cached).length} 件）を反映しました。`);
@@ -125,7 +131,7 @@ export function DecideApp() {
     if (!result) return;
     const record = {
       title: draft.title, mode: draft.mode, statement: draft.statement, problem: p, evidence: draft.evidence,
-      finalDecision: draft.finalDecision, outcome: draft.outcome, chartData: chart ? { id: chart.id, table: chart.table } : undefined,
+      finalDecision: draft.finalDecision ?? null, outcome: draft.outcome ?? null, agent: draft.agent, scenarios: draft.scenarios, chartData: chart ? { id: chart.id, table: chart.table } : undefined,
       analyses: [{ at: new Date().toISOString(), method: "weighted-sum v1", weights: result.weights, ranking: result.ranking, totals: Object.fromEntries(result.results.map((r) => [r.optionId, r.total])), recommended: result.recommended, result }],
       evaluations: jev?.runs ?? [],
     };
@@ -146,7 +152,7 @@ export function DecideApp() {
 
   async function openRecord(id: string) {
     const rec = await api.load(id);
-    dispatch({ type: "load", draft: { id: rec.id, title: rec.title, statement: rec.statement, mode: rec.mode, problem: rec.problem, evidence: rec.evidence ?? [], agent: {}, scenarios: [], finalDecision: rec.finalDecision, outcome: rec.outcome } });
+    dispatch({ type: "load", draft: { id: rec.id, title: rec.title, statement: rec.statement, mode: rec.mode, problem: rec.problem, evidence: rec.evidence ?? [], agent: rec.agent ?? {}, scenarios: rec.scenarios ?? [], finalDecision: rec.finalDecision, outcome: rec.outcome } });
     setJev(null);
     setSection("conclusion");
   }
@@ -274,7 +280,7 @@ export function DecideApp() {
                 <label className="field inline"><span>重みを動かす基準</span>
                   <select value={focusId} onChange={(e) => setFocus(e.target.value)}>{p.criteria.map((c) => <option key={c.id} value={c.id}>{c.name}</option>)}</select>
                 </label>
-                <ChartView spec={sensitivityLine(p, extras.sweep, focusId)} />
+                {extras.sweep.length > 0 ? <ChartView spec={sensitivityLine(p, extras.sweep, focusId)} /> : <p className="muted">感度分析には評価基準が2つ以上必要です。</p>}
                 <h3>逆転する境界</h3>
                 {extras.crossovers.length === 0 ? <p>「{cname(focusId)}」の重みをどう動かしても順位は入れ替わりません。</p> : (
                   <ul>{extras.crossovers.map((x, i) => <li key={i}>重み {fmt(x.weight * 100)}% を超えると {name(x.above)} が {name(x.below)} を上回る</li>)}</ul>
@@ -296,7 +302,7 @@ export function DecideApp() {
                 <ScenarioForm onSave={(n) => dispatch({ type: "saveScenario", name: n })} />
                 {extras.scenarios.length > 0 && (
                   <table className="data"><thead><tr><th scope="col">シナリオ</th><th scope="col">1位</th><th scope="col">順位</th><th scope="col" /></tr></thead>
-                    <tbody>{extras.scenarios.map((s) => <tr key={s.name}><th scope="row">{s.name}</th><td>{name(s.ranking[0])}</td><td>{s.ranking.map(name).join(" > ")}</td><td><button type="button" className="link" onClick={() => dispatch({ type: "removeScenario", name: s.name })}>削除</button></td></tr>)}</tbody>
+                    <tbody>{extras.scenarios.map((s) => <tr key={s.name}><th scope="row">{s.name}</th><td>{s.error ? "-" : name(s.ranking[0])}</td><td>{s.error ? `計算できません（${s.error}）` : s.ranking.map(name).join(" > ")}</td><td><button type="button" className="link" onClick={() => dispatch({ type: "removeScenario", name: s.name })}>削除</button></td></tr>)}</tbody>
                   </table>
                 )}
               </>

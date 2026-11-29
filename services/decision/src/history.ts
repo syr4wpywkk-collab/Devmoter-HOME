@@ -38,6 +38,9 @@ export type DecisionRecord = {
   chartData?: unknown;
   finalDecision?: { optionId: string; rationale: string; decidedAt: string };
   outcome?: { note: string; recordedAt: string };
+  /** UI-only state kept so a reopened record re-gates and re-compares the same way. */
+  agent?: Record<string, { risk: "low" | "medium" | "high" | "irreversible"; privileged: boolean }>;
+  scenarios?: { name: string; weights: Record<string, number> }[];
 };
 
 const SAFE_ID = /^[0-9a-f-]{36}$/;
