@@ -64,10 +64,10 @@ Module states come from facts, never from guesses:
 
 | State | When |
 | --- | --- |
-| Running | The loopback health endpoint answered (401/403 counts as running, details withheld). |
+| Running | The loopback health endpoint answered (401/403 counts as running, details withheld), or it timed out while the port still accepts connections ("health check did not finish"). |
 | Stopped | Connection refused on the configured endpoint. |
 | Unavailable | Library without its own process, or no endpoint configured. |
-| Error | Bad response, timeout, or a non-loopback endpoint was configured (refused, never contacted). |
+| Error | Bad response, timeout with nothing listening, or a non-loopback endpoint was configured (refused, never contacted). |
 | Not Integrated | Directory missing from the checkout, or only upstream sources are present. |
 
 ### Current module connection status
@@ -87,7 +87,7 @@ HOME never starts, stops or executes modules; module pages show the manual start
 
 - Loopback-only bind, enforced in config; `Host` header checked on every request (DNS-rebinding guard, `421` otherwise).
 - API is read-only (`GET`/`HEAD`, `405` for anything else); there is no command-execution or Docker endpoint.
-- Health probes go only to loopback URLs without credentials, with a 1.5 s timeout, no redirects and a 64 KiB response cap. Only a sanitized version string is read; upstream text is never forwarded.
+- Health probes go only to loopback URLs without credentials, with a 1.5 s timeout (per-module override up to 4 s; FAST uses 4 s because its health waits on its backend checks), no redirects and a 64 KiB response cap. Only a sanitized version string is read; upstream text is never forwarded.
 - Strict CSP (`default-src 'self'`, no inline script/style), `nosniff`, `no-referrer`, `frame-ancestors 'none'`, COOP/CORP, Permissions-Policy. React renders text only; no `dangerouslySetInnerHTML`.
 - No secrets reach the frontend; `localStorage` holds only theme, locale and sidebar state, and unknown keys are dropped on read.
 - Without a connected Security Agent the assessment is always "unknown"; HOME's self-checks describe HOME itself, not the whole system. With an agent, "ok" needs every scanner to have fully covered its target with no findings and an intact audit chain; a missing or failed scanner keeps it "unknown". The agent's report is validated field by field (512 KiB cap) and rejected whole if anything is malformed.

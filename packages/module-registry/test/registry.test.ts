@@ -50,6 +50,12 @@ test("duplicates and unsafe definitions are rejected", () => {
     () => registry.register({ ...sample, kind: "service", health: { urlEnv: "bad-env", path: "/h" } }),
     ModuleRegistryError
   );
+  for (const timeoutMs of [0, 99.5, 4001]) {
+    assert.throws(
+      () => registry.register({ ...sample, kind: "service", health: { urlEnv: "DEVMOTER_HOME_X_URL", path: "/h", timeoutMs } }),
+      ModuleRegistryError
+    );
+  }
 });
 
 test("summary counts states", () => {
