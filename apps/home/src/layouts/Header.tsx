@@ -32,7 +32,7 @@ function Popover({ id, label, icon, badge, children }: { id: string; label: stri
 const CHIP: Record<ReturnType<typeof securitySummary>, MessageKey> = {
   unavailable: "security.chip.offline",
   "not-connected": "security.chip.unknown",
-  unreachable: "security.chip.unknown",
+  unreachable: "security.chip.unreachable",
   partial: "security.chip.unknown",
   attention: "security.chip.attention",
   ok: "security.chip.ok"
