@@ -17,8 +17,9 @@ The browser never sees the Hermes key or provider keys. Phase 0 findings: `docs/
 ## Run
 
 ```bash
-# 1. Hermes API server (from modules/devagent, after `source ./activate`)
-API_SERVER_ENABLED=true API_SERVER_KEY=<random> hermes gateway run
+# 1. Hermes API server (in modules/devagent, after `source ./activate`; use ./hermes: the activated
+#    `hermes` function refuses to run when the git root is the HOME repo, not modules/devagent)
+API_SERVER_ENABLED=true API_SERVER_KEY=<random> ./hermes gateway run
 # 2. DevMoter Agent
 cd apps/agent && npm ci && npm run build
 HERMES_API_KEY=<same random> npm start          # or: npm run start:mock (no Hermes, demo engine)
