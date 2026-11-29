@@ -36,6 +36,7 @@ export function buildManifest(id: string, input: CreateAppInput, analysis: Analy
   const permissions: Permission[] = [];
   if (origins.size) permissions.push("network:allowed-origins");
   if (proposal.database.engine !== "none") permissions.push("storage:app-local");
+  if (input.ui.downloads === "allow") permissions.push("downloads");
   const secrets: SecretReference[] = [];
   if (input.apiSecret) {
     secrets.push({ id: "api", ref: input.apiSecret.ref, purpose: "API Native gateway authentication", header: input.apiSecret.header, scheme: input.apiSecret.scheme });

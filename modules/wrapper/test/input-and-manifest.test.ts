@@ -101,3 +101,15 @@ test("slugify: Japanese names get a stable ASCII id", async () => {
   assert.equal(slugify("チームノート", (id) => id === a), `${a}-2`);
   assert.equal(slugify("My Notes", () => false), "my-notes");
 });
+
+
+test("manifest: allowing downloads adds the downloads permission", async () => {
+  const site = await mockServer(siteHandler());
+  try {
+    const { manifest, issues } = await makeService().createApp({ name: "Downloads", url: site.url, allowPrivateNetwork: true, ui: { downloads: "allow" } });
+    assert.deepEqual(issues, []);
+    assert.ok(manifest.permissions.includes("downloads"));
+  } finally {
+    await site.close();
+  }
+});
