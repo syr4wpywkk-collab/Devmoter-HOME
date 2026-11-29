@@ -59,7 +59,12 @@ export function DecideApp() {
   useEffect(() => localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)), [draft]);
   const refreshStatus = () =>
     api.status().then((s) => { setStatus(s); setOffline(null); }).catch((e: ApiError) => setOffline(e.message));
-  useEffect(() => { refreshStatus(); api.history().then(setHistory).catch(() => {}); }, []);
+  useEffect(() => {
+    refreshStatus();
+    api.history().then(setHistory).catch(() => {});
+    const timer = setInterval(refreshStatus, 10_000);
+    return () => clearInterval(timer);
+  }, []);
 
   const { result, issues } = useMemo(() => safeAnalyze(draft), [draft]);
   const p = draft.problem;
