@@ -1,0 +1,134 @@
+//! Runs the real binary with an isolated state dir, no network, and no HOME,
+//! FAST, BASE, AI or Docker available (PATH is emptied).
+
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+fn bin() -> &'static str {
+    env!("CARGO_BIN_EXE_devmoter-recovery")
+}
+
+fn state() -> PathBuf {
+    let d = std::env::temp_dir().join(format!(
+        "dsa-rec-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+    ));
+    std::fs::create_dir_all(&d).unwrap();
+    d
+}
+
+fn run(dir: &Path, args: &[&str], key_file: Option<&Path>) -> Output {
+    let mut c = Command::new(bin());
+    c.args(args).env_clear().env("DEVMOTER_RECOVERY_DIR", dir).env("PATH", "");
+    if let Some(k) = key_file {
+        c.env("DEVMOTER_RECOVERY_KEY_FILE", k);
+    }
+    c.output().unwrap()
+}
+
+fn stdout(o: &Output) -> String {
+    String::from_utf8_lossy(&o.stdout).into_owned()
+}
+
+fn extract_key(o: &Output) -> String {
+    stdout(o)
+        .split_whitespace()
+        .find(|w| w.starts_with("dsarec_"))
+        .expect("key printed")
+        .to_string()
+}
+
+#[test]
+fn unauthenticated_commands_work_offline() {
+    let dir = state();
+    let g = run(&dir, &["guide"], None);
+    assert!(g.status.success() && stdout(&g).contains("recovery"));
+    let p = run(&dir, &["password", "--length", "32"], None);
+    assert!(p.status.success());
+    assert_eq!(stdout(&p).trim().chars().count(), 32);
+    assert!(!dir.join("recovery-keys.json").exists(), "password is not saved");
+    let pp = run(&dir, &["passphrase", "--words", "5"], None);
+    assert_eq!(stdout(&pp).trim().split('-').count(), 5);
+    let d = run(&dir, &["doctor"], None);
+    assert!(d.status.success());
+    assert!(stdout(&d).contains("rustic not found"), "missing engine is reported, not hidden");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn privileged_recovery_requires_recovery_key() {
+    let dir = state();
+    let none = run(&dir, &["key", "rotate"], Some(&dir.join("missing")));
+    assert!(!none.status.success());
+
+    let init = run(&dir, &["key", "init"], None);
+    assert!(init.status.success());
+    let key = extract_key(&init);
+    let stored = std::fs::read_to_string(dir.join("recovery-keys.json")).unwrap();
+    assert!(!stored.contains(key.trim_start_matches("dsarec_")));
+    assert!(!run(&dir, &["key", "init"], None).status.success(), "second init refused");
+
+    let bad = dir.join("bad");
+    std::fs::write(&bad, "dsarec_AAAAA-AAAAA-AAAAA").unwrap();
+    assert!(!run(&dir, &["key", "rotate"], Some(&bad)).status.success());
+    let restore = run(
+        &dir,
+        &[
+            "restore",
+            "--repo",
+            "/nonexistent",
+            "--snapshot",
+            "latest",
+            "--target",
+            dir.join("out").to_str().unwrap(),
+        ],
+        Some(&bad),
+    );
+    assert!(!restore.status.success());
+
+    let good = dir.join("good");
+    std::fs::write(&good, &key).unwrap();
+    let rot = run(&dir, &["key", "rotate"], Some(&good));
+    assert!(rot.status.success(), "{}", String::from_utf8_lossy(&rot.stderr));
+    let new_key = extract_key(&rot);
+    assert_ne!(new_key, key);
+    assert!(!run(&dir, &["key", "rotate"], Some(&good)).status.success(), "old key revoked");
+
+    let audit = run(&dir, &["audit", "verify"], None);
+    assert!(audit.status.success(), "{}", String::from_utf8_lossy(&audit.stderr));
+    let log: String = std::fs::read_dir(dir.join("audit"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(log.contains("recovery auth failed") && !log.contains(key.trim_start_matches("dsarec_")) && !log.contains(new_key.trim_start_matches("dsarec_")));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn restore_never_overwrites_existing_data() {
+    let dir = state();
+    let init = run(&dir, &["key", "init"], None);
+    let good = dir.join("good");
+    std::fs::write(&good, extract_key(&init)).unwrap();
+    let target = dir.join("existing");
+    std::fs::create_dir_all(&target).unwrap();
+    std::fs::write(target.join("data"), "keep").unwrap();
+    let r = run(
+        &dir,
+        &[
+            "restore",
+            "--repo",
+            "/nonexistent",
+            "--snapshot",
+            "latest",
+            "--target",
+            target.to_str().unwrap(),
+        ],
+        Some(&good),
+    );
+    assert!(!r.status.success());
+    assert!(String::from_utf8_lossy(&r.stderr).contains("not empty"));
+    assert_eq!(std::fs::read_to_string(target.join("data")).unwrap(), "keep");
+    std::fs::remove_dir_all(dir).unwrap();
+}
