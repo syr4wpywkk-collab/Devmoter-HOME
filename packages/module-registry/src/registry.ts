@@ -27,6 +27,8 @@ export function validateDefinition(definition: ModuleDefinition): void {
     if (definition.kind !== "service") fail("only service modules can declare a health probe");
     if (!ENV_PATTERN.test(definition.health.urlEnv)) fail("health.urlEnv must match DEVMOTER_HOME_*_URL");
     if (!definition.health.path.startsWith("/") || definition.health.path.includes("..")) fail("health.path must be an absolute path");
+    const timeout = definition.health.timeoutMs;
+    if (timeout !== undefined && (!Number.isInteger(timeout) || timeout < 100 || timeout > 4000)) fail("health.timeoutMs must be 100-4000");
   }
   const capabilityIds = new Set<string>();
   for (const capability of definition.capabilities) {

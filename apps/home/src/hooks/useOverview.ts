@@ -12,7 +12,7 @@ export interface OverviewState {
 }
 
 const INTERVAL_MS = 10_000;
-const TIMEOUT_MS = 5_000;
+const TIMEOUT_MS = 8_000;
 
 /** Polls the local HOME API. On failure the last data is dropped: stale values must not look live. */
 export function useOverview(): OverviewState {

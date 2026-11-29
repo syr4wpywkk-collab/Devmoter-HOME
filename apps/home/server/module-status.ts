@@ -1,4 +1,5 @@
 import { readFile, stat } from "node:fs/promises";
+import { connect } from "node:net";
 import path from "node:path";
 import type { ModuleStatusReport } from "@devmoter/contracts";
 import type { ModuleDefinition, VersionSource } from "@devmoter/module-registry";
@@ -14,7 +15,22 @@ export interface StatusContext {
   env: NodeJS.ProcessEnv;
   fetch?: Fetcher;
   timeoutMs?: number;
+  /** Whether something accepts TCP connections at the URL; used to tell a slow health check from a dead process. */
+  reachable?: (url: URL) => Promise<boolean>;
   now?: () => Date;
+}
+
+export function isListening(url: URL, timeoutMs = 500): Promise<boolean> {
+  return new Promise((resolve) => {
+    const socket = connect({ host: url.hostname.replace(/^\[(.*)\]$/, "$1"), port: Number(url.port || (url.protocol === "https:" ? 443 : 80)) });
+    const done = (ok: boolean) => {
+      socket.destroy();
+      resolve(ok);
+    };
+    socket.setTimeout(timeoutMs, () => done(false));
+    socket.once("connect", () => done(true));
+    socket.once("error", () => done(false));
+  });
 }
 
 function cleanVersion(value: unknown): string | null {
@@ -105,15 +121,15 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
   if (!base) return report({ state: "error", reason: "endpoint-rejected", version: manifestVersion });
 
   const target = new URL(definition.health.path, base);
+  const openPath = definition.health.openPath;
+  const openUrl = openPath?.startsWith("/") && !openPath.startsWith("//") ? new URL(openPath, base.origin).href : null;
   const fetcher: Fetcher = context.fetch ?? ((url, init) => fetch(url, init));
   try {
     const response = await fetcher(target, {
-      signal: AbortSignal.timeout(context.timeoutMs ?? 1500),
+      signal: AbortSignal.timeout(definition.health.timeoutMs ?? context.timeoutMs ?? 1500),
       redirect: "manual",
       headers: { accept: "application/json" }
     });
-    const openPath = definition.health.openPath;
-    const openUrl = openPath?.startsWith("/") && !openPath.startsWith("//") ? new URL(openPath, base.origin).href : null;
     if (response.status === 401 || response.status === 403) {
       return report({ state: "running", reason: "auth-required", version: manifestVersion, openUrl });
     }
@@ -132,6 +148,9 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
     const code = errorCode(error);
     if (code === "ECONNREFUSED") return report({ state: "stopped", reason: "connection-refused", version: manifestVersion });
     if ((error as Error)?.name === "TimeoutError" || code === "UND_ERR_CONNECT_TIMEOUT") {
+      if (await (context.reachable ?? isListening)(base)) {
+        return report({ state: "running", reason: "health-slow", version: manifestVersion, openUrl });
+      }
       return report({ state: "error", reason: "timeout", version: manifestVersion });
     }
     return report({ state: "error", reason: "probe-failed", version: manifestVersion });

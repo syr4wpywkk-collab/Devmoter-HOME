@@ -60,7 +60,10 @@ test("health responses map to states", async () => {
   const stopped = await resolveModuleStatus(service, { root, env, fetch: respond(refused) });
   assert.deepEqual([stopped.state, stopped.openUrl], ["stopped", null]);
   const timeout = Object.assign(new Error("t"), { name: "TimeoutError" });
-  assert.equal((await resolveModuleStatus(service, { root, env, fetch: respond(timeout) })).reason, "timeout");
+  const dead = async () => false;
+  assert.equal((await resolveModuleStatus(service, { root, env, fetch: respond(timeout), reachable: dead })).reason, "timeout");
+  const slow = await resolveModuleStatus(service, { root, env, fetch: respond(timeout), reachable: async () => true });
+  assert.deepEqual([slow.state, slow.reason, slow.version, slow.openUrl], ["running", "health-slow", "1.2.3", "http://127.0.0.1:1/"]);
 });
 
 test("modules without a UI get no Open link", async () => {
