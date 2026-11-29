@@ -21,6 +21,9 @@ rule:
                   regex: '^exec$'
                 - kind: shorthand_property_identifier_pattern
                   regex: '^exec$'
+                - pattern: const exec = $CP.exec
+                - pattern: let exec = $CP.exec
+                - pattern: const exec = require($M).exec
     - all:
         - pattern: execSync($$$ARGS)
         - inside:
@@ -33,6 +36,9 @@ rule:
                   regex: '^execSync$'
                 - kind: shorthand_property_identifier_pattern
                   regex: '^execSync$'
+                - pattern: const execSync = $CP.execSync
+                - pattern: let execSync = $CP.execSync
+                - pattern: const execSync = require($M).execSync
     - all:
         - any:
             - pattern: $CP.exec($$$ARGS)
@@ -44,6 +50,17 @@ rule:
               regex: '^(child_process|childProcess|cp|proc|shell)$'
     - all:
         - kind: call_expression
+        - any:
+            - has:
+                field: function
+                regex: '(^|\.)(spawn|spawnSync|exec|execSync|execFile|execFileSync|fork)$'
+            - inside:
+                stopBy: end
+                kind: program
+                has:
+                  stopBy: end
+                  kind: string
+                  regex: 'child_process'
         - has:
             field: arguments
             has:
