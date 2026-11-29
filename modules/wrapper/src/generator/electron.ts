@@ -28,6 +28,8 @@ app.whenReady().then(() => {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (event, url) => { if (!allowed(url)) { event.preventDefault(); openOutside(url); } });
+  win.webContents.on("will-redirect", (event, url) => { if (!allowed(url)) { event.preventDefault(); openOutside(url); } });
+  win.webContents.on("will-frame-navigate", (event) => { if (!allowed(event.url)) event.preventDefault(); });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
   win.loadURL(cfg.targetUrl);
 });
