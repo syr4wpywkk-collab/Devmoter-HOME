@@ -7,7 +7,7 @@ export function redact<T>(value: T): T {
     if (typeof v === "string") return v.replace(SECRET_VALUE, "[REDACTED]");
     if (Array.isArray(v)) return v.map(walk);
     if (v && typeof v === "object")
-      return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !SECRET_KEY.test(k)).map(([k, x]) => [k, walk(x)]));
+      return Object.fromEntries(Object.entries(v as Record<string, unknown>).filter(([k]) => !SECRET_KEY.test(k)).map(([k, x]) => [k.replace(SECRET_VALUE, "[REDACTED]"), walk(x)]));
     return v;
   };
   return walk(value) as T;
