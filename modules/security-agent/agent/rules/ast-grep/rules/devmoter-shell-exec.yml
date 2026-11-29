@@ -7,45 +7,48 @@ ignores:
   - "**/node_modules/**"
   - "**/upstream/**"
   - "**/dist/**"
-constraints:
-  CP:
-    regex: '^(child_process|childProcess|cp|proc|shell)$'
 rule:
   any:
     - all:
         - pattern: exec($$$ARGS)
-        - not:
-            inside:
+        - inside:
+            stopBy: end
+            kind: program
+            has:
               stopBy: end
-              kind: program
-              has:
-                stopBy: end
-                any:
-                  - kind: import_specifier
-                    regex: '^execFile(Sync)?\s+as\s+exec$'
-                  - pattern: const exec = promisify(execFile)
-                  - pattern: const exec = util.promisify(execFile)
+              any:
+                - kind: import_specifier
+                  regex: '^exec$'
+                - kind: shorthand_property_identifier_pattern
+                  regex: '^exec$'
     - all:
         - pattern: execSync($$$ARGS)
-        - not:
-            inside:
+        - inside:
+            stopBy: end
+            kind: program
+            has:
               stopBy: end
-              kind: program
-              has:
-                stopBy: end
-                any:
-                  - kind: import_specifier
-                    regex: '^execFile(Sync)?\s+as\s+execSync$'
-                  - pattern: const execSync = execFileSync
-    - pattern: $CP.exec($$$ARGS)
-    - pattern: $CP.execSync($$$ARGS)
+              any:
+                - kind: import_specifier
+                  regex: '^execSync$'
+                - kind: shorthand_property_identifier_pattern
+                  regex: '^execSync$'
     - all:
         - any:
-            - pattern: spawn($$$ARGS)
-            - pattern: $CP.spawn($$$ARGS)
+            - pattern: $CP.exec($$$ARGS)
+            - pattern: $CP.execSync($$$ARGS)
         - has:
-            stopBy: end
-            kind: pair
-            all:
-              - has: { field: key, regex: '^"?shell"?$' }
-              - has: { field: value, regex: '^true$' }
+            field: function
+            has:
+              field: object
+              regex: '^(child_process|childProcess|cp|proc|shell)$'
+    - all:
+        - kind: call_expression
+        - has:
+            field: arguments
+            has:
+              stopBy: end
+              kind: pair
+              all:
+                - has: { field: key, regex: '^["'']?shell["'']?$' }
+                - has: { field: value, regex: '^true$' }
