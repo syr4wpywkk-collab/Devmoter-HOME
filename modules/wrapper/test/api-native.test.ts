@@ -12,11 +12,12 @@ test("API Native: generated against a mock API, key stays in the gateway", { ski
   const api = await mockServer((req, res) => {
     if (req.url === "/openapi.json") {
       res.writeHead(200, { "content-type": "application/json" });
-      return res.end(JSON.stringify({ openapi: "3.0.0", info: { title: "Items" }, paths: { "/items": { get: { operationId: "listItems", summary: "Items" } }, "/echo": { get: { operationId: "echo" } }, "/escaped": { get: { operationId: "escaped" } }, "/big": { get: { operationId: "big" } }, "/dup": { get: { operationId: "dup" } }, "/items/{id}": { get: {} } } }));
+      return res.end(JSON.stringify({ openapi: "3.0.0", info: { title: "Items" }, paths: { "/items": { get: { operationId: "listItems", summary: "Items" } }, "/echo": { get: { operationId: "echo" } }, "/escaped": { get: { operationId: "escaped" } }, "/big": { get: { operationId: "big" } }, "/dup": { get: { operationId: "dup" } }, "/nums": { get: { operationId: "nums" } }, "/items/{id}": { get: {} } } }));
     }
     if (req.headers.authorization !== `Bearer ${SECRET}`) { res.writeHead(401); return res.end("{}"); }
     res.writeHead(200, { "content-type": "application/json", "set-cookie": "s=1" });
     if (req.url === "/echo") return res.end(JSON.stringify({ youSent: req.headers.authorization }));
+    if (req.url === "/nums") return res.end(`{"a":1.10,"b":1e400,"c":0.1000000000000000055511151231257827}`);
     if (req.url === "/dup") return res.end(`{"k":"${SECRET}","k":"x","n":12345678901234567890123}`);
     if (req.url === "/big") return res.end('{"id":12345678901234567890123}');
     if (req.url === "/escaped") return res.end(`{"k":"${[...SECRET].map((c) => "\\u" + c.charCodeAt(0).toString(16).padStart(4, "0")).join("")}"}`);
@@ -31,7 +32,7 @@ test("API Native: generated against a mock API, key stays in the gateway", { ski
     const { manifest } = service.getApp(id);
     assert.equal(manifest.mode, "api-native");
     assert.deepEqual(manifest.platforms, ["pwa"]);
-    assert.deepEqual(manifest.target.operations.map((o) => o.id), ["listItems", "echo", "escaped", "big", "dup"]);
+    assert.deepEqual(manifest.target.operations.map((o) => o.id), ["listItems", "echo", "escaped", "big", "dup", "nums"]);
     assert.deepEqual(manifest.secrets.map((s) => s.ref), ["env:ITEMS_API_KEY"]);
     assert.equal(dirContains(service.config.dataDir, SECRET).length, 0, "the key is never written to disk");
 
@@ -50,6 +51,7 @@ test("API Native: generated against a mock API, key stays in the gateway", { ski
     const dup = await (await fetch(`${running!.url}__wrapper/api/dup`, { headers })).text();
     assert.ok(!dup.includes(SECRET), "an overwritten duplicate member cannot carry the key");
     assert.match(dup, /12345678901234567890123/);
+    assert.equal(await (await fetch(`${running!.url}__wrapper/api/nums`, { headers })).text(), '{"a":1.10,"b":1e400,"c":0.1000000000000000055511151231257827}', "number spellings are preserved");
     assert.equal((await fetch(`${running!.url}__wrapper/api/notListed`, { headers })).status, 404);
     assert.equal((await fetch(`${running!.url}__wrapper/api/listItems`, { headers: { ...headers, origin: "https://evil.example.com" } })).status, 403);
     assert.equal((await fetch(`${running!.url}__wrapper/api/listItems`, { method: "POST", headers })).status, 405);

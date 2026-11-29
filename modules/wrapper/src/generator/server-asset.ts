@@ -175,11 +175,11 @@ async function handleGateway(req, res, opId) {
   let text = Buffer.concat(chunks).toString("utf8");
   let parsed;
   try {
-    // Large integers keep their exact source text; a number equal to the key is redacted.
+    // Numbers keep their exact source text (no rounding, no overflow to null); a number containing the key is redacted.
     parsed = JSON.parse(text, (key, value, context) => {
       if (typeof value !== "number" || !context || typeof context.source !== "string") return value;
-      if (secretValue && context.source === secretValue) return "[redacted]";
-      return Number.isSafeInteger(value) || !/^-?\d+$/.test(context.source) ? value : JSON.rawJSON(context.source);
+      if (secretValue && context.source.includes(secretValue)) return "[redacted]";
+      return String(value) === context.source ? value : JSON.rawJSON(context.source);
     });
   } catch { return send(res, 502, { error: "API did not return JSON" }); }
   if (!upstream.ok) return send(res, 502, { error: "API returned " + upstream.status });
