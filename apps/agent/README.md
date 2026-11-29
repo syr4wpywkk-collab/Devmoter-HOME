@@ -2,6 +2,8 @@
 
 DevMoter's own UI and local control plane for the Hermes Agent engine in `modules/devagent/`.
 
+The Decide mode Decision Canvas (a separate Vite app served by `services/decision`) lives in `decide/`; see `docs/agent-decide-mode.md`.
+
 ```
 Browser UI (React, apps/agent/web)  ──cookie──▶  Control plane (Node, apps/agent/server, 127.0.0.1:8650)
                                                    ├─ mode policy, tool risk registry, approval matching, budgets

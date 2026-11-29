@@ -43,5 +43,5 @@ under 60% coverage, a tie at the top, or no eligible option, Decide asks for mor
 ## Not connected yet
 
 - PDF/XLSX/PPTX export through `modules/office` (only MD/JSON/CSV and PNG of the shown chart are offered).
-- Hermes/devagent hookup: `modules/devagent` is not on `main` yet. The agent should call `POST /api/decide/agent` and `/evaluate` on the local service; the module registry entry can point its health check at `GET /api/health`.
+- Hermes/devagent hookup: DevMoter Agent (`apps/agent`, on the `modules/devagent` engine) does not call Decide yet. It should call `POST /api/decide/agent` and `/evaluate` on the local service; the module registry entry can point its health check at `GET /api/health`.
 - LLM problem structuring and explanation (Quick/Deep/Research/Consensus currently share the canvas; Hermes supplies the LLM side once integrated).

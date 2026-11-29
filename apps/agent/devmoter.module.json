@@ -63,7 +63,7 @@
     "copyright": "Nous Research"
   },
   "registry": {
-    "$comment": "Fields for packages/module-registry ModuleDefinition (feat/home-dashboard); the devagent entry should point here once HOME lands on main.",
+    "$comment": "Mirrors devagentModule in packages/module-registry/src/modules.ts.",
     "id": "devagent",
     "name": "DevMoter Agent",
     "nav": "agent",

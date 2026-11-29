@@ -2,7 +2,7 @@ import type { ModuleId, NavSection } from "@devmoter/contracts";
 import type { ModuleDefinition } from "./types.ts";
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{1,31}$/;
-const DIRECTORY_PATTERN = /^modules\/[a-z0-9][a-z0-9-]*$/;
+const DIRECTORY_PATTERN = /^(modules|apps)\/[a-z0-9][a-z0-9-]*$/;
 const ENV_PATTERN = /^DEVMOTER_HOME_[A-Z0-9_]+_URL$/;
 
 export class ModuleRegistryError extends Error {}
@@ -19,7 +19,7 @@ export function validateDefinition(definition: ModuleDefinition): void {
     throw new ModuleRegistryError(`${definition.id || "<unnamed>"}: ${message}`);
   };
   if (!ID_PATTERN.test(definition.id)) fail("id must be lowercase kebab-case");
-  if (!DIRECTORY_PATTERN.test(definition.directory)) fail("directory must be a single segment under modules/");
+  if (!DIRECTORY_PATTERN.test(definition.directory)) fail("directory must be a single segment under modules/ or apps/");
   if (definition.versionSource && (definition.versionSource.file.includes("..") || definition.versionSource.file.startsWith("/"))) {
     fail("versionSource must stay inside the module directory");
   }

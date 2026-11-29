@@ -65,6 +65,14 @@ export function ChatView({ status }: { status: Status | null }) {
   const [messages, setMessages] = useState<ChatMessage[]>([]);
   const [modes, setModes] = useState<Mode[]>([]);
   const [mode, setMode] = useState<ModeId>(status?.settings.defaultMode ?? 'chat');
+  const modeTouched = useRef(!!status);
+  const openGeneration = useRef(0);
+  const defaultMode = status?.settings.defaultMode;
+  useEffect(() => {
+    // Status arrives after mount; apply the saved default once unless the user already picked a mode.
+    if (defaultMode && !modeTouched.current) setMode(defaultMode);
+    if (defaultMode) modeTouched.current = true;
+  }, [defaultMode]);
   const [inventory, setInventory] = useState<ModelInventory | null>(null);
   const [modelKey, setModelKey] = useState('');
   const [effort, setEffort] = useState('');
@@ -100,6 +108,7 @@ export function ChatView({ status }: { status: Status | null }) {
   }, [query, loadSessions]);
 
   const openSession = useCallback(async (id: string | null) => {
+    const generation = ++openGeneration.current;
     unsub.current?.();
     setLive(null);
     setActiveId(id);
@@ -107,11 +116,13 @@ export function ChatView({ status }: { status: Status | null }) {
     history.replaceState(null, '', id ? `#/chat/${encodeURIComponent(id)}` : '#/chat');
     if (!id) return setMessages([]);
     try {
-      setMessages(await api.messages(id));
+      const msgs = await api.messages(id);
+      if (generation !== openGeneration.current) return;
+      setMessages(msgs);
       const running = (await api.runs()).find((r) => r.sessionId === id && ['running', 'waiting_for_approval', 'stopping'].includes(r.status));
-      if (running) attach(running.runId, id);
+      if (running && generation === openGeneration.current) attach(running.runId, id);
     } catch (e) {
-      setError((e as Error).message);
+      if (generation === openGeneration.current) setError((e as Error).message);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -292,7 +303,7 @@ export function ChatView({ status }: { status: Status | null }) {
           <div className="composer-opts">
             <label>
               <span className="sr-only">{t('chat.mode')}</span>
-              <select aria-label={t('chat.mode')} value={mode} onChange={(e) => setMode(e.target.value as ModeId)}>
+              <select aria-label={t('chat.mode')} value={mode} onChange={(e) => { modeTouched.current = true; setMode(e.target.value as ModeId); }}>
                 {modes.map((m) => <option key={m.id} value={m.id} disabled={!m.available}>{t(`mode.${m.id}` as TKey)}{m.available ? '' : ` — ${t('status.notConnected')}`}</option>)}
               </select>
             </label>
