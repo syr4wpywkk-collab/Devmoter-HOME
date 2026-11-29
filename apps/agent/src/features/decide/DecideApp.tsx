@@ -103,10 +103,11 @@ export function DecideApp() {
     setNotice(null);
     try {
       const before = Object.fromEntries(result.results.map((r) => [r.optionId, r.total]));
+      const sent = p.matrix;
       const out = await api.evaluate({ problem: p, statement: draft.statement, evidence: draft.evidence, provider, model });
       for (const [optionId, row] of Object.entries(out.problem.matrix as DecisionProblem["matrix"]))
         for (const [criterionId, cell] of Object.entries(row))
-          if (cell?.source === "jev" && JSON.stringify(cell) !== JSON.stringify(p.matrix[optionId]?.[criterionId])) dispatch({ type: "setCell", optionId, criterionId, patch: cell });
+          if (cell && JSON.stringify(cell) !== JSON.stringify(sent[optionId]?.[criterionId])) dispatch({ type: "setCell", optionId, criterionId, patch: cell });
       const after = Object.fromEntries(out.after.result.results.map((r: any) => [r.optionId, r.total]));
       setJev({ choice: out.choice, diff: totalsDiff(before, after), runs: out.runs });
       setNotice(`Jev 評価 ${out.runs.length} 件（キャッシュ ${out.runs.filter((r: any) => r.cached).length} 件）を反映しました。`);
