@@ -58,7 +58,9 @@ export function createStaticHandler(distDir: string) {
         res.end();
         return;
       }
-      createReadStream(file).pipe(res);
+      const stream = createReadStream(file);
+      stream.on("error", () => res.destroy());
+      stream.pipe(res);
     } catch {
       sendJson(res, 404, { error: "not-found" });
     }
