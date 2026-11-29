@@ -940,3 +940,19 @@ fn exact_unscoped_grant_does_not_cover_scoped_resources() {
             .allowed
     );
 }
+
+#[test]
+fn awaiting_human_before_confirmation_does_not_unlock_countermeasures() {
+    let sec = Principal::new(PrincipalKind::Service, "security-agent/detector");
+    let mut inc = Incident::detect("inc2", "x", Severity::High, "fast", T0);
+    inc.transition(&sec, false, IncidentState::AwaitingHuman, T0, "").unwrap();
+    assert_eq!(
+        countermeasures::authorize(Countermeasure::RevokeSession, &inc, &sec, None, false).unwrap_err(),
+        PolicyError::IncidentNotConfirmed
+    );
+    let mut inc = Incident::detect("inc3", "x", Severity::High, "fast", T0);
+    for s in [IncidentState::Validating, IncidentState::Confirmed, IncidentState::AwaitingHuman] {
+        inc.transition(&sec, false, s, T0, "").unwrap();
+    }
+    assert!(countermeasures::authorize(Countermeasure::RevokeSession, &inc, &sec, None, false).is_ok());
+}

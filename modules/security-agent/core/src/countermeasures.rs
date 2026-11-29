@@ -3,7 +3,7 @@
 //! for deleting data, erasing evidence or running arbitrary commands.
 
 use crate::identity::SessionRegistry;
-use crate::incident::{Incident, IncidentState};
+use crate::incident::Incident;
 use crate::model::Principal;
 use crate::permissions::PermissionEngine;
 use serde::{Deserialize, Serialize};
@@ -104,10 +104,7 @@ pub fn authorize(
     approval: Option<&HumanApproval>,
     emergency_policy: bool,
 ) -> Result<Authorized, PolicyError> {
-    let confirmed = matches!(
-        incident.state,
-        IncidentState::Confirmed | IncidentState::Contained | IncidentState::Resolving | IncidentState::AwaitingHuman
-    );
+    let confirmed = incident.was_confirmed();
     let impact = measure.impact();
     if impact >= Impact::Medium && !confirmed {
         return Err(PolicyError::IncidentNotConfirmed);

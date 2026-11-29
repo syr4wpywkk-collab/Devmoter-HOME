@@ -107,6 +107,16 @@ impl Incident {
         }
     }
 
+    /// Confirmed now, or waiting on a human after having been confirmed.
+    /// AWAITING_HUMAN reached straight from DETECTED/VALIDATING is not.
+    pub fn was_confirmed(&self) -> bool {
+        match self.state {
+            Confirmed | Contained | Resolving => true,
+            AwaitingHuman => self.history.iter().any(|t| t.to == Confirmed),
+            _ => false,
+        }
+    }
+
     pub fn add_evidence(&mut self, e: Evidence) {
         self.evidence.push(e);
     }
