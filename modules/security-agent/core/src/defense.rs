@@ -164,16 +164,7 @@ impl DefenseState {
         if self.fail_closed {
             return Err(DefenseError::FailClosed.to_string());
         }
-        let dir = path.parent().unwrap_or(Path::new("."));
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        let tmp = dir.join(format!(".defense.{}.tmp", crypto::random_id("w").map_err(|e| e.to_string())?));
-        std::fs::write(&tmp, serde_json::to_vec_pretty(self).expect("state serializes")).map_err(|e| e.to_string())?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            let _ = std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600));
-        }
-        std::fs::rename(tmp, path).map_err(|e| e.to_string())
+        write_durable(path, &serde_json::to_vec_pretty(self).expect("state serializes"), 0o600).map_err(|e| e.to_string())
     }
 
     pub fn safe_mode(&self) -> bool {
@@ -246,4 +237,28 @@ impl DefenseState {
         }
         Decision::allow("no_countermeasure").with_policy("countermeasures")
     }
+}
+
+/// Atomically replaces `path` with `bytes`: the temp file is created with
+/// `mode` (never readable by others, even briefly), fsynced, renamed, and the
+/// directory fsynced, so a success survives power loss.
+pub fn write_durable(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    std::fs::create_dir_all(dir)?;
+    let tmp = dir.join(format!(".{}.tmp", crypto::random_id("w").map_err(|_| std::io::Error::other("OS randomness unavailable"))?));
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut opts, mode);
+    #[cfg(not(unix))]
+    let _ = mode;
+    let mut f = opts.open(&tmp)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    drop(f);
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    std::fs::File::open(dir)?.sync_all()?;
+    Ok(())
 }
