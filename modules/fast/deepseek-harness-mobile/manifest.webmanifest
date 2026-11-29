@@ -1,0 +1,16 @@
+{
+  "id": "./",
+  "name": "DeepSeek Harness Mobile",
+  "short_name": "DSH Mobile",
+  "description": "Mobile-first companion for DeepSeek Harness",
+  "lang": "ja",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#F5F6F7",
+  "theme_color": "#F5F6F7",
+  "icons": [
+    { "src": "./icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

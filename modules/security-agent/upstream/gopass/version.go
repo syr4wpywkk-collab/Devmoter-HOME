@@ -1,0 +1,24 @@
+package main
+
+import (
+	"strings"
+
+	"github.com/blang/semver/v4"
+)
+
+func getVersion() semver.Version {
+	sv, err := semver.Parse(strings.TrimPrefix(version, "v"))
+	if err == nil {
+		return sv
+	}
+
+	return semver.Version{
+		Major: 1,
+		Minor: 17,
+		Patch: 5,
+		Pre: []semver.PRVersion{
+			{VersionStr: "git"},
+		},
+		Build: []string{"de5bc7f0"},
+	}
+}

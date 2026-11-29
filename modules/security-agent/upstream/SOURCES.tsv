@@ -1,0 +1,9 @@
+name	url	commit	license
+casl	https://github.com/stalniy/casl.git	b3e48c4812505cea798f40e0d3dfe22d691970bc	MIT
+simplewebauthn	https://github.com/MasterKale/SimpleWebAuthn.git	01d1a640d5ded4fced0b45a9d806fd0ff44ad244	MIT
+better-auth	https://github.com/better-auth/better-auth.git	e5a6c246ede37e0cfe2b854ed5e4c59ea36775fb	MIT
+gopass	https://github.com/gopasspw/gopass.git	5fee97dc8d6580a84a977be9a96472dd35245e4c	MIT
+betterleaks	https://github.com/betterleaks/betterleaks.git	feb20f2af35409ea28e8f3b61059d27796f28ab7	MIT
+ast-grep	https://github.com/ast-grep/ast-grep.git	049148d2afdd7969ec4ae89c6ff9c3f14ae399d7	MIT
+crowdsec	https://github.com/crowdsecurity/crowdsec.git	22836c25df4c2425d33a1b91decd00316d64e67e	MIT
+rustic	https://github.com/rustic-rs/rustic.git	cbd0c5efa3e3168b4efaf78e945379761ed690c0	MIT OR Apache-2.0

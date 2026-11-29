@@ -1,0 +1,11 @@
+{
+  "extends": "./tsconfig",
+  "exclude": [
+    "spec/**/*"
+  ],
+  "compilerOptions": {
+    "rootDir": "./src",
+    "allowSyntheticDefaultImports": true,
+    "types": ["node", "react"]
+  }
+}

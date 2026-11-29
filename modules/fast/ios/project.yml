@@ -1,0 +1,38 @@
+name: DevMoter
+options:
+  bundleIdPrefix: com.devmoter
+  deploymentTarget:
+    iOS: '17.0'
+packages:
+  SwiftTerm:
+    url: https://github.com/migueldeicaza/SwiftTerm
+    exactVersion: 1.10.1
+targets:
+  DevMoter:
+    type: application
+    platform: iOS
+    sources: [DevMoter]
+    dependencies:
+      - sdk: libsqlite3.tbd
+      - package: SwiftTerm
+    info:
+      path: DevMoter/Info.plist
+      properties:
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIBackgroundModes: [fetch]
+        BGTaskSchedulerPermittedIdentifiers: [com.devmoter.fast.refresh]
+        CADisableMinimumFrameDurationOnPhone: true
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: com.devmoter.fast
+        SWIFT_VERSION: '5.0'
+        TARGETED_DEVICE_FAMILY: '1,2'
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: DevMoter
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_UILaunchScreen_Generation: YES
+        INFOPLIST_KEY_NSLocalNetworkUsageDescription: Connect to your private DevMoter server.
+        MARKETING_VERSION: '0.3.0'
+        INFOPLIST_KEY_NSCameraUsageDescription: Scan a DevMoter connection QR code on your trusted server.
+        CURRENT_PROJECT_VERSION: '5'

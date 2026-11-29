@@ -1,0 +1,405 @@
+.dm-tools-launcher {
+  position: fixed;
+  z-index: 80;
+  left: max(14px, env(safe-area-inset-left));
+  bottom: calc(14px + env(safe-area-inset-bottom));
+  width: 48px;
+  height: 48px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 15px;
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  box-shadow: 0 12px 30px rgba(0,0,0,.34);
+  font-size: 1.15rem;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dm-tools-scrim {
+  position: fixed;
+  z-index: 89;
+  inset: 0 auto auto 0;
+  width: 100%;
+  height: var(--dm-viewport-height, 100dvh);
+  border: 0;
+  background: rgba(3,5,8,.68);
+  backdrop-filter: blur(4px);
+}
+
+.dm-tools-scrim.hidden,
+.dm-tools-panel.hidden,
+.dm-tools-section.hidden {
+  display: none;
+}
+
+.dm-tools-panel {
+  /* Geometry comes from .dm-sheet-frame (zcode-theme.css). */
+  z-index: 90;
+  display: grid;
+  grid-template-rows: auto auto minmax(0, 1fr);
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  border-radius: 20px;
+  background: var(--surface-panel);
+  color: var(--text-primary);
+  box-shadow: 0 24px 80px rgba(0,0,0,.58);
+}
+
+.dm-tools-tabs,
+.dm-tools-row,
+.dm-terminal-actions,
+.dm-key-row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.dm-tools-tabs {
+  flex-wrap: wrap;
+  gap: 4px;
+  padding: 8px 12px;
+  border-bottom: 1px solid var(--border-hairline);
+}
+
+.dm-tools-tabs button,
+.dm-tools-row button,
+.dm-terminal-actions button,
+.dm-key-row button,
+.dm-tools-card button,
+.dm-device-gate button,
+.dm-tools-panel select,
+.dm-tools-panel input,
+.dm-tools-panel textarea {
+  min-height: 44px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: var(--surface-card);
+  color: var(--text-primary);
+  font: inherit;
+  font-size: .9rem;
+  -webkit-tap-highlight-color: transparent;
+}
+
+/* Inputs stay at 16px so iOS never zooms; pressables answer the tap. */
+.dm-tools-panel :is(select, input, textarea) { font-size: 16px; }
+.dm-tools-panel button { user-select: none; transition: transform 120ms cubic-bezier(0.23, 1, 0.32, 1); }
+.dm-tools-panel button:active:not(:disabled) { transform: scale(0.97); }
+
+.dm-tools-tabs button,
+.dm-tools-row button,
+.dm-terminal-actions button,
+.dm-key-row button,
+.dm-tools-card button,
+.dm-device-gate button {
+  min-width: 44px;
+  padding: 0 14px;
+  cursor: pointer;
+  touch-action: manipulation;
+}
+
+.dm-tools-tabs button {
+  flex: 0 0 auto;
+  min-height: 44px;
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-secondary);
+}
+
+.dm-tools-tabs button.active {
+  border-color: var(--border-hairline);
+  background: var(--surface-hover);
+  color: var(--text-primary);
+}
+
+.dm-tools-tabs button:focus-visible,
+.dm-tools-panel :focus-visible,
+.dm-tools-launcher:focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
+}
+
+.dm-tools-body {
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 20px 22px 24px;
+}
+
+.dm-tools-section {
+  display: grid;
+  align-content: start;
+  gap: 16px;
+  min-width: 0;
+}
+
+.dm-tools-row {
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.dm-tools-row > label {
+  display: grid;
+  gap: 7px;
+  flex: 1 1 220px;
+  min-width: 0;
+  color: var(--text-secondary);
+  font-size: .88rem;
+  line-height: 1.35;
+}
+
+.dm-tools-panel select,
+.dm-tools-panel input,
+.dm-tools-panel textarea {
+  width: 100%;
+  padding: 9px 11px;
+  box-sizing: border-box;
+}
+
+.dm-tools-panel input[type="checkbox"] {
+  width: 20px;
+  height: 20px;
+  min-height: 20px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.dm-tools-row > .dm-terminal-persist-label {
+  display: flex;
+  flex: 1 1 300px;
+  align-items: center;
+  gap: 11px;
+  min-height: 44px;
+  padding: 6px 12px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 10px;
+  background: var(--surface-hover);
+  cursor: pointer;
+}
+
+.dm-tools-panel textarea {
+  min-height: 112px;
+  resize: vertical;
+  line-height: 1.5;
+}
+
+.dm-terminal-shell {
+  position: relative;
+  min-height: 240px;
+  height: min(50vh, 540px);
+  overflow: hidden;
+  border: 1px solid var(--border-hairline);
+  border-radius: 13px;
+  background: var(--canvas-base);
+}
+
+.dm-terminal-placeholder {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  align-content: center;
+  justify-items: center;
+  gap: 8px;
+  padding: 24px;
+  color: var(--text-secondary);
+  text-align: center;
+  pointer-events: none;
+}
+
+.dm-terminal-placeholder strong {
+  color: var(--text-primary);
+  font-size: .95rem;
+}
+
+.dm-terminal-placeholder span {
+  max-width: 38ch;
+  font-size: .85rem;
+  line-height: 1.5;
+}
+
+.dm-terminal-shell .xterm {
+  height: 100%;
+  padding: 10px;
+  box-sizing: border-box;
+}
+
+.dm-terminal-actions {
+  flex-wrap: wrap;
+}
+
+.dm-tools-panel button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--canvas-base);
+  font-weight: 600;
+}
+
+.dm-terminal-actions .danger {
+  border-color: color-mix(in srgb, var(--status-error) 45%, transparent);
+  color: var(--status-error);
+}
+
+.dm-terminal-status,
+.dm-tools-note {
+  color: var(--text-secondary);
+  font-size: .84rem;
+  line-height: 1.55;
+  overflow-wrap: anywhere;
+}
+
+.dm-tools-note {
+  padding: 12px 14px;
+  border-left: 3px solid var(--border-subtle);
+  border-radius: 0 8px 8px 0;
+  background: var(--surface-hover);
+}
+
+.dm-key-row {
+  overflow-x: auto;
+  padding: 2px 2px 8px;
+  scrollbar-width: thin;
+  touch-action: pan-x;
+}
+
+.dm-key-row button {
+  flex: 0 0 auto;
+  min-width: 48px;
+  min-height: 44px;
+  background: var(--surface-panel);
+  color: var(--text-secondary);
+  font-size: .8rem;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+}
+
+.dm-key-row button.active {
+  background: var(--accent);
+  color: var(--canvas-base);
+}
+
+.dm-tools-list {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+}
+
+.dm-tools-card {
+  display: grid;
+  gap: 10px;
+  min-width: 0;
+  padding: 15px;
+  border: 1px solid var(--border-hairline);
+  border-radius: 13px;
+  background: var(--surface-hover);
+}
+
+.dm-tools-card > strong {
+  font-size: .96rem;
+  line-height: 1.4;
+}
+
+.dm-tools-card small,
+.dm-tools-card pre {
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: .84rem;
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+.dm-tools-card button {
+  justify-self: start;
+  min-height: 44px;
+}
+
+.dm-tools-card pre {
+  max-height: 18rem;
+  overflow: auto;
+}
+
+.dm-risk-high {
+  border-color: color-mix(in srgb, var(--status-error) 60%, transparent);
+  background: color-mix(in srgb, var(--status-error) 8%, transparent);
+}
+
+.dm-risk-low {
+  border-color: color-mix(in srgb, var(--status-success) 40%, transparent);
+}
+
+/* Unregistered device: explain the locked tab and link directly to Trusted devices registration. */
+.dm-tools-section[data-device-gated] > :not([data-device-gate]) { display: none; }
+.dm-device-gate-compact { display: flex; flex-direction: column; align-items: center; gap: var(--space-2); padding: var(--space-6) 0; }
+.dm-device-gate-compact small { color: var(--text-secondary); font-size: var(--font-size-caption); text-align: center; }
+.dm-tools-device-gate {
+  display: grid;
+  gap: 10px;
+  justify-items: start;
+  margin-top: 8px;
+}
+.dm-tools-device-gate strong {
+  font-size: 0.96rem;
+}
+.dm-tools-device-gate small {
+  color: var(--text-secondary);
+  font-size: 0.84rem;
+  line-height: 1.5;
+}
+.dm-device-gate-compact button,
+.dm-tools-device-gate button {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--canvas-base);
+  font-weight: 500;
+}
+
+.dm-tools-details {
+  border: 1px solid var(--border-hairline);
+  border-radius: 12px;
+  padding: 0 12px;
+}
+.dm-tools-details > summary {
+  min-height: 44px;
+  display: flex;
+  align-items: center;
+  color: var(--text-secondary);
+  cursor: pointer;
+  list-style-position: inside;
+}
+.dm-tools-details[open] { display: grid; gap: 12px; padding-bottom: 12px; }
+.dm-tools-details > label {
+  display: grid;
+  gap: 8px;
+  color: var(--text-secondary);
+  font-size: .88rem;
+}
+
+.dm-tools-panel button:disabled {
+  cursor: wait;
+  opacity: .58;
+}
+
+@media (min-width: 820px) {
+  .dm-terminal-shell {
+    height: min(48vh, 540px);
+  }
+}
+
+@media (max-width: 540px) {
+  .dm-tools-tabs {
+    padding-inline: 10px;
+    gap: 5px;
+  }
+
+  .dm-tools-tabs button {
+    padding-inline: 11px;
+    font-size: .86rem;
+  }
+
+  .dm-tools-body {
+    padding: 14px 12px 20px;
+  }
+
+  .dm-terminal-shell {
+    min-height: 210px;
+    height: 38vh;
+  }
+}

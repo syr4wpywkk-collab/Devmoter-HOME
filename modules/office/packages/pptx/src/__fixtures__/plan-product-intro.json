@@ -1,0 +1,47 @@
+{
+  "title": "Introducing NotePilot",
+  "audience": "Prospective customers",
+  "goal": "Present the product and its pricing tiers",
+  "slides": [
+    {
+      "intent": "title",
+      "heading": "NotePilot",
+      "bullets": ["Meeting notes, on autopilot"]
+    },
+    {
+      "intent": "concept",
+      "heading": "What it does",
+      "bullets": [
+        "Records and transcribes meetings",
+        "Extracts action items automatically",
+        "Syncs notes to your tools"
+      ]
+    },
+    {
+      "intent": "comparison",
+      "heading": "Plan comparison",
+      "table": {
+        "header": ["Feature", "Free", "Pro", "Team"],
+        "rows": [
+          ["Meetings / month", "5", "Unlimited", "Unlimited"],
+          ["Action items", "No", "Yes", "Yes"],
+          ["Shared workspace", "No", "No", "Yes"]
+        ]
+      }
+    },
+    {
+      "intent": "data",
+      "heading": "Time saved per week",
+      "chart": {
+        "kind": "line",
+        "labels": ["Week 1", "Week 2", "Week 3", "Week 4"],
+        "series": [{ "name": "hours saved", "values": [1.5, 2.5, 3.2, 4.0] }]
+      }
+    },
+    {
+      "intent": "closing",
+      "heading": "Get started today",
+      "bullets": ["Free tier, no credit card required"]
+    }
+  ]
+}

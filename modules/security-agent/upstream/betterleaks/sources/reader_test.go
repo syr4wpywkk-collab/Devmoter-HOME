@@ -1,0 +1,177 @@
+package sources
+
+import (
+	"context"
+	"errors"
+	"io"
+	"strings"
+	"testing"
+	"testing/iotest"
+
+	"github.com/betterleaks/betterleaks/v2/sources/internal/stream"
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
+)
+
+func TestReaderRequiresContent(t *testing.T) {
+	source := &Reader{}
+	err := source.Fragments(t.Context(), func(Fragment, error) error {
+		t.Fatal("unexpected fragment")
+		return nil
+	})
+
+	require.EqualError(t, err, "reader content is nil")
+}
+
+func TestReaderDoesNotInferProvenance(t *testing.T) {
+	source := &Reader{Content: strings.NewReader("token")}
+
+	var fragments []Fragment
+	require.NoError(t, source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+		require.NoError(t, err)
+		fragments = append(fragments, fragment)
+		return nil
+	}))
+
+	require.Len(t, fragments, 1)
+	assert.Nil(t, fragments[0].Attributes)
+	assert.Equal(t, 1, fragments[0].StartLine)
+}
+
+func TestReaderCopiesCallerAttributes(t *testing.T) {
+	attributes := map[string]string{
+		AttrPath:     "response.json",
+		AttrResource: "http.response",
+	}
+	source := &Reader{
+		Content:    strings.NewReader("token"),
+		Attributes: attributes,
+	}
+
+	require.NoError(t, source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+		require.NoError(t, err)
+		assert.Equal(t, attributes, fragment.Attributes)
+		fragment.Attributes["copy"] = "mutated"
+		return nil
+	}))
+	assert.NotContains(t, attributes, "copy")
+}
+
+type readerFunc func([]byte) (int, error)
+
+func (f readerFunc) Read(p []byte) (int, error) { return f(p) }
+
+func TestReaderDoesNotRediscoverEOF(t *testing.T) {
+	for _, input := range []string{"small file", "small file\n\n", ""} {
+		t.Run(input, func(t *testing.T) {
+			content := strings.NewReader(input)
+			reads := 0
+			source := &Reader{Content: readerFunc(func(p []byte) (int, error) {
+				reads++
+				return content.Read(p)
+			})}
+			var got strings.Builder
+			require.NoError(t, source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+				got.WriteString(fragment.Raw)
+				return err
+			}))
+			require.Equal(t, input, got.String())
+			wantReads := 2 // One data read and one EOF read.
+			if input == "" {
+				wantReads = 1
+			}
+			require.Equal(t, wantReads, reads)
+		})
+	}
+}
+
+func TestReaderShortReadsPreserveFragments(t *testing.T) {
+	source := &Reader{Content: iotest.OneByteReader(strings.NewReader("one\n\ntwo"))}
+	var fragments []Fragment
+	require.NoError(t, source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+		fragments = append(fragments, fragment)
+		return err
+	}))
+	require.Equal(t, []Fragment{{Raw: "one\n\n", StartLine: 1}, {Raw: "two", StartLine: 3}}, fragments)
+}
+
+func TestReaderYieldsFinalBytesBeforeReadError(t *testing.T) {
+	readFailure := errors.New("read failed")
+	for _, readErr := range []error{io.EOF, readFailure} {
+		for _, withData := range []bool{false, true} {
+			input := "one\ntwo"
+			reads := 0
+			source := &Reader{Content: readerFunc(func(p []byte) (int, error) {
+				reads++
+				if reads == 1 {
+					n := copy(p, input)
+					if withData {
+						return n, readErr
+					}
+					return n, nil
+				}
+				return 0, readErr
+			})}
+			var fragments []Fragment
+			var reported []error
+			err := source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+				fragments = append(fragments, fragment)
+				reported = append(reported, err)
+				return err
+			})
+			require.NotEmpty(t, fragments)
+			require.Equal(t, Fragment{Raw: input, StartLine: 1}, fragments[0])
+			require.NoError(t, reported[0])
+			if readErr == io.EOF {
+				require.NoError(t, err)
+				require.Len(t, fragments, 1)
+			} else {
+				require.ErrorIs(t, err, readFailure)
+				require.Len(t, fragments, 2)
+				require.Equal(t, Fragment{StartLine: 2}, fragments[1])
+				require.ErrorIs(t, reported[1], readFailure)
+			}
+		}
+	}
+}
+
+func TestReaderPreservesCallbackFailureAndCancellationAtEOF(t *testing.T) {
+	callbackErr := errors.New("callback failed")
+	source := &Reader{Content: strings.NewReader("small file")}
+	err := source.Fragments(t.Context(), func(Fragment, error) error { return callbackErr })
+	require.ErrorIs(t, err, callbackErr)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	source.Content = strings.NewReader("small file")
+	err = source.Fragments(ctx, func(Fragment, error) error {
+		cancel()
+		return nil
+	})
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestReaderFragmentColumnOffsets(t *testing.T) {
+	for name, raw := range map[string]string{
+		"no newlines": strings.Repeat("é", 200_000),
+		"aligned":     strings.Repeat(strings.Repeat("x", stream.BufferSize-2)+"\n\n", 3),
+		"CRLF":        strings.Repeat(strings.Repeat("é", 63_000)+"\r\n", 3) + "end",
+	} {
+		t.Run(name, func(t *testing.T) {
+			var got strings.Builder
+			chunks := 0
+			source := &Reader{Content: strings.NewReader(raw)}
+			require.NoError(t, source.Fragments(t.Context(), func(fragment Fragment, err error) error {
+				require.NoError(t, err)
+				prefix := raw[:got.Len()]
+				assert.Equal(t, strings.Count(prefix, "\n")+1, fragment.StartLine)
+				assert.Equal(t, len(prefix)-strings.LastIndexByte(prefix, '\n')-1, fragment.StartColumnOffset)
+				got.WriteString(fragment.Raw)
+				chunks++
+				return nil
+			}))
+			require.Greater(t, chunks, 2)
+			assert.Equal(t, raw, got.String())
+		})
+	}
+}

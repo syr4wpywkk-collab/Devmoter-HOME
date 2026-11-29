@@ -1,0 +1,58 @@
+{
+  "name": "@casl/mongoose",
+  "version": "9.1.1",
+  "description": "Allows to query accessible records from MongoDB based on CASL rules",
+  "main": "./dist/cjs/index.cjs",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.mjs",
+      "require": "./dist/cjs/index.cjs"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stalniy/casl.git",
+    "directory": "packages/casl-mongoose"
+  },
+  "bugs": {
+    "url": "https://github.com/stalniy/casl/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://casl.js.org",
+  "scripts": {
+    "build.prepare": "rm -rf dist/* && dx tsc",
+    "build": "npm run build.prepare && dx tsdown",
+    "lint": "dx eslint src/ spec/",
+    "test": "dx jest",
+    "release.prepare": "npm run lint && npm test && NODE_ENV=production npm run build",
+    "release": "pnpm publish --tag \"$RELEASE_DIST_TAG\" --publish-branch \"$RELEASE_PUBLISH_BRANCH\""
+  },
+  "keywords": [
+    "casl",
+    "mongo",
+    "authorization",
+    "acl",
+    "permissions"
+  ],
+  "author": "Sergii Stotskyi <sergiy.stotskiy@gmail.com>",
+  "license": "MIT",
+  "peerDependencies": {
+    "@casl/ability": "^7.0.0",
+    "mongoose": "^6.0.13 || ^7.0.0 || ^8.0.0 || ^9.0.0"
+  },
+  "devDependencies": {
+    "@casl/ability": "workspace:*",
+    "@casl/dx": "workspace:^",
+    "@types/jest": "^30.0.0",
+    "@types/node": "^26.0.0",
+    "chai": "^6.0.0",
+    "chai-spies": "^1.1.0",
+    "mongoose": "^9.5.0"
+  },
+  "files": [
+    "dist"
+  ]
+}
