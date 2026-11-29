@@ -105,3 +105,16 @@ test("openapi: only parameter-free GET operations are generated", () => {
   assert.deepEqual(parsed.operations.map((o) => o.id), ["listItems", "get_stats"]);
   assert.equal(parsed.skipped.length, 3);
 });
+
+
+test("OpenAPI: default server, server variables and $ref parameters", async () => {
+  const { parseOpenApi } = await import("../src/generator/openapi.ts");
+  const noServers = parseOpenApi({ openapi: "3.0.0", paths: { "/a": { get: {} } } }, "https://api.example.com/docs/openapi.json");
+  assert.equal(noServers.baseUrl, "https://api.example.com/");
+  const vars = parseOpenApi({ openapi: "3.0.0", servers: [{ url: "https://{region}.example.com/v1", variables: { region: { default: "eu" } } }], paths: {} }, null);
+  assert.equal(vars.baseUrl, "https://eu.example.com/v1");
+  const refs = parseOpenApi({ openapi: "3.0.0", servers: [{ url: "https://x.example.com" }], components: { parameters: { Q: { name: "q", in: "query", required: true }, O: { name: "o", in: "query" } } },
+    paths: { "/req": { get: { parameters: [{ $ref: "#/components/parameters/Q" }] } }, "/opt": { get: { parameters: [{ $ref: "#/components/parameters/O" }] } }, "/bad": { get: { parameters: [{ $ref: "#/components/parameters/Missing" }] } } } }, null);
+  assert.deepEqual(refs.operations.map((o) => o.path), ["/opt"]);
+  assert.deepEqual(refs.skipped.map((s) => s.path).sort(), ["/bad", "/req"]);
+});
