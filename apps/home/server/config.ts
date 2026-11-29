@@ -16,7 +16,7 @@ export class ConfigError extends Error {}
  * reverse proxy (e.g. Tailscale Serve) that terminates on 127.0.0.1.
  */
 export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
-  const host = env.DEVMOTER_HOME_HOST?.trim() || DEFAULT_HOST;
+  const host = (env.DEVMOTER_HOME_HOST?.trim() || DEFAULT_HOST).replace(/^\[(.*)\]$/, "$1");
   if (!isLoopbackHost(host)) {
     throw new ConfigError(`DEVMOTER_HOME_HOST=${host} is not a loopback address; HOME only binds to loopback.`);
   }

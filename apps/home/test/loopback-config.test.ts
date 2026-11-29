@@ -28,6 +28,7 @@ test("Host header guard blocks DNS rebinding names", () => {
 test("server config defaults to loopback and refuses public binds", () => {
   assert.deepEqual(readServerConfig({}), { host: DEFAULT_HOST, port: DEFAULT_PORT });
   assert.equal(readServerConfig({ DEVMOTER_HOME_PORT: "9000" }).port, 9000);
+  assert.equal(readServerConfig({ DEVMOTER_HOME_HOST: "[::1]" }).host, "::1");
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_HOST: "0.0.0.0" }), ConfigError);
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_PORT: "70000" }), ConfigError);
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_PORT: "abc" }), ConfigError);
