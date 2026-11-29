@@ -13,9 +13,7 @@ constraints:
 rule:
   any:
     - all:
-        - any:
-            - pattern: exec($$$ARGS)
-            - pattern: execSync($$$ARGS)
+        - pattern: exec($$$ARGS)
         - not:
             inside:
               stopBy: end
@@ -24,9 +22,20 @@ rule:
                 stopBy: end
                 any:
                   - kind: import_specifier
-                    regex: '^execFile(Sync)?\s+as\s+exec(Sync)?$'
+                    regex: '^execFile(Sync)?\s+as\s+exec$'
                   - pattern: const exec = promisify(execFile)
                   - pattern: const exec = util.promisify(execFile)
+    - all:
+        - pattern: execSync($$$ARGS)
+        - not:
+            inside:
+              stopBy: end
+              kind: program
+              has:
+                stopBy: end
+                any:
+                  - kind: import_specifier
+                    regex: '^execFile(Sync)?\s+as\s+execSync$'
                   - pattern: const execSync = execFileSync
     - pattern: $CP.exec($$$ARGS)
     - pattern: $CP.execSync($$$ARGS)
