@@ -1,0 +1,13 @@
+{
+  "name": "@devmoter/decision-service",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local DevMoter Decide service: Decision Provider adapters (Jev), budget, cache, history and the localhost API.",
+  "exports": { ".": "./src/index.ts" },
+  "bin": { "devmoter-decide": "./src/cli.ts" },
+  "scripts": {
+    "start": "node src/cli.ts",
+    "test": "node --test \"test/**/*.test.ts\""
+  }
+}

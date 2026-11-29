@@ -1,0 +1,10 @@
+{
+  "name": "@devmoter/decision-engine",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Local multi-criteria decision analysis for DevMoter Decide (no network, no dependencies).",
+  "exports": { ".": "./src/index.ts" },
+  "scripts": { "test": "node --test \"test/**/*.test.ts\"" },
+  "license": "SEE LICENSE IN ../../README.md"
+}
