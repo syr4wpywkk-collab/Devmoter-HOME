@@ -7,14 +7,29 @@ import type { ChartSpec } from "../../../../../packages/visualization/src/index.
 
 Chart.register(ArcElement, BarController, BarElement, CategoryScale, DoughnutController, Filler, Legend, LinearScale, LineController, LineElement, PieController, PointElement, RadarController, RadialLinearScale, ScatterController, Tooltip);
 
+/** Draws a ChartSpec on a detached canvas with a white background and returns it as a PNG data URL. */
+export function chartToPng(spec: ChartSpec, width = 960, height = 540): string {
+  const canvas = document.createElement("canvas");
+  canvas.width = width;
+  canvas.height = height;
+  const config = structuredClone(spec.config) as any;
+  config.options = { ...(config.options ?? {}), responsive: false, animation: false, devicePixelRatio: 1 };
+  config.plugins = [...(config.plugins ?? []), { id: "white-bg", beforeDraw: (c: Chart) => { const ctx = c.ctx; ctx.save(); ctx.fillStyle = "#ffffff"; ctx.fillRect(0, 0, c.width, c.height); ctx.restore(); } }];
+  const chart = new Chart(canvas, config);
+  try {
+    return canvas.toDataURL("image/png");
+  } finally {
+    chart.destroy();
+  }
+}
+
 /** Renders a ChartSpec locally on a canvas; the same numbers are available as a table. */
-export function ChartView({ spec, onCanvas }: { spec: ChartSpec; onCanvas?: (c: HTMLCanvasElement | null) => void }) {
+export function ChartView({ spec }: { spec: ChartSpec }) {
   const ref = useRef<HTMLCanvasElement>(null);
   const [showTable, setShowTable] = useState(false);
   useEffect(() => {
     if (!ref.current) return;
     const chart = new Chart(ref.current, structuredClone(spec.config) as never);
-    onCanvas?.(ref.current);
     return () => chart.destroy();
   }, [spec]);
   return (

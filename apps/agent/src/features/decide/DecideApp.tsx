@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useReducer, useRef, useState } from "react";
+import { useEffect, useMemo, useReducer, useState } from "react";
 import {
   analyze, compareScenarios, crossovers, DecisionValidationError, monteCarloWinShare, ordinalLevelValues, paretoFront, rankStability, uncertaintyBounds, validateProblem, weightSweep,
 } from "../../../../../packages/decision-engine/src/index.ts";
@@ -9,7 +9,7 @@ import {
 import type { ChartSpec } from "../../../../../packages/visualization/src/index.ts";
 import { api, ApiError } from "./api.ts";
 import type { Status } from "./api.ts";
-import { ChartView } from "./ChartView.tsx";
+import { ChartView, chartToPng } from "./ChartView.tsx";
 import { MODES, newId, reducer, sampleDraft, totalsDiff } from "./state.ts";
 import type { Draft } from "./state.ts";
 
@@ -55,7 +55,6 @@ export function DecideApp() {
   const [jev, setJev] = useState<{ choice: any; diff: ReturnType<typeof totalsDiff>; runs: any[] } | null>(null);
   const [agentOut, setAgentOut] = useState<any>(null);
   const [history, setHistory] = useState<{ id: string; title: string; mode: string; updatedAt: string }[]>([]);
-  const canvasRef = useRef<HTMLCanvasElement | null>(null);
 
   useEffect(() => localStorage.setItem(DRAFT_KEY, JSON.stringify(draft)), [draft]);
   const refreshStatus = () =>
@@ -160,9 +159,8 @@ export function DecideApp() {
 
   async function download(format: string) {
     if (format === "png") {
-      const url = canvasRef.current?.toDataURL("image/png");
-      if (!url) return setNotice("分析セクションでグラフを表示してから書き出してください。");
-      return Object.assign(document.createElement("a"), { href: url, download: `${chart?.id ?? "chart"}.png` }).click();
+      if (!chart) return setNotice("グラフを書き出すには、まず分析できる状態にしてください。");
+      return Object.assign(document.createElement("a"), { href: chartToPng(chart), download: `${chart.id}.png` }).click();
     }
     if (!draft.id) return setNotice("先に決定記録を保存してください。");
     const url = await api.exportUrl(draft.id, format);
@@ -265,7 +263,7 @@ export function DecideApp() {
                 <div className="tabs" role="tablist" aria-label="グラフ">
                   {charts.map((c) => <button key={c.id} role="tab" type="button" aria-selected={chart?.id === c.id} onClick={() => setChartId(c.id)}>{c.title}</button>)}
                 </div>
-                {chart && <ChartView spec={chart} onCanvas={(el) => (canvasRef.current = el)} />}
+                {chart && <ChartView spec={chart} />}
                 <Heatmap draft={draft} result={result} />
                 <p className="hint">計算方法: 重みを合計 1 に正規化し、各値を 0〜100（高いほど良い）に変換して S = Σ wⱼ·sᵢⱼ。コスト系の基準は向きを反転しています。</p>
               </>
