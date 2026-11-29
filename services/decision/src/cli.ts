@@ -29,5 +29,6 @@ const service = new DecisionService({
 const staticDir = process.env.DECIDE_STATIC_DIR ?? resolve(import.meta.dirname, "../../../apps/agent/dist");
 const { server, token } = createDecideServer({ service, token: process.env.DECIDE_TOKEN, staticDir });
 server.listen(port, "127.0.0.1", () => {
-  console.log(`DevMoter Decide on http://127.0.0.1:${port}/?token=${token} (data: ${dataDir})`);
+  const shown = process.env.DECIDE_TOKEN ? "<DECIDE_TOKEN>" : token;
+  console.log(`DevMoter Decide on http://127.0.0.1:${port}/?token=${shown} (data: ${dataDir})`);
 });
