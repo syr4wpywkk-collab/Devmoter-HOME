@@ -20,7 +20,7 @@ export function Templates(_: Shared) {
             <td>{t.platforms.join(" / ")}</td>
             <td>{t.permissions.join("、") || "なし"}</td>
             <td>{t.dependencies.join("、") || "なし"}<div className="muted">{t.license}</div></td>
-            <td>{t.status === "available" ? "利用可能" : "予定"}</td>
+            <td className="nowrap">{t.status === "available" ? "利用可能" : "予定"}</td>
           </tr>
         ))}</tbody>
       </table>

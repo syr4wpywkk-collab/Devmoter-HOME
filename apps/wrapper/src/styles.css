@@ -64,6 +64,7 @@ table { width: 100%; border-collapse: collapse; font-size: 14px; }
 th, td { text-align: left; padding: var(--s2) var(--s3); border-bottom: 1px solid var(--border); vertical-align: top; }
 thead th { white-space: nowrap; color: var(--text-muted); font-weight: 600; font-size: 12px; letter-spacing: 0.04em; border-bottom-color: var(--border-subtle); }
 tbody tr:hover { background: var(--panel); }
+.nowrap { white-space: nowrap; }
 .num { text-align: right; font-variant-numeric: tabular-nums; }
 .kv th { width: 9em; color: var(--text-muted); font-weight: 500; }
 
@@ -73,7 +74,7 @@ tbody tr:hover { background: var(--panel); }
 .stats dt { font-size: 12px; color: var(--text-muted); }
 .stats dd { margin: 0; font-size: 22px; font-variant-numeric: tabular-nums; font-weight: 600; }
 
-.status { font-size: 13px; padding-left: var(--s2); border-left: 3px solid var(--border-subtle); }
+.status { white-space: nowrap; font-size: 13px; padding-left: var(--s2); border-left: 3px solid var(--border-subtle); }
 .status-running { border-left-color: var(--ok); }
 .status-awaiting-approval, .status-needs-reapproval, .status-approved { border-left-color: var(--warn); }
 .status-build-failed, .status-quarantined { border-left-color: var(--danger); }
@@ -146,16 +147,15 @@ ul.plain { list-style: none; padding: 0; }
   table { display: block; overflow-x: auto; }
   .stats { grid-template-columns: repeat(3, minmax(0, 1fr)); }
   .stats > div:nth-child(4) { border-left: 0; padding-left: 0; }
-}
-@media (max-width: 720px) {
-  .shell { grid-template-columns: minmax(0, 1fr); }
+  .shell { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto 1fr; }
   .sidebar { position: static; height: auto; border-right: 0; border-bottom: 1px solid var(--border); }
   .sidebar ul { display: flex; overflow-x: auto; }
   .sidebar a { white-space: nowrap; border-left: 0; border-bottom: 3px solid transparent; }
   .sidebar a[aria-current="page"] { border-bottom-color: var(--accent); }
+}
+@media (max-width: 720px) {
   .content { padding: var(--s4); }
   .workflow li { grid-template-columns: 2em minmax(0, 1fr) 4em; }
   .workflow li > .muted { grid-column: 2 / -1; }
-  table { display: block; overflow-x: auto; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; animation: none !important; scroll-behavior: auto !important; } }
