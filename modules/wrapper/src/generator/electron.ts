@@ -28,8 +28,9 @@ app.whenReady().then(() => {
   });
   win.webContents.setWindowOpenHandler(({ url }) => { openOutside(url); return { action: "deny" }; });
   win.webContents.on("will-navigate", (event, url) => { if (!allowed(url)) { event.preventDefault(); openOutside(url); } });
-  win.webContents.on("will-redirect", (event, url) => { if (!allowed(url)) { event.preventDefault(); openOutside(url); } });
-  win.webContents.on("will-frame-navigate", (event) => { if (!allowed(event.url)) event.preventDefault(); });
+  win.webContents.on("will-redirect", (event, url, _isInPlace, isMainFrame) => { if (!allowed(url)) { event.preventDefault(); if (isMainFrame) openOutside(url); } });
+  // Sub-frames only; main-frame navigation is handled by will-navigate above (which opens the browser).
+  win.webContents.on("will-frame-navigate", (event) => { if (!event.isMainFrame && !allowed(event.url)) event.preventDefault(); });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
   win.loadURL(cfg.targetUrl);
 });
