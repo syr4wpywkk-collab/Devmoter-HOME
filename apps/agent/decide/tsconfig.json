@@ -16,5 +16,5 @@
     "skipLibCheck": true,
     "noEmit": true
   },
-  "include": ["src", "test", "vite.config.ts", "../../packages/decision-engine/src", "../../packages/decision-engine/test", "../../packages/visualization/src", "../../packages/visualization/test", "../../services/decision/src", "../../services/decision/test"]
+  "include": ["src", "test", "vite.config.ts", "../../../packages/decision-engine/src", "../../../packages/decision-engine/test", "../../../packages/visualization/src", "../../../packages/visualization/test", "../../../services/decision/src", "../../../services/decision/test"]
 }

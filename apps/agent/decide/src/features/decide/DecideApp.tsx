@@ -1,12 +1,12 @@
 import { useEffect, useMemo, useReducer, useState } from "react";
 import {
   analyze, compareScenarios, crossovers, DecisionValidationError, monteCarloWinShare, ordinalLevelValues, paretoFront, rankStability, uncertaintyBounds, validateProblem, weightSweep,
-} from "../../../../../packages/decision-engine/src/index.ts";
-import type { AnalysisResult, Criterion, DecisionProblem, MandatoryRule, NumericScale } from "../../../../../packages/decision-engine/src/index.ts";
+} from "../../../../../../packages/decision-engine/src/index.ts";
+import type { AnalysisResult, Criterion, DecisionProblem, MandatoryRule, NumericScale } from "../../../../../../packages/decision-engine/src/index.ts";
 import {
   choiceProbabilityPie, contributionStack, criterionBars, heatmap, radarProfiles, rawValueBar, sensitivityLine, totalScoreBar, tradeoffScatter, waterfall, weightsDonut,
-} from "../../../../../packages/visualization/src/index.ts";
-import type { ChartSpec } from "../../../../../packages/visualization/src/index.ts";
+} from "../../../../../../packages/visualization/src/index.ts";
+import type { ChartSpec } from "../../../../../../packages/visualization/src/index.ts";
 import { api, ApiError } from "./api.ts";
 import type { Status } from "./api.ts";
 import { ChartView, chartToPng } from "./ChartView.tsx";

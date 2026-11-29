@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { analyze } from "../../../packages/decision-engine/src/index.ts";
+import { analyze } from "../../../../packages/decision-engine/src/index.ts";
 import { reducer, sampleDraft, totalsDiff } from "../src/features/decide/state.ts";
 
 test("sample excludes the option that sends data outside", () => {

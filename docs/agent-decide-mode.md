@@ -10,17 +10,17 @@ charts, sensitivity analysis and history run locally. Manual Decide needs no API
 | `packages/decision-engine` | Pure TS engine: weight normalization, 0-100 normalization, cost/benefit direction, ordinal level values, mandatory rules, budget, missing values, ties, sensitivity (weight sweep, crossovers, stability), uncertainty bounds, seeded Monte Carlo, Pareto front, scenarios. No dependencies. |
 | `packages/visualization` | Builds Chart.js configs plus a same-numbers table for every chart (bar, horizontal bar, pie/donut, radar, stacked bar, line, scatter, waterfall, heatmap cells). Values only come from the analysis. Reusable by FAST/Office/BASE. |
 | `services/decision` | Localhost service (127.0.0.1, session token, host check): Decision Provider adapters (TypeSafe Direct, OpenCode Console, OpenRouter Decisions, offline mock), strict Choice/Score/Noul validation, SSRF allowlist, budget ledger, cache, retries/timeouts/rate limit, redacted history, MD/JSON/CSV export, Agent Decide gate. |
-| `apps/agent/src/features/decide` | Decision Canvas UI (Problem, Options, Criteria, Evidence, Analysis, Sensitivity, Risks, Conclusion, Decision Record). Desktop 3-column, mobile tabs. |
+| `apps/agent/decide/src/features/decide` | Decision Canvas UI (Problem, Options, Criteria, Evidence, Analysis, Sensitivity, Risks, Conclusion, Decision Record). Desktop 3-column, mobile tabs. |
 
 ## Run
 
 ```sh
-cd apps/agent && npm ci
+cd apps/agent/decide && npm ci
 npm test          # engine, visualization, service, UI state (mock providers only)
 npm run start     # builds the UI and serves it; open the printed http://127.0.0.1:8765/?token=... URL
 ```
 
-Dev: `DECIDE_TOKEN=dev node services/decision/src/cli.ts` and `DECIDE_TOKEN=dev npm run dev` in `apps/agent` (port 5179).
+Dev: `DECIDE_TOKEN=dev node services/decision/src/cli.ts` and `DECIDE_TOKEN=dev npm run dev` in `apps/agent/decide` (port 5179).
 
 Env: `TYPESAFE_API_KEY`, `OPENCODE_API_KEY`, `OPENROUTER_API_KEY` (read only by the service; never sent to the page or stored),
 `DECIDE_DATA_DIR` (default `~/.devmoter/decide`), `DECIDE_PORT`, `DECIDE_SECURITY_AGENT_HEALTH_URL` (loopback only).

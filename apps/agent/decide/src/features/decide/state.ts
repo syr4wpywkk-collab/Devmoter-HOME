@@ -1,4 +1,4 @@
-import type { Assessment, Criterion, DecisionProblem, MandatoryRule, Option, Scale } from "../../../../../packages/decision-engine/src/index.ts";
+import type { Assessment, Criterion, DecisionProblem, MandatoryRule, Option, Scale } from "../../../../../../packages/decision-engine/src/index.ts";
 
 export type DecideMode = "quick" | "deep" | "research" | "consensus" | "agent" | "manual";
 export type Evidence = { id: string; optionId?: string; summary: string; source?: string; retrievedAt?: string };

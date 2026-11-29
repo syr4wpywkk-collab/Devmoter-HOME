@@ -26,7 +26,7 @@ const service = new DecisionService({
   providers: [new MockDecisionProvider(), presetProvider("typesafe"), presetProvider("opencode"), presetProvider("openrouter")],
   securityStatus,
 });
-const staticDir = process.env.DECIDE_STATIC_DIR ?? resolve(import.meta.dirname, "../../../apps/agent/dist");
+const staticDir = process.env.DECIDE_STATIC_DIR ?? resolve(import.meta.dirname, "../../../apps/agent/decide/dist");
 const { server, token } = createDecideServer({ service, token: process.env.DECIDE_TOKEN, staticDir });
 server.listen(port, "127.0.0.1", () => {
   const shown = process.env.DECIDE_TOKEN ? "<DECIDE_TOKEN>" : token;

@@ -8,8 +8,8 @@
     "dev": "vite",
     "build": "vite build",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "test": "node --test \"test/**/*.test.ts\" \"../../packages/decision-engine/test/**/*.test.ts\" \"../../packages/visualization/test/**/*.test.ts\" \"../../services/decision/test/**/*.test.ts\"",
-    "start": "npm run build && node ../../services/decision/src/cli.ts",
+    "test": "node --test \"test/**/*.test.ts\" \"../../../packages/decision-engine/test/**/*.test.ts\" \"../../../packages/visualization/test/**/*.test.ts\" \"../../../services/decision/test/**/*.test.ts\"",
+    "start": "npm run build && node ../../../services/decision/src/cli.ts",
     "check": "npm run typecheck && npm test && npm run build"
   },
   "engines": {

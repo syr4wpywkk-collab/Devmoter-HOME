@@ -3,7 +3,7 @@ import {
   ArcElement, BarController, BarElement, CategoryScale, Chart, DoughnutController, Filler, Legend, LinearScale, LineController,
   LineElement, PieController, PointElement, RadarController, RadialLinearScale, ScatterController, Tooltip,
 } from "chart.js";
-import type { ChartSpec } from "../../../../../packages/visualization/src/index.ts";
+import type { ChartSpec } from "../../../../../../packages/visualization/src/index.ts";
 
 Chart.register(ArcElement, BarController, BarElement, CategoryScale, DoughnutController, Filler, Legend, LinearScale, LineController, LineElement, PieController, PointElement, RadarController, RadialLinearScale, ScatterController, Tooltip);
 

@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 
 const appDir = path.dirname(fileURLToPath(import.meta.url));
-const repoRoot = path.resolve(appDir, "../..");
+const repoRoot = path.resolve(appDir, "../../..");
 const servicePort = Number(process.env.DECIDE_PORT ?? 8765);
 
 // Dev: the Decide service runs separately (npm run start or node services/decision/src/cli.ts) and
