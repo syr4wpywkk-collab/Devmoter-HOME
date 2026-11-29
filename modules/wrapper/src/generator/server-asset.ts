@@ -99,7 +99,7 @@ function embeddedIPv4(a) {
   const g = groups.map((x) => parseInt(x || "0", 16));
   if (g.length !== 8) return null;
   const v4 = () => [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join(".");
-  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0) && (g[6] || g[7])) return v4();
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || (g[5] === 0 && g[6] !== 0))) return v4();
   if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4();
   return null;
 }
@@ -133,14 +133,8 @@ async function targetRefusal(url) {
   }
   return null;
 }
-function containsSecret(value, secret) {
-  if (typeof value === "string") return value.includes(secret);
-  if (typeof value === "number") return String(value).includes(secret);
-  if (Array.isArray(value)) return value.some((v) => containsSecret(v, secret));
-  if (value && typeof value === "object") return Object.entries(value).some(([k, v]) => k.includes(secret) || containsSecret(v, secret));
-  return false;
-}
 function redactDeep(value, secret) {
+  if (JSON.isRawJSON(value)) return value;
   if (typeof value === "string") return value.split(secret).join("[redacted]");
   if (Array.isArray(value)) return value.map((v) => redactDeep(v, secret));
   if (value && typeof value === "object") return Object.fromEntries(Object.entries(value).map(([k, v]) => [redactDeep(k, secret), redactDeep(v, secret)]));
@@ -180,14 +174,18 @@ async function handleGateway(req, res, opId) {
   }
   let text = Buffer.concat(chunks).toString("utf8");
   let parsed;
-  try { parsed = JSON.parse(text); } catch { return send(res, 502, { error: "API did not return JSON" }); }
+  try {
+    // Large integers keep their exact source text; a number equal to the key is redacted.
+    parsed = JSON.parse(text, (key, value, context) => {
+      if (typeof value !== "number" || !context || typeof context.source !== "string") return value;
+      if (secretValue && context.source === secretValue) return "[redacted]";
+      return Number.isSafeInteger(value) || !/^-?\d+$/.test(context.source) ? value : JSON.rawJSON(context.source);
+    });
+  } catch { return send(res, 502, { error: "API did not return JSON" }); }
   if (!upstream.ok) return send(res, 502, { error: "API returned " + upstream.status });
-  // Redact after decoding so escaped forms (\u0041...) of the key cannot slip through.
-  // Untouched responses are passed through byte for byte (no re-serialization, so large integers survive).
+  // Without a key the response passes through byte for byte. With a key it is always re-serialized from the
+  // parsed value, so escaped spellings and overwritten duplicate members cannot carry the key past redaction.
   if (!secretValue) return send(res, 200, text);
-  // A numeric key can only appear as a JSON number; refuse instead of guessing.
-  if (/^[0-9.eE+-]+$/.test(secretValue) && text.includes(secretValue)) return send(res, 502, { error: "API response contained the API key; refused" });
-  if (!containsSecret(parsed, secretValue)) return send(res, 200, text);
   return send(res, 200, JSON.stringify(redactDeep(parsed, secretValue)));
 }
 
