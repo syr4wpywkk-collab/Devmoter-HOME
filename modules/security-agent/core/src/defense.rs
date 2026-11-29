@@ -246,7 +246,10 @@ pub fn write_durable(path: &Path, bytes: &[u8], mode: u32) -> std::io::Result<()
     use std::io::Write;
     let dir = path.parent().unwrap_or(Path::new("."));
     std::fs::create_dir_all(dir)?;
-    let tmp = dir.join(format!(".{}.tmp", crypto::random_id("w").map_err(|_| std::io::Error::other("OS randomness unavailable"))?));
+    let tmp = dir.join(format!(
+        ".{}.tmp",
+        crypto::random_id("w").map_err(|_| std::io::Error::other("OS randomness unavailable"))?
+    ));
     let mut opts = std::fs::OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
