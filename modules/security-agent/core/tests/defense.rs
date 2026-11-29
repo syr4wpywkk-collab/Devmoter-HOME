@@ -140,3 +140,16 @@ fn unreadable_state_fails_closed() {
     assert!(!back.check(&alice(), DefendedOp::Update).allowed);
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn save_accepts_a_bare_file_name() {
+    let dir = std::env::temp_dir().join(format!("dsa-defense-rel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let prev = std::env::current_dir().unwrap();
+    std::env::set_current_dir(&dir).unwrap();
+    let r = dsa_core::defense::write_durable(std::path::Path::new("defense.json"), b"{}", 0o600);
+    std::env::set_current_dir(prev).unwrap();
+    r.unwrap();
+    assert!(dir.join("defense.json").exists());
+    std::fs::remove_dir_all(dir).unwrap();
+}
