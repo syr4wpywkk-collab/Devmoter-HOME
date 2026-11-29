@@ -199,7 +199,8 @@ fn rustic(args: &[&str], repo: &str) -> Result<(), String> {
 
 fn count_files(p: &Path) -> usize {
     match std::fs::read_dir(p) {
-        Ok(d) => d.flatten().map(|e| if e.path().is_dir() { count_files(&e.path()) } else { 1 }).sum(),
+        // file_type() does not follow symlinks, so link cycles cannot loop.
+        Ok(d) => d.flatten().map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { count_files(&e.path()) } else { 1 }).sum(),
         Err(_) => 0,
     }
 }
