@@ -1,0 +1,17 @@
+[package]
+name = "devmoter-recovery"
+version = "0.1.0"
+description = "Independent DevMoter recovery CLI; runs without HOME, FAST, BASE, AI, Docker or network"
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "devmoter-recovery"
+path = "src/main.rs"
+
+[dependencies]
+dsa-core = { path = "../core" }
+serde.workspace = true
+serde_json.workspace = true
+rpassword = "7"

@@ -1,0 +1,47 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { parsePreferences, serializePreferences, defaultLocale } from "../src/hooks/preferences.ts";
+import { parseRoute } from "../src/hooks/route.ts";
+import { filterCommands, type Command } from "../src/features/command-palette/commands.ts";
+import { QUICK_ACTIONS } from "../src/features/quick-actions/actions.ts";
+import { deriveNotices } from "../src/features/notifications/notifications.ts";
+import { messages } from "../src/i18n/messages.ts";
+
+test("preferences keep only known non-sensitive fields", () => {
+  const prefs = parsePreferences(JSON.stringify({ theme: "dark", locale: "en", sidebarCollapsed: true, token: "abc" }), "ja");
+  assert.deepEqual(prefs, { theme: "dark", locale: "en", sidebarCollapsed: true });
+  assert.ok(!serializePreferences({ ...prefs, token: "abc" } as never).includes("abc"));
+  assert.deepEqual(parsePreferences("{broken", "ja"), { theme: "system", locale: "ja", sidebarCollapsed: false });
+  assert.deepEqual(parsePreferences(JSON.stringify({ theme: "neon" }), "en").theme, "system");
+  assert.equal(defaultLocale(["en-US"]), "en");
+  assert.equal(defaultLocale(["ja-JP", "en"]), "ja");
+});
+
+test("routes fall back to home", () => {
+  assert.equal(parseRoute("#/security"), "security");
+  assert.equal(parseRoute("#/nope"), "home");
+  assert.equal(parseRoute(""), "home");
+});
+
+test("command search is case and width insensitive", () => {
+  const commands: Command[] = [
+    { id: "a", group: "modules", label: "DevMoter FAST", keywords: "開発", icon: "code" },
+    { id: "b", group: "modules", label: "DevMoter BASE", icon: "database" }
+  ];
+  assert.deepEqual(filterCommands(commands, "ｆａｓｔ").map((c) => c.id), ["a"]);
+  assert.deepEqual(filterCommands(commands, "devmoter 開発").map((c) => c.id), ["a"]);
+  assert.equal(filterCommands(commands, "").length, 2);
+});
+
+test("every quick action is marked planned until integrated", () => {
+  assert.equal(QUICK_ACTIONS.length, 8);
+  assert.ok(QUICK_ACTIONS.every((a) => a.status === "planned"));
+});
+
+test("notices never claim safety", () => {
+  assert.deepEqual(deriveNotices("disconnected", null, []).map((n) => n.id), ["api-offline"]);
+});
+
+test("ja and en catalogs have the same keys", () => {
+  assert.deepEqual(Object.keys(messages.en).sort(), Object.keys(messages.ja).sort());
+});

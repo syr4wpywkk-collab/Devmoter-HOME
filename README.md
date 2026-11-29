@@ -1,1 +1,99 @@
 # Devmoter-HOME
+
+DevMoter HOME is the single entry point for every DevMoter product: a self-hosted, local-first home dashboard that shows the real state of each module and never claims more than it can verify.
+
+> 「セルフホストにより外部に晒さない。」 — HOME listens on loopback only, sends no telemetry and loads nothing from external CDNs, fonts or analytics.
+
+## Quick start (HOME only)
+
+Requires Node.js 22.18 or later (TypeScript runs natively through Node's type stripping). Only HOME's own workspaces are installed; module dependencies under `modules/` are untouched.
+
+```bash
+npm ci                 # installs HOME + packages/* only (~30 packages, install scripts disabled via .npmrc)
+npm run dev            # Vite dev server + HOME API on http://127.0.0.1:5178
+```
+
+Production-style run:
+
+```bash
+npm run build          # builds apps/home/dist
+npm run start          # serves UI + API on http://127.0.0.1:8790
+```
+
+| Command | What it does |
+| --- | --- |
+| `npm run dev` | Dev server with hot reload; the read-only API runs inside Vite (one process). |
+| `npm run build` | Builds `index.html` and the standalone `recovery.html`. |
+| `npm run start` | Node HTTP server for the built UI and the API (no extra dependencies). |
+| `npm run typecheck` | `tsc` over HOME and `packages/*`. |
+| `npm test` | `node --test` unit and HTTP tests. |
+| `npm run check` | typecheck + test + build. |
+
+### Environment variables
+
+| Variable | Default | Notes |
+| --- | --- | --- |
+| `DEVMOTER_HOME_HOST` | `127.0.0.1` | Must be a loopback address (`127.0.0.0/8`, `::1`, `localhost`); anything else is refused at startup. |
+| `DEVMOTER_HOME_PORT` | `8790` | Chosen so it does not collide with FAST / BASE (`8787`). |
+| `DEVMOTER_HOME_FAST_URL` | unset | Loopback base URL of a running FAST, e.g. `http://127.0.0.1:8787`. HOME probes `GET /api/health`. |
+| `DEVMOTER_HOME_BASE_URL` | unset | Loopback base URL of a running BASE. HOME probes `GET /v1/health`. Give BASE its own port if FAST already uses 8787. |
+
+To use HOME from another device, forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 host`); do not expose it publicly.
+
+## Layout
+
+```
+apps/home/              HOME application (React 19 + TypeScript + Vite)
+  src/                  components, layouts, pages, features, hooks, services, types, styles, i18n
+  server/               loopback-only Node server and read-only API
+  recovery.html         standalone recovery guidance (no JS, no login)
+  test/                 node:test suites
+packages/contracts/     shared types between server and UI (module states, overview, security posture)
+packages/module-registry/  ModuleDefinition / ModuleRegistry and the six built-in modules
+packages/ui/            local icon set and small UI primitives
+modules/                imported product sources (not built or bundled by HOME)
+```
+
+## Module Registry
+
+Each module is a `ModuleDefinition` (`packages/module-registry/src/types.ts`): id, nav section, icon, localized description, directory, kind (`service` / `library` / `sources-only`), optional version source, optional loopback health probe, manual start hint and capabilities (`available` or `planned`). Adding a module means appending one definition to `builtinModules`; the launcher, navigation, command palette and module page pick it up without layout changes. The registry rejects duplicate ids, nav sections, unsafe directories, health paths and env names.
+
+Module states come from facts, never from guesses:
+
+| State | When |
+| --- | --- |
+| Running | The loopback health endpoint answered (401/403 counts as running, details withheld). |
+| Stopped | Connection refused on the configured endpoint. |
+| Unavailable | Library without its own process, or no endpoint configured. |
+| Error | Bad response, timeout, or a non-loopback endpoint was configured (refused, never contacted). |
+| Not Integrated | Directory missing from the checkout, or only upstream sources are present. |
+
+### Current module connection status
+
+| Module | Directory | HOME status |
+| --- | --- | --- |
+| DevMoter FAST | `modules/fast` | Probed via `DEVMOTER_HOME_FAST_URL` → `/api/health` (version reported). |
+| Devv-Agent | `modules/devagent` | Not Integrated on `main` (the source snapshot lives on `integration/add-devagent`); no health endpoint defined yet. |
+| DevMoter BASE | `modules/base` | Probed via `DEVMOTER_HOME_BASE_URL` → `/v1/health`. |
+| DevMoter Office | `modules/office` | Library (format engines); shown as Unavailable as a standalone runtime. |
+| Math Engine | `modules/math-engine` | Rust library / CLI / WASM; shown as Unavailable as a standalone runtime. |
+| Security Agent | `modules/security-agent` | Upstream sources only; Not Integrated. Security posture stays "not assessed". |
+
+HOME never starts, stops or executes modules; module pages show the manual start command as guidance.
+
+## Security decisions
+
+- Loopback-only bind, enforced in config; `Host` header checked on every request (DNS-rebinding guard, `421` otherwise).
+- API is read-only (`GET`/`HEAD`, `405` for anything else); there is no command-execution or Docker endpoint.
+- Health probes go only to loopback URLs without credentials, with a 1.5 s timeout, no redirects and a 64 KiB response cap. Only a sanitized version string is read; upstream text is never forwarded.
+- Strict CSP (`default-src 'self'`, no inline script/style), `nosniff`, `no-referrer`, `frame-ancestors 'none'`, COOP/CORP, Permissions-Policy. React renders text only; no `dangerouslySetInnerHTML`.
+- No secrets reach the frontend; `localStorage` holds only theme, locale and sidebar state, and unknown keys are dropped on read.
+- Without a connected Security Agent the assessment is always "unknown"; HOME's self-checks describe HOME itself, not the whole system.
+- Recovery guidance (`/recovery`) is a static page that works without JavaScript or login; privileged steps must be done on the host with separate identity verification.
+- Telemetry is disabled; system fonts and a local SVG icon set mean nothing is fetched from outside.
+
+## Not implemented yet
+
+Authentication and per-user authorization, project / AI-session / agent-task history, all quick actions (shown disabled as "Planned"), Security Agent runtime (permissions, secrets vault, login management, detection, countermeasures), backup/restore, Devv-Agent health probe, and starting modules from HOME.
+
+See `docs/integration-phase-0.md` for the source import process.

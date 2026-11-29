@@ -1,4 +1,4 @@
-import { barGeometry, radarGeometry, pointsAttribute } from "../../../packages/visualization/src/index.ts";
+import { barGeometry, radarGeometry, pointsAttribute } from "../../../packages/visualization/src/geometry.ts";
 
 const SERIES = ["var(--accent)", "var(--chart-2)", "var(--chart-3)"];
 

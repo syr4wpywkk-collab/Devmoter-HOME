@@ -12,5 +12,5 @@
     "skipLibCheck": true,
     "types": []
   },
-  "include": ["src", "../../packages/visualization/src", "../../packages/wrapper-contracts/src/frameworks.ts"]
+  "include": ["src", "../../packages/visualization/src/geometry.ts", "../../packages/wrapper-contracts/src/frameworks.ts"]
 }
