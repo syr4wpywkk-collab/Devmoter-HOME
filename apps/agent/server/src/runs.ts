@@ -1,0 +1,316 @@
+import type { AuditLog } from './audit.ts';
+import { TERMINAL_EVENTS, type AgentEvent } from './events.ts';
+import { EngineError, type Engine, type StartRunInput } from './engines/types.ts';
+import { checkToolForMode, type ModePolicy } from './policy/modes.ts';
+import type { SecurityAuthorizer } from './policy/security.ts';
+import { classifyTool } from './policy/tools.ts';
+import { redact } from './redact.ts';
+
+export type RunStatus = 'running' | 'waiting_for_approval' | 'stopping' | 'completed' | 'failed' | 'cancelled';
+
+export interface SequencedEvent {
+  seq: number;
+  event: AgentEvent;
+}
+
+interface PendingApproval {
+  generation: number | null;
+  tool: string;
+  choices: string[];
+}
+
+export interface RunRecord {
+  runId: string;
+  sessionId: string;
+  mode: ModePolicy;
+  status: RunStatus;
+  startedAt: number;
+  endedAt: number | null;
+  events: SequencedEvent[];
+  inputTokens: number;
+  outputTokens: number;
+  pending: Map<string, PendingApproval>;
+  currentTool: string | null;
+}
+
+interface LiveRun extends RunRecord {
+  listeners: Set<(e: SequencedEvent) => void>;
+  controller: AbortController;
+  lastEventId: string | null;
+  timer: NodeJS.Timeout | null;
+}
+
+const EVENT_BUFFER_LIMIT = 5000;
+const STREAM_RETRIES = 3;
+const STOP_FALLBACK_MS = 10_000;
+
+export class RunError extends Error {
+  readonly status: number;
+  readonly code: string;
+  constructor(status: number, code: string, message: string) {
+    super(message);
+    this.status = status;
+    this.code = code;
+  }
+}
+
+/**
+ * Supervises engine runs: relays events to UI subscribers, and enforces the DevMoter
+ * mode policy, Security Agent authorization, approval matching and run budgets.
+ */
+const FINISHED_RUNS_KEPT = 50;
+
+export class RunSupervisor {
+  private readonly runs = new Map<string, LiveRun>();
+  private readonly engine: Engine;
+  private readonly security: SecurityAuthorizer;
+  private readonly audit: AuditLog;
+  private readonly sleep: (ms: number) => Promise<void>;
+
+  constructor(engine: Engine, security: SecurityAuthorizer, audit: AuditLog, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))) {
+    this.engine = engine;
+    this.security = security;
+    this.audit = audit;
+    this.sleep = sleep;
+  }
+
+  private closing = false;
+
+  /** Refuses new runs and stops every active one. */
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    await Promise.allSettled(this.active().map((r) => this.stop(r.runId, 'shutdown')));
+  }
+
+  async start(input: Omit<StartRunInput, 'instructions'>, mode: ModePolicy): Promise<RunRecord> {
+    if (this.closing) throw new RunError(503, 'shutting_down', 'DevMoter Agent is shutting down');
+    if (!mode.available) throw new RunError(409, 'mode_unavailable', mode.unavailableReason ?? 'Mode is not available');
+    for (const r of this.runs.values()) {
+      if (r.sessionId === input.sessionId && !isTerminal(r.status)) {
+        throw new RunError(409, 'session_busy', 'This session already has an active run');
+      }
+    }
+    const { runId } = await this.engine.startRun({ ...input, instructions: mode.instructions });
+    const run: LiveRun = {
+      runId,
+      sessionId: input.sessionId,
+      mode,
+      status: 'running',
+      startedAt: Date.now(),
+      endedAt: null,
+      events: [],
+      inputTokens: 0,
+      outputTokens: 0,
+      pending: new Map(),
+      currentTool: null,
+      listeners: new Set(),
+      controller: new AbortController(),
+      lastEventId: null,
+      timer: null,
+    };
+    run.timer = setTimeout(() => void this.violate(run, 'budget_duration', `Run exceeded ${mode.maxDurationSec}s`), mode.maxDurationSec * 1000);
+    run.timer.unref?.();
+    this.runs.set(runId, run);
+    this.prune();
+    this.audit.record({ kind: 'run.start', runId, sessionId: input.sessionId, mode: mode.id });
+    this.emit(run, { type: 'run.started', runId, sessionId: input.sessionId });
+    void this.pump(run);
+    return run;
+  }
+
+  /** Keeps the most recent finished runs so late SSE subscribers can still replay them. */
+  private prune(): void {
+    const finished = [...this.runs.values()].filter((r) => isTerminal(r.status));
+    for (const r of finished.slice(0, Math.max(0, finished.length - FINISHED_RUNS_KEPT))) this.runs.delete(r.runId);
+  }
+
+  get(runId: string): RunRecord | undefined {
+    return this.runs.get(runId);
+  }
+
+  active(): RunRecord[] {
+    return [...this.runs.values()].filter((r) => !isTerminal(r.status));
+  }
+
+  all(): RunRecord[] {
+    return [...this.runs.values()];
+  }
+
+  subscribe(runId: string, after: number, listener: (e: SequencedEvent) => void): () => void {
+    const run = this.require(runId);
+    for (const e of run.events) if (e.seq > after) listener(e);
+    run.listeners.add(listener);
+    return () => run.listeners.delete(listener);
+  }
+
+  async stop(runId: string, reason = 'user'): Promise<void> {
+    const run = this.require(runId);
+    if (isTerminal(run.status)) return;
+    run.status = 'stopping';
+    this.audit.record({ kind: 'run.stop', runId, reason });
+    try {
+      await this.engine.stopRun(runId);
+    } catch (err) {
+      this.audit.record({ kind: 'run.stop.engine_error', runId, reason: (err as Error).message });
+    }
+    const fallback = setTimeout(() => {
+      if (!isTerminal(run.status)) this.finish(run, { type: 'run.cancelled', reason: `stop_${reason}_unconfirmed` });
+    }, STOP_FALLBACK_MS);
+    fallback.unref?.();
+  }
+
+  async approve(runId: string, requestId: string, choice: string): Promise<void> {
+    const run = this.require(runId);
+    const pending = run.pending.get(requestId);
+    if (!pending) throw new RunError(409, 'approval_not_pending', 'No matching approval request is pending');
+    if (!pending.choices.includes(choice)) throw new RunError(400, 'approval_choice_not_allowed', 'Choice is not allowed for this request');
+    if (choice === 'session' || choice === 'always') {
+      const decision = await this.security.authorize({
+        action: 'approval.widen', tool: pending.tool, mode: run.mode.id, sessionId: run.sessionId, risk: classifyTool(pending.tool).risk,
+      });
+      this.audit.record({ kind: 'approval.widen', runId, tool: pending.tool, decision: decision.allow ? 'allow' : 'deny', reason: decision.reason });
+      if (!decision.allow) throw new RunError(403, 'security_denied', decision.reason);
+    }
+    await this.engine.respondApproval(runId, requestId, pending.generation, choice);
+    run.pending.delete(requestId);
+    if (run.status === 'waiting_for_approval' && run.pending.size === 0) run.status = 'running';
+    this.audit.record({ kind: 'approval.respond', runId, tool: pending.tool, decision: choice === 'deny' ? 'deny' : 'allow', reason: choice });
+    this.emit(run, { type: 'approval.resolved', requestId, choice, by: 'user' });
+  }
+
+  private require(runId: string): LiveRun {
+    const run = this.runs.get(runId);
+    if (!run) throw new RunError(404, 'run_not_found', 'Run not found');
+    return run;
+  }
+
+  private async pump(run: LiveRun): Promise<void> {
+    for (let attempt = 0; attempt <= STREAM_RETRIES && !isTerminal(run.status); attempt++) {
+      if (attempt > 0) await this.sleep(500 * attempt);
+      try {
+        for await (const frame of this.engine.streamRun(run.runId, run.controller.signal, run.lastEventId)) {
+          if (frame.id) run.lastEventId = frame.id;
+          await this.handle(run, frame.event);
+          if (isTerminal(run.status)) return;
+        }
+      } catch (err) {
+        if (run.controller.signal.aborted) return;
+        this.audit.record({ kind: 'run.stream_error', runId: run.runId, reason: err instanceof EngineError ? err.code : 'stream_error' });
+      }
+    }
+    if (isTerminal(run.status)) return;
+    // Without a stream nothing supervises the run any more, so cancel it in the engine first.
+    try {
+      await this.engine.stopRun(run.runId);
+    } catch {
+      this.audit.record({ kind: 'run.stop_error', runId: run.runId, reason: 'engine_stream_lost' });
+    }
+    if (!isTerminal(run.status)) this.finish(run, { type: 'run.failed', error: 'engine_stream_lost' });
+  }
+
+  private async handle(run: LiveRun, event: AgentEvent): Promise<void> {
+    switch (event.type) {
+      case 'run.started':
+        return;
+      case 'tool.started':
+        return this.onToolStarted(run, event);
+      case 'tool.progress':
+        return this.emit(run, { ...event, text: redact(event.text) });
+      case 'approval.request':
+        return this.onApproval(run, event);
+      case 'approval.resolved':
+        run.pending.delete(event.requestId);
+        if (run.status === 'waiting_for_approval' && run.pending.size === 0) run.status = 'running';
+        return;
+      case 'usage':
+        run.inputTokens = Math.max(run.inputTokens, event.inputTokens);
+        run.outputTokens = Math.max(run.outputTokens, event.outputTokens);
+        this.emit(run, event);
+        if (run.inputTokens + run.outputTokens > run.mode.maxTotalTokens) {
+          await this.violate(run, 'budget_tokens', `Run exceeded ${run.mode.maxTotalTokens} tokens`);
+        }
+        return;
+      default:
+        if (TERMINAL_EVENTS.has(event.type)) return this.finish(run, event);
+        this.emit(run, event);
+    }
+  }
+
+  private async onToolStarted(run: LiveRun, event: Extract<AgentEvent, { type: 'tool.started' }>): Promise<void> {
+    run.currentTool = event.tool;
+    this.emit(run, { ...event, preview: event.preview === undefined ? undefined : redact(event.preview) });
+    const policy = classifyTool(event.tool);
+    const verdict = checkToolForMode(run.mode, policy);
+    if (!verdict.allowed) {
+      this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: 'deny', reason: verdict.code });
+      return this.violate(run, verdict.code ?? 'mode_denied', `${event.tool} is not allowed in ${run.mode.id} mode`);
+    }
+    if (!policy.privileged) return;
+    const decision = await this.security.authorize({ action: 'tool.execute', tool: event.tool, mode: run.mode.id, sessionId: run.sessionId, risk: policy.risk });
+    this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: decision.allow ? 'allow' : 'deny', reason: decision.reason });
+    if (!decision.allow) await this.violate(run, 'security_denied', `${event.tool}: ${decision.reason}`);
+  }
+
+  private async onApproval(run: LiveRun, event: Extract<AgentEvent, { type: 'approval.request' }>): Promise<void> {
+    const tool = run.currentTool ?? event.tool;
+    const policy = classifyTool(tool);
+    const verdict = checkToolForMode(run.mode, policy);
+    const decision = verdict.allowed
+      ? await this.security.authorize({ action: 'approval.grant', tool, mode: run.mode.id, sessionId: run.sessionId, risk: policy.risk })
+      : { allow: false, reason: verdict.code ?? 'mode_denied' };
+    if (!decision.allow) {
+      this.audit.record({ kind: 'approval.auto_deny', runId: run.runId, tool, decision: 'deny', reason: decision.reason });
+      try {
+        await this.engine.respondApproval(run.runId, event.requestId, event.generation, 'deny');
+      } catch (err) {
+        // A run we already stopped rejects late approval answers; that is not a failure.
+        if (run.status !== 'stopping') {
+          this.audit.record({ kind: 'approval.respond_error', runId: run.runId, tool, reason: redact((err as Error).message) });
+          await this.stop(run.runId, 'approval_auto_deny_failed');
+        }
+      }
+      this.emit(run, { type: 'policy.violation', code: 'approval_denied_by_policy', message: `${tool}: ${decision.reason}` });
+      this.emit(run, { type: 'approval.resolved', requestId: event.requestId, choice: 'deny', by: 'policy' });
+      return;
+    }
+    const choices = event.choices.filter((c) => (run.mode.approvalChoices as string[]).includes(c));
+    run.pending.set(event.requestId, { generation: event.generation, tool, choices });
+    run.status = 'waiting_for_approval';
+    this.emit(run, {
+      ...event,
+      tool,
+      choices,
+      command: event.command === undefined ? undefined : redact(event.command),
+      description: redact(event.description),
+    });
+  }
+
+  private async violate(run: LiveRun, code: string, message: string): Promise<void> {
+    if (isTerminal(run.status)) return;
+    this.emit(run, { type: 'policy.violation', code, message });
+    await this.stop(run.runId, code);
+  }
+
+  private finish(run: LiveRun, event: AgentEvent): void {
+    if (isTerminal(run.status)) return;
+    run.status = event.type === 'run.completed' ? 'completed' : event.type === 'run.failed' ? 'failed' : 'cancelled';
+    run.endedAt = Date.now();
+    run.pending.clear();
+    if (run.timer) clearTimeout(run.timer);
+    this.emit(run, event.type === 'run.failed' ? { ...event, error: redact(event.error) } : event);
+    this.audit.record({ kind: 'run.end', runId: run.runId, reason: run.status });
+    run.controller.abort();
+  }
+
+  private emit(run: LiveRun, event: AgentEvent): void {
+    const seq = (run.events.at(-1)?.seq ?? 0) + 1;
+    const entry = { seq, event };
+    run.events.push(entry);
+    if (run.events.length > EVENT_BUFFER_LIMIT) run.events.shift();
+    for (const l of run.listeners) l(entry);
+  }
+}
+
+export function isTerminal(status: RunStatus): boolean {
+  return status === 'completed' || status === 'failed' || status === 'cancelled';
+}

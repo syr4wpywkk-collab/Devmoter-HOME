@@ -29,18 +29,27 @@ export const fastModule: ModuleDefinition = {
 
 export const devagentModule: ModuleDefinition = {
   id: "devagent",
-  name: "Devv-Agent",
+  name: "DevMoter Agent",
   nav: "agent",
   icon: "agent",
   description: {
-    ja: "自律型 AI エージェント（Hermes Agent ベース）。",
-    en: "Autonomous AI agent based on Hermes Agent."
+    ja: "Hermes Agent を実行エンジンとする自律型 AI エージェント。独自 UI とローカル制御プレーン（apps/agent）。",
+    en: "Autonomous AI agent running on the Hermes Agent engine, with its own UI and local control plane (apps/agent)."
   },
-  directory: "modules/devagent",
+  // apps/agent is the DevMoter-owned UI and control plane; modules/devagent is the Hermes engine it drives.
+  directory: "apps/agent",
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
+  health: { urlEnv: "DEVMOTER_HOME_AGENT_URL", path: "/healthz", versionField: "version", openPath: "/" },
+  startHint: {
+    cwd: "apps/agent",
+    command: "# Hermes engine, in another terminal:\n# cd ../../modules/devagent && source ./activate && API_SERVER_ENABLED=true API_SERVER_KEY=<key> ./hermes gateway run\nnpm ci && npm run build\nHERMES_API_KEY=<key> npm start  # sign in with ~/.devmoter/agent/access-token"
+  },
   capabilities: [
-    { id: "agent-runs", label: { ja: "エージェント実行", en: "Agent runs" }, status: "planned" }
+    { id: "agent-runs", label: { ja: "エージェント実行", en: "Agent runs" }, status: "available" },
+    { id: "sessions", label: { ja: "セッション履歴", en: "Session history" }, status: "available" },
+    { id: "approvals", label: { ja: "承認とポリシー", en: "Approvals and policy" }, status: "available" },
+    { id: "automations", label: { ja: "自動化", en: "Automations" }, status: "planned" }
   ],
   order: 20
 };
