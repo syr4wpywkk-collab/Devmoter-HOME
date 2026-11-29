@@ -26,3 +26,12 @@ test("simulated values also drive budget checks", () => {
   assert.equal(share.b, 0);
   assert.equal(analyze(p, { valueOverrides: { b: { price: 1200 } } }).results.find((r) => r.optionId === "b")!.eligible, false);
 });
+
+test("uncertainty bounds keep an option whose range straddles the budget", async () => {
+  const { uncertaintyBounds } = await import("../src/index.ts");
+  const p = laptopProblem();
+  p.criteria[0].direction = "benefit";
+  p.budget = { criterionId: "price", limit: 1000 };
+  p.matrix.b.price = { value: 800, source: "manual", range: { low: 700, high: 1300 } };
+  assert.ok(uncertaintyBounds(p).some((r) => r.optionId === "b"));
+});

@@ -93,7 +93,8 @@ export function uncertaintyBounds(problem: DecisionProblem): UncertaintyRow[] {
   const best = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => favorable(l, h, c)) });
   const worst = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => unfavorable(l, h, c)) });
   const total = (r: AnalysisResult, id: string) => r.results.find((x) => x.optionId === id)!.total;
-  const eligible = best.results.filter((r) => r.eligible).map((r) => r.optionId);
+  // Eligible if any bound keeps it within constraints (a range can straddle a budget limit).
+  const eligible = problem.options.map((o) => o.id).filter((id) => [best, worst].some((r) => r.results.find((x) => x.optionId === id)!.eligible));
   return eligible.map((id) => {
     const others = eligible.filter((x) => x !== id);
     return {
