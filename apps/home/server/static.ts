@@ -1,0 +1,66 @@
+import { createReadStream } from "node:fs";
+import { stat } from "node:fs/promises";
+import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
+import { applySecurityHeaders, rejectForeignHost, sendJson } from "./http.ts";
+
+const TYPES: Record<string, string> = {
+  ".html": "text/html; charset=utf-8",
+  ".js": "text/javascript; charset=utf-8",
+  ".css": "text/css; charset=utf-8",
+  ".svg": "image/svg+xml",
+  ".png": "image/png",
+  ".ico": "image/x-icon",
+  ".json": "application/json; charset=utf-8",
+  ".webmanifest": "application/manifest+json",
+  ".woff2": "font/woff2",
+  ".txt": "text/plain; charset=utf-8"
+};
+
+/** Serves the built UI from distDir only; unknown extensions and paths outside distDir are refused. */
+export function createStaticHandler(distDir: string) {
+  const root = path.resolve(distDir);
+  return async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<void> {
+    applySecurityHeaders(res, { csp: true });
+    if (rejectForeignHost(req, res)) return;
+    if (req.method !== "GET" && req.method !== "HEAD") {
+      res.setHeader("Allow", "GET, HEAD");
+      sendJson(res, 405, { error: "method-not-allowed" });
+      return;
+    }
+    let pathname: string;
+    try {
+      pathname = decodeURIComponent(new URL(req.url ?? "/", "http://localhost").pathname);
+    } catch {
+      sendJson(res, 400, { error: "bad-path" });
+      return;
+    }
+    if (pathname.includes("\0")) {
+      sendJson(res, 400, { error: "bad-path" });
+      return;
+    }
+    if (pathname === "/" || pathname === "") pathname = "/index.html";
+    if (pathname === "/recovery" || pathname === "/recovery/") pathname = "/recovery.html";
+    const file = path.resolve(root, `.${pathname}`);
+    const type = TYPES[path.extname(file)];
+    if (!file.startsWith(root + path.sep) || !type) {
+      sendJson(res, 404, { error: "not-found" });
+      return;
+    }
+    try {
+      const info = await stat(file);
+      if (!info.isFile()) throw new Error("not a file");
+      res.statusCode = 200;
+      res.setHeader("Content-Type", type);
+      res.setHeader("Content-Length", info.size);
+      res.setHeader("Cache-Control", pathname.startsWith("/assets/") ? "public, max-age=31536000, immutable" : "no-cache");
+      if (req.method === "HEAD") {
+        res.end();
+        return;
+      }
+      createReadStream(file).pipe(res);
+    } catch {
+      sendJson(res, 404, { error: "not-found" });
+    }
+  };
+}

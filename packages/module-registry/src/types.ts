@@ -1,0 +1,41 @@
+import type { LocalizedText, ModuleId, ModuleKind, NavSection } from "@devmoter/contracts";
+
+export type ModuleIconName = "code" | "agent" | "database" | "document" | "sigma" | "shield";
+
+/** Where HOME reads a module's version from, relative to the module directory. */
+export type VersionSource =
+  | { type: "package-json"; file: string }
+  | { type: "cargo-workspace"; file: string };
+
+export interface HealthProbe {
+  /** Environment variable holding the module's loopback base URL, e.g. DEVMOTER_HOME_FAST_URL. */
+  urlEnv: string;
+  /** Path appended to the base URL; GET only, no credentials are sent. */
+  path: string;
+  /** Top-level JSON field carrying the version, if the endpoint reports one. */
+  versionField?: string;
+}
+
+export interface ModuleCapability {
+  id: string;
+  label: LocalizedText;
+  /** "available" only when the module ships it today; HOME integration is tracked separately. */
+  status: "available" | "planned";
+}
+
+export interface ModuleDefinition {
+  id: ModuleId;
+  name: string;
+  nav: NavSection;
+  icon: ModuleIconName;
+  description: LocalizedText;
+  /** Directory under the repository root, e.g. "modules/fast". */
+  directory: string;
+  kind: ModuleKind;
+  versionSource?: VersionSource;
+  health?: HealthProbe;
+  /** How to start the module by hand, shown as guidance only. HOME never runs it. */
+  startHint?: { cwd: string; command: string };
+  capabilities: readonly ModuleCapability[];
+  order: number;
+}

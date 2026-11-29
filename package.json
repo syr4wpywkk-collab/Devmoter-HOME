@@ -1,0 +1,24 @@
+{
+  "name": "devmoter-home-workspace",
+  "private": true,
+  "type": "module",
+  "description": "DevMoter HOME. Only apps/ and packages/ are npm workspaces; modules/ keep their own toolchains.",
+  "workspaces": [
+    "apps/home",
+    "packages/contracts",
+    "packages/module-registry",
+    "packages/ui"
+  ],
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "npm run dev -w @devmoter/home",
+    "build": "npm run build -w @devmoter/home",
+    "start": "npm run start -w @devmoter/home",
+    "preview": "npm run build && npm run start",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"packages/*/test/**/*.test.ts\" \"apps/home/test/**/*.test.ts\"",
+    "check": "npm run typecheck && npm test && npm run build"
+  }
+}
