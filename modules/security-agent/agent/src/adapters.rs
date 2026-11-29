@@ -72,6 +72,10 @@ pub fn parse_betterleaks(root: &Path, stdout: &str) -> Result<Vec<Finding>, Stri
     };
     Ok(items
         .iter()
+        // JSONL wraps each finding as {"schema_version", "finding"}; records
+        // without a rule (summaries) are not findings.
+        .map(|item| if item.get("finding").is_some() { &item["finding"] } else { item })
+        .filter(|f| f["rule_id"].as_str().is_some())
         .map(|f| {
             let rule = f["rule_id"].as_str().unwrap_or("unknown");
             let path = relative(root, f["location"]["path"].as_str().unwrap_or(""));
@@ -223,7 +227,7 @@ pub fn devmoter_rules(runner: &dyn Runner, root: &Path, home_dirs: &[&str], list
         Some(git) => {
             let toplevel = runner.run(&git, &["rev-parse", "--show-toplevel"], root).ok().filter(|o| o.status.success());
             let staged = runner
-                .run(&git, &["diff", "--cached", "--name-only", "-z"], root)
+                .run(&git, &["diff", "--cached", "--name-only", "--diff-filter=ACMRT", "-z"], root)
                 .ok()
                 .filter(|o| o.status.success());
             match (toplevel, staged) {
