@@ -17,7 +17,7 @@ charts, sensitivity analysis and history run locally. Manual Decide needs no API
 ```sh
 cd apps/agent && npm ci
 npm test          # engine, visualization, service, UI state (mock providers only)
-npm run start     # builds the UI and serves it at http://127.0.0.1:8765 (token injected into the page)
+npm run start     # builds the UI and serves it; open the printed http://127.0.0.1:8765/?token=... URL
 ```
 
 Dev: `DECIDE_TOKEN=dev node services/decision/src/cli.ts` and `DECIDE_TOKEN=dev npm run dev` in `apps/agent` (port 5179).

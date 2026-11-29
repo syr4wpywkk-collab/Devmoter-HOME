@@ -49,12 +49,12 @@ export type ServerOptions = { service: DecisionService; token?: string; staticDi
 export function createDecideServer(opts: ServerOptions) {
   const token = opts.token ?? randomBytes(24).toString("base64url");
   const svc = opts.service;
-  const authorized = (req: IncomingMessage) => {
-    const got = String(req.headers["x-decide-token"] ?? "");
+  const matches = (got: string) => {
     const a = Buffer.from(got);
     const b = Buffer.from(token);
     return a.length === b.length && timingSafeEqual(a, b);
   };
+  const authorized = (req: IncomingMessage) => matches(String(req.headers["x-decide-token"] ?? ""));
 
   const routes: [string, RegExp, (m: RegExpMatchArray, body: any, url: URL, res: ServerResponse) => Promise<unknown> | unknown][] = [
     ["GET", /^\/api\/decide\/status$/, async () => ({ providers: svc.providerInfo(), settings: svc.settings, usage: svc.ledger.summary(), exportFormats: EXPORT_FORMATS })],
@@ -68,7 +68,9 @@ export function createDecideServer(opts: ServerOptions) {
     ["PUT", /^\/api\/decide\/history\/([0-9a-f-]{36})$/, (m, b) => {
       const existing = svc.history.get(m[1]);
       if (!existing) throw new HttpError(404, "not found");
-      return svc.history.save({ ...existing, ...b, id: existing.id, createdAt: existing.createdAt });
+      const merged: Record<string, unknown> = { ...existing, ...b, id: existing.id, createdAt: existing.createdAt };
+      for (const k of ["finalDecision", "outcome"]) if (merged[k] === null) delete merged[k];
+      return svc.history.save(merged as never);
     }],
     ["GET", /^\/api\/decide\/history\/([0-9a-f-]{36})\/export$/, (m, _b, url, res) => {
       const rec = svc.history.get(m[1]);
@@ -82,14 +84,15 @@ export function createDecideServer(opts: ServerOptions) {
     }],
   ];
 
-  const serveStatic = (path: string, res: ServerResponse) => {
+  const serveStatic = (path: string, query: string | null, res: ServerResponse) => {
     if (!opts.staticDir) return false;
     const rel = normalize(path).replace(/^(\.\.[/\\])+/, "");
     let file = join(opts.staticDir, rel);
     if (!file.startsWith(opts.staticDir) || !existsSync(file) || rel === "/" || rel === "") file = join(opts.staticDir, "index.html");
     if (!existsSync(file)) return false;
     let body: string | Buffer = readFileSync(file);
-    if (file.endsWith("index.html")) body = body.toString("utf8").replace("</head>", `<script>window.__DECIDE_TOKEN__=${JSON.stringify(token)}</script></head>`);
+    // The token is only handed to a page opened with the URL the CLI prints, so other local users cannot fetch it.
+    if (file.endsWith("index.html") && query !== null && matches(query)) body = body.toString("utf8").replace("</head>", `<script>window.__DECIDE_TOKEN__=${JSON.stringify(token)}</script></head>`);
     res.writeHead(200, { "content-type": MIME[extname(file)] ?? "application/octet-stream", "x-content-type-options": "nosniff", "x-frame-options": "DENY" });
     res.end(body);
     return true;
@@ -100,7 +103,7 @@ export function createDecideServer(opts: ServerOptions) {
       if (!LOCAL_HOSTS.test(String(req.headers.host ?? ""))) throw new HttpError(421, "host not allowed");
       const url = new URL(req.url ?? "/", "http://localhost");
       if (!url.pathname.startsWith("/api/")) {
-        if (req.method === "GET" && serveStatic(url.pathname, res)) return;
+        if (req.method === "GET" && serveStatic(url.pathname, url.searchParams.get("token"), res)) return;
         throw new HttpError(404, "not found");
       }
       if (url.pathname === "/api/health" && req.method === "GET") return send(res, 200, { ok: true, service: "devmoter-decide", version: "0.1.0" });

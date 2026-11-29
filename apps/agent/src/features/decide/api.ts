@@ -24,6 +24,7 @@ async function call<T>(method: string, path: string, body?: unknown): Promise<T>
     throw new ApiError(0, "Decide サービスに接続できません（手動分析はそのまま使えます）");
   }
   const json = await res.json().catch(() => ({}));
+  if (res.status === 401) throw new ApiError(401, "Decide サービスの認証がありません。起動時に表示された ?token= 付きの URL で開いてください（手動分析はそのまま使えます）");
   if (!res.ok) throw new ApiError(res.status, json.error ?? `HTTP ${res.status}`, json.kind);
   return json as T;
 }
