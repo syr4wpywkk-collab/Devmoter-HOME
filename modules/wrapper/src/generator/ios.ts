@@ -343,6 +343,11 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     private var webView: WKWebView!
     private var downloadDestination: URL?
 
+    static func allowedBlob(_ url: URL) -> Bool {
+        guard url.scheme == "blob", let inner = URL(string: String(url.absoluteString.dropFirst(5))) else { return false }
+        return allowed(inner)
+    }
+
     static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = url.host?.lowercased() else { return nil }
         let isDefault = url.port == nil || (scheme == "https" && url.port == 443) || (scheme == "http" && url.port == 80)
@@ -373,7 +378,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
         // blob: files created by an allowed page (blob:https://host/uuid) may be downloaded when downloads are allowed.
-        if url.scheme == "blob", let inner = URL(string: String(url.absoluteString.dropFirst(5))), Self.allowed(inner) {
+        if Self.allowedBlob(url) {
             return decisionHandler(Self.allowDownloads && navigationAction.shouldPerformDownload ? .download : (navigationAction.shouldPerformDownload ? .cancel : .allow))
         }
         if Self.allowed(url) { return decisionHandler(navigationAction.shouldPerformDownload ? (Self.allowDownloads ? .download : .cancel) : .allow) }
@@ -410,7 +415,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     // target=_blank: never open a second web view.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
-            if Self.allowed(url) { webView.load(navigationAction.request) }
+            if Self.allowed(url) || Self.allowedBlob(url) { webView.load(navigationAction.request) }
             else if Self.openExternal, Self.origin(of: url) != nil { UIApplication.shared.open(url) }
         }
         return nil
