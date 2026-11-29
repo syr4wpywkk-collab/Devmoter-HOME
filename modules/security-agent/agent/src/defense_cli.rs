@@ -55,16 +55,7 @@ fn load_incidents() -> Result<BTreeMap<String, Incident>, String> {
 }
 
 fn write_private(path: &std::path::Path, bytes: &[u8], mode: u32) -> Result<(), String> {
-    let dir = path.parent().unwrap_or(std::path::Path::new("."));
-    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-    let tmp = dir.join(format!(".{}.tmp", crypto::random_id("w").map_err(|e| e.to_string())?));
-    std::fs::write(&tmp, bytes).map_err(|e| e.to_string())?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(mode)).map_err(|e| e.to_string())?;
-    }
-    std::fs::rename(tmp, path).map_err(|e| e.to_string())
+    dsa_core::defense::write_durable(path, bytes, mode).map_err(|e| e.to_string())
 }
 
 fn save_incidents(m: &BTreeMap<String, Incident>) -> Result<(), String> {
