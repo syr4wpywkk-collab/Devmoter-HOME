@@ -118,6 +118,8 @@ export function usageFrom(raw: Json): AgentEvent | null {
   return { type: 'usage', inputTokens: usage.input_tokens as number, outputTokens: num(usage.output_tokens) ?? 0 };
 }
 
+const SEARCH_PAGES = 10;
+
 export class HermesEngine implements Engine {
   readonly id = 'hermes' as const;
   private readonly baseUrl: string;
@@ -199,13 +201,18 @@ export class HermesEngine implements Engine {
   }
 
   async listSessions(query?: string): Promise<SessionSummary[]> {
-    const qs = new URLSearchParams({ limit: '200' });
-    if (query) qs.set('title', query);
-    const body = await this.json<{ data?: Json[] }>(`/api/sessions?${qs}`);
-    const sessions = (body.data ?? []).map(toSession);
-    if (!query) return sessions;
-    const q = query.toLowerCase();
-    return sessions.filter((s) => (s.title ?? '').toLowerCase().includes(q) || s.id.includes(q));
+    // Hermes' `title` filter is exact-match only, so substring search pages through the list here.
+    const page = 200;
+    const pages = query ? SEARCH_PAGES : 1;
+    const q = query?.toLowerCase();
+    const found: SessionSummary[] = [];
+    for (let i = 0; i < pages; i++) {
+      const body = await this.json<{ data?: Json[] }>(`/api/sessions?limit=${page}&offset=${i * page}`);
+      const rows = (body.data ?? []).map(toSession);
+      found.push(...(q ? rows.filter((s) => (s.title ?? '').toLowerCase().includes(q) || s.id.includes(q)) : rows));
+      if (rows.length < page) break;
+    }
+    return found;
   }
 
   async createSession(title?: string): Promise<SessionSummary> {
