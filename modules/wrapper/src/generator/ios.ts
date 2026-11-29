@@ -14,7 +14,7 @@ function oid(seed: string, key: string): string {
 }
 
 export function iosProductName(id: string): string {
-  return id.split("-").map((p) => p[0].toUpperCase() + p.slice(1)).join("");
+  return id.split("-").filter(Boolean).map((p) => p[0].toUpperCase() + p.slice(1)).join("");
 }
 
 export function iosBundleId(id: string): string {
