@@ -8,6 +8,7 @@ pub mod audit;
 pub mod authz;
 pub mod countermeasures;
 pub mod crypto;
+pub mod defense;
 pub mod detection;
 pub mod identity;
 pub mod incident;
