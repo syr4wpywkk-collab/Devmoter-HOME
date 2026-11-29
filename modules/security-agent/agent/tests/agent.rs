@@ -1,0 +1,262 @@
+use devmoter_security::adapters::{self, Runner};
+use devmoter_security::posture::{self, AuditState, ScanReport, POSTURE_VERSION};
+use devmoter_security::server::{self, route};
+use dsa_core::detection::Coverage;
+use std::cell::RefCell;
+use std::os::unix::process::ExitStatusExt;
+use std::path::{Path, PathBuf};
+use std::process::{ExitStatus, Output};
+
+const FIX: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures");
+
+struct Fake {
+    bins: Vec<&'static str>,
+    replies: Vec<(&'static str, i32, String)>,
+    calls: RefCell<Vec<Vec<String>>>,
+}
+
+impl Runner for Fake {
+    fn find(&self, bin: &str) -> Option<PathBuf> {
+        self.bins.contains(&bin).then(|| PathBuf::from(format!("/fake/{bin}")))
+    }
+    fn run(&self, bin: &Path, args: &[&str], _cwd: &Path) -> std::io::Result<Output> {
+        let mut call = vec![bin.display().to_string()];
+        call.extend(args.iter().map(|a| a.to_string()));
+        self.calls.borrow_mut().push(call.clone());
+        let joined = call.join(" ");
+        let (_, code, out) = self
+            .replies
+            .iter()
+            .find(|(k, _, _)| joined.contains(k))
+            .cloned()
+            .unwrap_or(("", 127, String::new()));
+        Ok(Output {
+            status: ExitStatus::from_raw(code << 8),
+            stdout: out.into_bytes(),
+            stderr: vec![],
+        })
+    }
+}
+
+fn fake(bins: Vec<&'static str>, replies: Vec<(&'static str, i32, String)>) -> Fake {
+    Fake {
+        bins,
+        replies,
+        calls: RefCell::new(vec![]),
+    }
+}
+
+fn fixture(name: &str) -> String {
+    std::fs::read_to_string(format!("{FIX}/{name}")).unwrap()
+}
+
+#[test]
+fn missing_tools_are_not_scanned_never_clean() {
+    let f = fake(vec![], vec![]);
+    let root = Path::new("/repo");
+    for r in [
+        adapters::betterleaks(&f, root),
+        adapters::ast_grep(&f, root, Path::new("/rules")),
+        adapters::crowdsec(&f, root),
+    ] {
+        assert_eq!(r.coverage, Coverage::NotScanned, "{}", r.source);
+        assert!(r.findings.is_empty());
+    }
+    let rules = adapters::devmoter_rules(&f, root, &["/home/u"], None);
+    assert!(rules.iter().all(|r| r.coverage == Coverage::NotScanned));
+}
+
+#[test]
+fn betterleaks_runs_offline_and_keeps_no_secret_values() {
+    let f = fake(
+        vec!["betterleaks"],
+        vec![("--version", 0, "betterleaks 1.2.0\n".into()), (" fs ", 0, fixture("betterleaks.jsonl"))],
+    );
+    let r = adapters::betterleaks(&f, Path::new("/repo"));
+    assert_eq!(r.coverage, Coverage::Scanned);
+    assert_eq!(r.findings.len(), 2);
+    assert_eq!(r.findings[0].target, "apps/home/.env");
+    assert_eq!(r.findings[0].line, Some(3));
+    assert_eq!(r.findings[0].rule_id, "betterleaks.github-pat");
+    assert_eq!(r.findings[0].fingerprint.len(), 16);
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(!json.contains("REDACTED") && !json.contains("ghp_"), "{json}");
+    let call = f.calls.borrow().iter().find(|c| c.contains(&"fs".to_string())).cloned().unwrap();
+    assert!(call.contains(&"--redact".to_string()));
+    assert!(!call.iter().any(|a| a.contains("validate") || a.contains("analyze")));
+
+    let bad = fake(vec!["betterleaks"], vec![("--version", 0, "x".into()), (" fs ", 2, String::new())]);
+    assert_eq!(adapters::betterleaks(&bad, Path::new("/repo")).coverage, Coverage::Failed);
+    let garbage = fake(vec!["betterleaks"], vec![("--version", 0, "x".into()), (" fs ", 0, "{not json".into())]);
+    assert_eq!(adapters::betterleaks(&garbage, Path::new("/repo")).coverage, Coverage::Failed);
+}
+
+#[test]
+fn ast_grep_requires_real_binary_identity() {
+    let impostor = fake(vec!["ast-grep"], vec![("--version", 0, "sg from shadow-utils".into())]);
+    assert_eq!(
+        adapters::ast_grep(&impostor, Path::new("/repo"), Path::new("/rules")).coverage,
+        Coverage::Failed
+    );
+    let json = r#"[{"ruleId":"devmoter-eval","severity":"error","file":"/repo/a.ts","range":{"start":{"line":4,"column":0}},"message":"Dynamic code evaluation","text":"eval(secret)","lines":"eval(secret)"}]"#;
+    let ok = fake(vec!["ast-grep"], vec![("--version", 0, "ast-grep 0.41.0".into()), (" scan ", 1, json.into())]);
+    let r = adapters::ast_grep(&ok, Path::new("/repo"), Path::new("/rules"));
+    assert_eq!(r.coverage, Coverage::Scanned);
+    assert_eq!((r.findings[0].target.as_str(), r.findings[0].line), ("a.ts", Some(5)));
+    assert!(
+        !serde_json::to_string(&r).unwrap().contains("eval(secret)"),
+        "matched source text is never kept"
+    );
+}
+
+#[test]
+fn crowdsec_alerts_and_unreachable_lapi() {
+    let ok = fake(vec!["cscli"], vec![("alerts", 0, fixture("crowdsec-alerts.json"))]);
+    let r = adapters::crowdsec(&ok, Path::new("/repo"));
+    assert_eq!(r.coverage, Coverage::Scanned);
+    assert_eq!(r.findings[0].rule_id, "crowdsec.crowdsecurity/ssh-bf");
+    let down = fake(vec!["cscli"], vec![("alerts", 1, String::new())]);
+    assert_eq!(adapters::crowdsec(&down, Path::new("/repo")).coverage, Coverage::Failed);
+}
+
+#[test]
+fn devmoter_git_rules_flag_home_wide_repo_and_staged_secrets() {
+    let f = fake(
+        vec!["git"],
+        vec![
+            ("rev-parse", 0, "/home/u\n".into()),
+            ("diff --cached", 0, ".env\0src/a.ts\0id_ed25519\0".into()),
+        ],
+    );
+    let r = adapters::devmoter_rules(&f, Path::new("/home/u"), &["/home/u"], Some(vec![]));
+    let git = &r[0];
+    assert_eq!(git.coverage, Coverage::Scanned);
+    let ids: Vec<&str> = git.findings.iter().map(|x| x.rule_id.as_str()).collect();
+    assert_eq!(
+        ids,
+        vec!["devmoter.staged_sensitive_path", "devmoter.staged_sensitive_path", "devmoter.home_wide_git"]
+    );
+    assert_eq!(r[1].coverage, Coverage::Scanned);
+}
+
+#[test]
+fn proc_net_tcp_listeners() {
+    let v4 = "  sl  local_address rem_address   st\n   0: 0100007F:2256 00000000:0000 0A\n   1: 00000000:1F90 00000000:0000 0A\n   2: 3500007F:0035 00000000:0000 0A\n   3: 0100007F:9C40 0100007F:2256 01\n";
+    let v6 = "  sl  local_address rem_address st\n   0: 00000000000000000000000001000000:2256 00000000000000000000000000000000:0000 0A\n   1: 00000000000000000000000000000000:0016 00000000000000000000000000000000:0000 0A\n";
+    let l = adapters::parse_proc_net_tcp(&[v4, v6]);
+    let binds: Vec<(String, u16)> = l.iter().map(|x| (x.bind.clone(), x.port)).collect();
+    assert_eq!(
+        binds,
+        vec![
+            ("127.0.0.1".into(), 8790),
+            ("0.0.0.0".into(), 8080),
+            ("127.0.0.53".into(), 53),
+            ("::1".into(), 8790),
+            ("::".into(), 22)
+        ]
+    );
+    let findings = dsa_core::detection::check_listeners(&l, &[]);
+    let exposed: Vec<&str> = findings
+        .iter()
+        .filter(|f| f.rule_id == "devmoter.unintended_exposure")
+        .map(|f| f.target.as_str())
+        .collect();
+    assert_eq!(exposed, vec!["port-8080 0.0.0.0:8080", "port-22 :::22"]);
+}
+
+#[test]
+fn posture_report_roundtrip_and_audit_state() {
+    let dir = std::env::temp_dir().join(format!("dsa-agent-{}", dsa_core::crypto::random_id("t").unwrap()));
+    let p = posture::posture(&dir, &dir.join("rec"), false);
+    assert!(p.last_scan.is_none());
+    assert_eq!(p.audit.state, AuditState::Missing);
+    assert_eq!(p.recovery.keys_active, 0);
+    let report = ScanReport {
+        version: POSTURE_VERSION,
+        agent_version: "0".into(),
+        generated_at_ms: 1,
+        scans: vec![devmoter_security::posture::ScanResult::not_scanned("betterleaks", "/r", "missing")],
+    };
+    posture::write_report(&dir, &report).unwrap();
+    assert_eq!(posture::read_report(&dir), Some(report));
+    std::fs::write(dir.join("posture.json"), r#"{"version":99}"#).unwrap();
+    assert_eq!(posture::read_report(&dir), None, "unknown versions are ignored, not trusted");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn server_is_read_only_and_loopback_only() {
+    let body = || r#"{"x":1}"#.to_string();
+    assert_eq!(route("GET", "/v1/posture", Some("127.0.0.1:8795"), &body).status, 200);
+    assert_eq!(route("GET", "/v1/health", Some("localhost:8795"), &body).status, 200);
+    assert_eq!(route("GET", "/v1/health", Some("[::1]:8795"), &body).status, 200);
+    assert_eq!(route("GET", "/v1/posture", Some("attacker.example"), &body).status, 421);
+    assert_eq!(route("GET", "/v1/posture", Some("127.0.0.1.nip.io:8795"), &body).status, 421);
+    assert_eq!(route("GET", "/v1/posture", None, &body).status, 421);
+    for m in ["POST", "PUT", "DELETE", "PATCH"] {
+        assert_eq!(route(m, "/v1/posture", Some("127.0.0.1"), &body).status, 405);
+    }
+    assert_eq!(route("GET", "/v1/exec", Some("127.0.0.1"), &body).status, 404);
+    assert!(server::bind("0.0.0.0:0".parse().unwrap()).is_err());
+    assert!(server::bind("127.0.0.1:0".parse().unwrap()).is_ok());
+}
+
+#[test]
+fn server_answers_over_tcp() {
+    use std::io::{Read, Write};
+    let l = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || server::serve(l, &|| r#"{"ok":1}"#.to_string()));
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(s, "GET /v1/posture HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert!(out.contains("Cache-Control: no-store") && out.ends_with(r#"{"ok":1}"#));
+}
+
+#[test]
+fn bundled_ast_grep_rules_match_fixture_when_tool_present() {
+    use adapters::System;
+    if System.find("ast-grep").is_none() {
+        eprintln!("ast-grep not installed; skipping live rule test");
+        return;
+    }
+    let root = std::env::temp_dir().join(format!("dsa-ag-{}", dsa_core::crypto::random_id("t").unwrap()));
+    std::fs::create_dir_all(&root).unwrap();
+    std::fs::copy(Path::new(FIX).join("ast-grep/sample.ts"), root.join("sample.ts")).unwrap();
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("rules/ast-grep");
+    let out = System
+        .run(
+            &System.find("ast-grep").unwrap(),
+            &[
+                "scan",
+                "--config",
+                rules.join("sgconfig.yml").to_str().unwrap(),
+                "--json=compact",
+                "--no-ignore",
+                "hidden",
+                root.to_str().unwrap(),
+            ],
+            &root,
+        )
+        .unwrap();
+    let findings = adapters::parse_ast_grep(&root, &String::from_utf8_lossy(&out.stdout)).unwrap();
+    let mut lines: Vec<(u32, String)> = findings.iter().map(|f| (f.line.unwrap(), f.rule_id.clone())).collect();
+    lines.sort();
+    let expected: Vec<(u32, String)> = [
+        (2, "listen-all-interfaces"),
+        (3, "listen-all-interfaces"),
+        (4, "shell-exec"),
+        (5, "shell-exec"),
+        (6, "eval"),
+        (7, "eval"),
+        (8, "telemetry-endpoint"),
+        (9, "telemetry-endpoint"),
+    ]
+    .iter()
+    .map(|(l, r)| (*l, format!("ast_grep.devmoter-{r}")))
+    .collect();
+    assert_eq!(lines, expected);
+    std::fs::remove_dir_all(root).unwrap();
+}

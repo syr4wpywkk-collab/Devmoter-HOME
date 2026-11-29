@@ -1,0 +1,13 @@
+import { exec, spawn } from "node:child_process";
+server.listen(8080, "0.0.0.0", () => {});
+http.createServer().listen({ port: 1, host: "0.0.0.0" });
+exec(`rm -rf ${dir}`);
+spawn("sh", ["-c", x], { cwd, shell: true });
+eval(code);
+const f = new Function("a", "return a");
+const t = process.env.BETTER_AUTH_TELEMETRY_ENDPOINT;
+const auth = betterAuth({ telemetry: { enabled: true } });
+app.listen(3000, "127.0.0.1");
+spawn("ls", ["-la"], { cwd });
+const ok = betterAuth({ telemetry: { enabled: false } });
+const m = /^v(\d+)$/.exec(line);

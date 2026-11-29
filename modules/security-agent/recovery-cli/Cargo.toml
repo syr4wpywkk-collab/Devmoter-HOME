@@ -1,6 +1,6 @@
 [package]
 name = "devmoter-recovery"
-version = "0.1.0"
+version.workspace = true
 description = "Independent DevMoter recovery CLI; runs without HOME, FAST, BASE, AI, Docker or network"
 edition.workspace = true
 rust-version.workspace = true
