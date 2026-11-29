@@ -49,6 +49,9 @@ export class ApiError extends Error {
   }
 }
 
+/** Fired when the control plane no longer knows this browser (e.g. after a restart). */
+export const UNAUTHORIZED_EVENT = 'devmoter:unauthorized';
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const res = await fetch(path, {
     ...init,
@@ -58,6 +61,7 @@ async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
   const body = await res.json().catch(() => ({}));
   if (!res.ok) {
     const err = (body as { error?: { code?: string; message?: string } }).error;
+    if (res.status === 401 && !path.startsWith('/api/auth/')) window.dispatchEvent(new Event(UNAUTHORIZED_EVENT));
     throw new ApiError(res.status, err?.code ?? 'error', err?.message ?? `HTTP ${res.status}`);
   }
   return body as T;

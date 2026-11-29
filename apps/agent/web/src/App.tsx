@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
-import { api, type Status } from './lib/api';
+import { api, UNAUTHORIZED_EVENT, type Status } from './lib/api';
 import { DICTS, I18nContext, detectLang, type Lang, type TKey } from './lib/i18n';
 import { ChatView } from './views/ChatView';
 import { Login } from './views/Login';
@@ -59,8 +59,13 @@ export function App() {
       setRoute(readRoute());
       setNavOpen(false);
     };
+    const onUnauthorized = () => setAuthed(false);
     window.addEventListener('hashchange', onHash);
-    return () => window.removeEventListener('hashchange', onHash);
+    window.addEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    return () => {
+      window.removeEventListener('hashchange', onHash);
+      window.removeEventListener(UNAUTHORIZED_EVENT, onUnauthorized);
+    };
   }, []);
   const refreshStatus = useCallback(() => {
     api.status().then(setStatus).catch(() => setStatus(null));

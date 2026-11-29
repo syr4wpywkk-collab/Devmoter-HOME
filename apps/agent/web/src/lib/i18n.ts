@@ -73,7 +73,7 @@ export type T = (key: Key) => string;
 export function detectLang(): Lang {
   const saved = localStorage.getItem('devmoter.lang');
   if (saved === 'ja' || saved === 'en') return saved;
-  return navigator.language.startsWith('ja') ? 'ja' : 'en';
+  return 'ja';
 }
 
 export const I18nContext = createContext<{ lang: Lang; t: T; setLang: (l: Lang) => void }>({

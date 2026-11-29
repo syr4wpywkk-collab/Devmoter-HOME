@@ -37,9 +37,14 @@ const REDUCERS: { [K in AgentEvent['type']]?: (r: LiveRun, e: Extract<AgentEvent
   'run.cancelled': (r) => ({ ...r, status: 'cancelled' }),
 };
 
+function settle(run: LiveRun): LiveRun {
+  if (ACTIVE.has(run.status)) return run;
+  return { ...run, items: run.items.map((i) => ((i.kind === 'tool' || i.kind === 'subagent') && i.state === 'running' ? { ...i, state: 'failed' } : i)) };
+}
+
 function reduce(run: LiveRun, e: AgentEvent): LiveRun {
   const fn = REDUCERS[e.type] as ((r: LiveRun, ev: AgentEvent) => LiveRun) | undefined;
-  return fn ? fn(run, e) : run;
+  return fn ? settle(fn(run, e)) : run;
 }
 
 function fmtCost(inv: ModelInventory | null, model: string, provider: string, input: number, output: number): string | null {
@@ -125,7 +130,7 @@ export function ChatView({ status }: { status: Status | null }) {
           if (activeRef.current !== sessionId) return;
           setMessages(m);
           setLive((r) => (r && r.runId === runId && (r.items.length > 0 || r.status !== 'completed') ? { ...r, text: '' } : null));
-        }).catch(() => {});
+        }).catch(() => setLive((r) => (r && r.runId === runId && ACTIVE.has(r.status) ? { ...r, status: 'failed' } : r)));
         loadSessions();
       },
     );
@@ -138,8 +143,9 @@ export function ChatView({ status }: { status: Status | null }) {
 
   const send = async (text = draft) => {
     const input = text.trim();
-    if (!input || busy) return;
+    if (!input || busy || externalBlocked) return;
     setError(null);
+    const localId = `local-${Date.now()}`;
     try {
       let sessionId = activeId;
       if (!sessionId) {
@@ -148,7 +154,7 @@ export function ChatView({ status }: { status: Status | null }) {
         setActiveId(s.id);
         history.replaceState(null, '', `#/chat/${encodeURIComponent(s.id)}`);
       }
-      setMessages((m) => [...m, { id: `local-${Date.now()}`, role: 'user', content: input, createdAt: Date.now() }]);
+      setMessages((m) => [...m, { id: localId, role: 'user', content: input, createdAt: Date.now() }]);
       setDraft('');
       const run = await api.startRun({
         sessionId, input, mode,
@@ -158,6 +164,8 @@ export function ChatView({ status }: { status: Status | null }) {
       attach(run.runId, sessionId);
       loadSessions();
     } catch (e) {
+      setMessages((m) => m.filter((x) => x.id !== localId));
+      setDraft(input);
       setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
     }
   };
