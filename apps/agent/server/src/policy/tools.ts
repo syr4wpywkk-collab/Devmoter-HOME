@@ -15,6 +15,8 @@ export interface ToolPolicy {
   /** Needs a Security Agent authorization before it may run. */
   privileged: boolean;
   known: boolean;
+  /** Set when DevMoter cannot carry the tool's interaction yet; such tools are always denied. */
+  unsupported?: string;
 }
 
 type Spec = Omit<ToolPolicy, 'name' | 'known'>;
@@ -32,19 +34,21 @@ const KNOWN_TOOLS: Record<string, Spec> = {
   skill_view: read,
   skills_list: read,
   todo: pure,
-  clarify: pure,
+  clarify: { ...pure, unsupported: 'clarification prompts have no answer path in DevMoter Agent yet' },
   web_search: net,
   web_extract: net,
   vision_analyze: net,
   browser_navigate: net,
   browser_snapshot: net,
-  browser_cdp: { ...net, risk: 'high', sideEffects: true },
+  // Raw CDP accepts Runtime.evaluate, i.e. arbitrary JavaScript in the attached browser.
+  browser_cdp: { ...net, risk: 'high', sideEffects: true, privileged: true },
   browser_exec: exec,
   browser_dialog: net,
   browser_vault: { ...outbound, risk: 'critical' },
   image_generate: net,
   text_to_speech: net,
-  delegate_task: { risk: 'medium', sideEffects: false, network: false, fileAccess: 'none', privileged: false },
+  // Children inherit the engine's toolsets and their tool calls never reach the run stream.
+  delegate_task: { risk: 'high', sideEffects: true, network: true, fileAccess: 'write', privileged: true },
   memory: { risk: 'medium', sideEffects: true, network: false, fileAccess: 'none', privileged: false },
   skill_manage: write,
   write_file: write,

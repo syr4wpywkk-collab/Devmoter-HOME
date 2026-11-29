@@ -38,10 +38,11 @@ export function isModeId(v: unknown): v is ModeId {
 
 export interface ToolVerdict {
   allowed: boolean;
-  code?: 'mode_risk' | 'mode_network' | 'mode_write';
+  code?: 'tool_unsupported' | 'mode_risk' | 'mode_network' | 'mode_write';
 }
 
 export function checkToolForMode(mode: ModePolicy, tool: ToolPolicy): ToolVerdict {
+  if (tool.unsupported) return { allowed: false, code: 'tool_unsupported' };
   if (RISK_ORDER[tool.risk] > RISK_ORDER[mode.maxRisk]) return { allowed: false, code: 'mode_risk' };
   if (tool.network && !mode.allowNetwork) return { allowed: false, code: 'mode_network' };
   if ((tool.fileAccess === 'write' || tool.sideEffects) && !mode.allowWrite) return { allowed: false, code: 'mode_write' };
