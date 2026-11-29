@@ -1,0 +1,28 @@
+id: devmoter-shell-exec-tsx
+language: Tsx
+severity: warning
+message: Shell execution; use execFile/spawn with an argument array instead of a shell string.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+constraints:
+  CP:
+    regex: '^(child_process|childProcess|cp|proc|shell)$'
+rule:
+  any:
+    - pattern: exec($$$ARGS)
+    - pattern: execSync($$$ARGS)
+    - pattern: $CP.exec($$$ARGS)
+    - pattern: $CP.execSync($$$ARGS)
+    - all:
+        - any:
+            - pattern: spawn($$$ARGS)
+            - pattern: $CP.spawn($$$ARGS)
+        - has:
+            stopBy: end
+            kind: pair
+            all:
+              - has: { field: key, regex: '^"?shell"?$' }
+              - has: { field: value, regex: '^true$' }
