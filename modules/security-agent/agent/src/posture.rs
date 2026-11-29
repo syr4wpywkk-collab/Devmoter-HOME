@@ -169,7 +169,10 @@ pub fn read_report(state: &Path) -> Option<ScanReport> {
 pub fn write_report(state: &Path, report: &ScanReport) -> std::io::Result<()> {
     std::fs::create_dir_all(state)?;
     set_mode(state, 0o700);
-    let tmp = state.join("posture.json.tmp");
+    let tmp = state.join(format!(
+        "posture.json.{}.tmp",
+        dsa_core::crypto::random_id("w").map_err(|e| std::io::Error::other(e.to_string()))?
+    ));
     std::fs::write(&tmp, serde_json::to_vec_pretty(report).expect("report serializes"))?;
     set_mode(&tmp, 0o600);
     std::fs::rename(tmp, state.join("posture.json"))
