@@ -129,3 +129,15 @@ test("OpenAPI: path-level servers, encoded and chained refs", async () => {
     paths: { "/enc": { get: { parameters: [{ $ref: "#/components/parameters/a%20b" }] } }, "/chain": { get: { parameters: [{ $ref: "#/components/parameters/Alias" }] } } } }, null);
   assert.deepEqual(refs.operations.map((o) => o.path), ["/enc", "/chain"]);
 });
+
+
+test("OpenAPI: base override, GET-only server pick, trailing slashes", async () => {
+  const { parseOpenApi } = await import("../src/generator/openapi.ts");
+  const over = parseOpenApi({ openapi: "3.0.0", servers: [{ url: "https://spec.example.com" }], paths: { "/a": { get: { servers: [{ url: "https://mine.example.com" }] } } } }, null, "https://mine.example.com/");
+  assert.deepEqual(over.operations.map((o) => o.path), ["/a"]);
+  const writeOnly = parseOpenApi({ openapi: "3.0.0", paths: { "/w": { servers: [{ url: "https://write.example.com" }], post: {} }, "/r": { get: { servers: [{ url: "https://read.example.com" }] } } } }, "https://docs.example.com/o.json");
+  assert.equal(writeOnly.baseUrl, "https://read.example.com/");
+  assert.deepEqual(writeOnly.operations.map((o) => o.path), ["/r"]);
+  const slash = parseOpenApi({ openapi: "3.0.0", servers: [{ url: "https://x.example.com/v1/" }], paths: { "/s": { get: { servers: [{ url: "https://x.example.com/v1" }] } } } }, null);
+  assert.deepEqual(slash.operations.map((o) => o.path), ["/s"]);
+});

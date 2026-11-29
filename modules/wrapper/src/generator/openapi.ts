@@ -14,7 +14,7 @@ const METHODS = ["get", "post", "put", "patch", "delete"];
  * operations without required parameters are generated in the MVP; everything
  * else is listed as skipped so the user sees what was left out.
  */
-export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
+export function parseOpenApi(doc: unknown, specUrl: string | null, baseOverride: string | null = null): ParsedApi {
   const result: ParsedApi = { title: null, baseUrl: null, operations: [], skipped: [] };
   if (!doc || typeof doc !== "object") return result;
   const d = doc as Record<string, any>;
@@ -29,8 +29,10 @@ export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
   // Path- or operation-level servers override the document's; without document servers the first one becomes the base.
   const effectiveServer = (item: any, op: any) => firstServer(op?.servers) ?? firstServer(item?.servers);
   const topServer = firstServer(d.servers);
-  const firstLocal = Object.values((d.paths ?? {}) as Record<string, any>).flatMap((item) => [effectiveServer(item, item?.get)]).find((s) => typeof s === "string");
-  if (topServer !== undefined) {
+  const firstLocal = Object.values((d.paths ?? {}) as Record<string, any>).filter((item) => item?.get).map((item) => effectiveServer(item, item.get)).find((s) => typeof s === "string");
+  if (baseOverride) {
+    result.baseUrl = baseOverride;
+  } else if (topServer !== undefined) {
     result.baseUrl = topServer;
   } else if (typeof d.openapi === "string" && firstLocal) {
     result.baseUrl = firstLocal;
@@ -48,7 +50,8 @@ export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
       if (!op) continue;
       if (method !== "get") { result.skipped.push({ method: method.toUpperCase(), path: p, reason: "書き込み操作は MVP では生成しない" }); continue; }
       const server = effectiveServer(item, op);
-      if (server !== undefined && server !== result.baseUrl) { result.skipped.push({ method: "GET", path: p, reason: "ベース URL と異なるサーバーの操作" }); continue; }
+      const norm = (u: string | null | undefined) => (u ?? "").replace(/\/+$/, "");
+      if (server !== undefined && norm(server) !== norm(result.baseUrl)) { result.skipped.push({ method: "GET", path: p, reason: "ベース URL と異なるサーバーの操作" }); continue; }
       const params = [...(Array.isArray(item.parameters) ? item.parameters : []), ...(Array.isArray(op.parameters) ? op.parameters : [])].map((x: any) => resolveRef(d, x));
       if (p.includes("{") || params.some((x: any) => x === null || x?.required === true)) { result.skipped.push({ method: "GET", path: p, reason: "必須パラメーターがある" }); continue; }
       if (result.operations.length >= 30) { result.skipped.push({ method: "GET", path: p, reason: "30 操作の上限" }); continue; }
