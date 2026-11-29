@@ -2,7 +2,7 @@
 //! and the local filesystem; no network, AI, Docker, HOME, FAST or BASE.
 //!
 //! Unauthenticated: guide, doctor, password, passphrase.
-//! Recovery-authenticated (recovery key prompt): key revoke/rotate/list,
+//! Recovery-authenticated (recovery key prompt): key add/rotate/revoke,
 //! backup, restore. `key init` only works while no key exists.
 
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
@@ -81,19 +81,35 @@ impl Ctx {
     }
 
     /// Prompts for the recovery key (or reads DEVMOTER_RECOVERY_KEY_FILE).
-    fn require_recovery_auth(&self, op: &str) -> Result<(RecoveryKeyStore, String), String> {
-        let mut store = self.load_keys()?;
-        if store.active() == 0 {
+    /// Holds the key-store lock for one load-modify-save cycle.
+    fn lock(&self) -> Result<std::fs::File, String> {
+        std::fs::create_dir_all(&self.dir).map_err(|e| e.to_string())?;
+        set_mode(&self.dir, 0o700);
+        let p = self.dir.join("recovery-keys.lock");
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(&p)
+            .map_err(|e| e.to_string())?;
+        set_mode(&p, 0o600);
+        f.lock().map_err(|e| e.to_string())?;
+        Ok(f)
+    }
+
+    /// Prompts for the recovery key (or reads DEVMOTER_RECOVERY_KEY_FILE),
+    /// then locks and loads the store. Keep the lock until the store is saved.
+    fn require_recovery_auth(&self, op: &str) -> Result<(RecoveryKeyStore, String, std::fs::File), String> {
+        if self.load_keys()?.active() == 0 {
             return Err("no recovery key is set up; run `devmoter-recovery key init`".into());
         }
-        let input = match std::env::var_os("DEVMOTER_RECOVERY_KEY_FILE") {
-            Some(p) => std::fs::read_to_string(p).map_err(|e| e.to_string())?,
-            None => rpassword::prompt_password("Recovery key: ").map_err(|e| e.to_string())?,
-        };
+        let input = read_key_input()?;
+        let lock = self.lock()?;
+        let mut store = self.load_keys()?;
         match store.verify(&input, now_ms(), false) {
             Some(id) => {
                 self.audit(op, Outcome::Allow, "recovery auth ok");
-                Ok((store, id))
+                Ok((store, id, lock))
             }
             None => {
                 self.audit(op, Outcome::Deny, "recovery auth failed");
@@ -101,6 +117,23 @@ impl Ctx {
             }
         }
     }
+}
+
+fn read_key_input() -> Result<String, String> {
+    match std::env::var_os("DEVMOTER_RECOVERY_KEY_FILE") {
+        Some(p) => std::fs::read_to_string(p).map_err(|e| e.to_string()),
+        None => rpassword::prompt_password("Recovery key: ").map_err(|e| e.to_string()),
+    }
+}
+
+/// Shows a new key; the store is saved only after this succeeds, so a key
+/// the user never saw does not become the active one.
+fn show_key(intro: &str, key: &str) -> Result<(), String> {
+    use std::io::Write;
+    let mut out = std::io::stdout().lock();
+    writeln!(out, "{intro}\n\n  {key}\n")
+        .and_then(|_| out.flush())
+        .map_err(|e| format!("could not display the new key, nothing was changed: {e}"))
 }
 
 #[cfg(unix)]
@@ -181,33 +214,48 @@ fn run(args: Vec<String>) -> Result<(), String> {
             eprintln!("({:.0} bits, not saved anywhere)", entropy_bits(words.len(), n));
         }
         ["key", "init"] => {
+            let _lock = ctx.lock()?;
             let mut store = ctx.load_keys()?;
             if store.active() > 0 {
                 return Err("a recovery key already exists; use `key rotate`".into());
             }
             let (id, key) = store.issue(now_ms())?;
+            show_key(
+                &format!("Recovery key ({id}). Write it down and store it offline; it is shown only once:"),
+                &key,
+            )?;
             ctx.save_keys(&store)?;
             ctx.audit("key.init", Outcome::Allow, &format!("issued {id}"));
-            println!("Recovery key ({id}). Write it down and store it offline; it is shown only once:\n\n  {key}\n");
+        }
+        ["key", "add"] => {
+            let (mut store, used, _lock) = ctx.require_recovery_auth("key.add")?;
+            let (id, key) = store.issue(now_ms())?;
+            show_key(&format!("Additional recovery key ({id}); store it offline, separately from the others:"), &key)?;
+            ctx.save_keys(&store)?;
+            ctx.audit("key.add", Outcome::Allow, &format!("issued {id} (authorised by {used})"));
         }
         ["key", "test"] => {
+            let input = read_key_input()?;
+            let _lock = ctx.lock()?;
             let mut store = ctx.load_keys()?;
-            let input = rpassword::prompt_password("Recovery key: ").map_err(|e| e.to_string())?;
             let ok = store.verify(&input, now_ms(), true);
             ctx.save_keys(&store)?;
             ctx.audit("key.test", if ok.is_some() { Outcome::Allow } else { Outcome::Deny }, "test");
-            println!("{}", if ok.is_some() { "recovery key OK" } else { "recovery key NOT accepted" });
+            if ok.is_none() {
+                return Err("recovery key NOT accepted".into());
+            }
+            println!("recovery key OK");
         }
         ["key", "rotate"] => {
-            let (mut store, id) = ctx.require_recovery_auth("key.rotate")?;
+            let (mut store, id, _lock) = ctx.require_recovery_auth("key.rotate")?;
             let (new_id, key) = store.rotate(&id, now_ms())?;
+            show_key(&format!("New recovery key ({new_id}); the old one is revoked once this is saved:"), &key)?;
             ctx.save_keys(&store)?;
             ctx.audit("key.rotate", Outcome::Allow, &format!("{id} -> {new_id}"));
-            println!("New recovery key ({new_id}); the old one is revoked:\n\n  {key}\n");
         }
         ["key", "revoke"] => {
             let target = flag(&args, "--id").ok_or("--id required")?;
-            let (mut store, used) = ctx.require_recovery_auth("key.revoke")?;
+            let (mut store, used, _lock) = ctx.require_recovery_auth("key.revoke")?;
             if store.active() <= 1 || target == used {
                 return Err("refusing to revoke the last or the authenticating key; use `key rotate`".into());
             }
@@ -216,6 +264,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
             ctx.audit("key.revoke", Outcome::Allow, &target);
         }
         ["audit", "verify"] => {
+            let audit_dir = ctx.dir.join("audit");
+            let has_segments = std::fs::read_dir(&audit_dir)
+                .map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("audit-")))
+                .unwrap_or(false);
+            if !has_segments {
+                return Err(format!("no audit log found in {}", audit_dir.display()));
+            }
             let r = AuditLog::open(&ctx.dir.join("audit"), None, Limits::default())
                 .and_then(|l| l.verify())
                 .map_err(|e| e.to_string())?;
@@ -235,8 +290,10 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let target = flag(&args, "--target").ok_or("--target required")?;
             let dry = has(&args, "--dry-run");
             if !dry {
-                if Path::new(&target).read_dir().is_ok_and(|mut d| d.next().is_some()) {
-                    return Err("target directory is not empty; restore into a new directory".into());
+                let t = Path::new(&target);
+                let occupied = t.exists() && (!t.is_dir() || t.read_dir().map_or(true, |mut d| d.next().is_some()));
+                if occupied {
+                    return Err("target exists and is not an empty directory; restore into a new directory".into());
                 }
                 ctx.require_recovery_auth("restore")?;
             }

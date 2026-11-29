@@ -128,7 +128,67 @@ fn restore_never_overwrites_existing_data() {
         Some(&good),
     );
     assert!(!r.status.success());
-    assert!(String::from_utf8_lossy(&r.stderr).contains("not empty"));
+    assert!(String::from_utf8_lossy(&r.stderr).contains("not an empty directory"));
     assert_eq!(std::fs::read_to_string(target.join("data")).unwrap(), "keep");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn key_add_enables_individual_revocation_and_test_reports_failure() {
+    let dir = state();
+    let init = run(&dir, &["key", "init"], None);
+    let first = extract_key(&init);
+    let first_file = dir.join("first");
+    std::fs::write(&first_file, &first).unwrap();
+
+    let bad = dir.join("bad");
+    std::fs::write(&bad, "dsarec_AAAAA-AAAAA").unwrap();
+    assert!(!run(&dir, &["key", "test"], Some(&bad)).status.success(), "mismatch must fail the exit code");
+    assert!(run(&dir, &["key", "test"], Some(&first_file)).status.success());
+
+    let add = run(&dir, &["key", "add"], Some(&first_file));
+    assert!(add.status.success(), "{}", String::from_utf8_lossy(&add.stderr));
+    let second = extract_key(&add);
+    let id = stdout(&add).split(['(', ')']).nth(1).unwrap().to_string();
+    let second_file = dir.join("second");
+    std::fs::write(&second_file, &second).unwrap();
+
+    assert!(
+        !run(&dir, &["key", "revoke", "--id", &id], Some(&second_file)).status.success(),
+        "cannot revoke the authenticating key"
+    );
+    assert!(run(&dir, &["key", "revoke", "--id", &id], Some(&first_file)).status.success());
+    assert!(!run(&dir, &["key", "test"], Some(&second_file)).status.success());
+    assert!(run(&dir, &["key", "test"], Some(&first_file)).status.success());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn audit_verify_fails_without_a_log_and_restore_refuses_existing_file() {
+    let dir = state();
+    let v = run(&dir, &["audit", "verify"], None);
+    assert!(!v.status.success());
+    assert!(String::from_utf8_lossy(&v.stderr).contains("no audit log"));
+
+    let init = run(&dir, &["key", "init"], None);
+    let good = dir.join("good");
+    std::fs::write(&good, extract_key(&init)).unwrap();
+    let target = dir.join("file.db");
+    std::fs::write(&target, "keep").unwrap();
+    let r = run(
+        &dir,
+        &[
+            "restore",
+            "--repo",
+            "/nonexistent",
+            "--snapshot",
+            "latest",
+            "--target",
+            target.to_str().unwrap(),
+        ],
+        Some(&good),
+    );
+    assert!(!r.status.success());
+    assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     std::fs::remove_dir_all(dir).unwrap();
 }
