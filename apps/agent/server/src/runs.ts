@@ -58,6 +58,8 @@ export class RunError extends Error {
  * Supervises engine runs: relays events to UI subscribers, and enforces the DevMoter
  * mode policy, Security Agent authorization, approval matching and run budgets.
  */
+const FINISHED_RUNS_KEPT = 50;
+
 export class RunSupervisor {
   private readonly runs = new Map<string, LiveRun>();
   private readonly engine: Engine;
@@ -100,10 +102,17 @@ export class RunSupervisor {
     run.timer = setTimeout(() => void this.violate(run, 'budget_duration', `Run exceeded ${mode.maxDurationSec}s`), mode.maxDurationSec * 1000);
     run.timer.unref?.();
     this.runs.set(runId, run);
+    this.prune();
     this.audit.record({ kind: 'run.start', runId, sessionId: input.sessionId, mode: mode.id });
     this.emit(run, { type: 'run.started', runId, sessionId: input.sessionId });
     void this.pump(run);
     return run;
+  }
+
+  /** Keeps the most recent finished runs so late SSE subscribers can still replay them. */
+  private prune(): void {
+    const finished = [...this.runs.values()].filter((r) => isTerminal(r.status));
+    for (const r of finished.slice(0, Math.max(0, finished.length - FINISHED_RUNS_KEPT))) this.runs.delete(r.runId);
   }
 
   get(runId: string): RunRecord | undefined {
@@ -237,8 +246,12 @@ export class RunSupervisor {
       this.audit.record({ kind: 'approval.auto_deny', runId: run.runId, tool, decision: 'deny', reason: decision.reason });
       try {
         await this.engine.respondApproval(run.runId, event.requestId, event.generation, 'deny');
-      } catch {
-        await this.stop(run.runId, 'approval_auto_deny_failed');
+      } catch (err) {
+        // A run we already stopped rejects late approval answers; that is not a failure.
+        if (run.status !== 'stopping') {
+          this.audit.record({ kind: 'approval.respond_error', runId: run.runId, tool, reason: redact((err as Error).message) });
+          await this.stop(run.runId, 'approval_auto_deny_failed');
+        }
       }
       this.emit(run, { type: 'policy.violation', code: 'approval_denied_by_policy', message: `${tool}: ${decision.reason}` });
       this.emit(run, { type: 'approval.resolved', requestId: event.requestId, choice: 'deny', by: 'policy' });

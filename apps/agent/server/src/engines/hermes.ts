@@ -199,8 +199,8 @@ export class HermesEngine implements Engine {
   }
 
   async listSessions(query?: string): Promise<SessionSummary[]> {
-    const qs = new URLSearchParams({ limit: '100' });
-    if (query) qs.set('search', query);
+    const qs = new URLSearchParams({ limit: '200' });
+    if (query) qs.set('title', query);
     const body = await this.json<{ data?: Json[] }>(`/api/sessions?${qs}`);
     const sessions = (body.data ?? []).map(toSession);
     if (!query) return sessions;
@@ -217,7 +217,7 @@ export class HermesEngine implements Engine {
   }
 
   async getMessages(sessionId: string): Promise<ChatMessage[]> {
-    const body = await this.json<{ data?: Json[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages`);
+    const body = await this.json<{ data?: Json[] }>(`/api/sessions/${encodeURIComponent(sessionId)}/messages?include_compacted=true&limit=500`);
     return (body.data ?? []).map(toMessage).filter((m): m is ChatMessage => m !== null);
   }
 

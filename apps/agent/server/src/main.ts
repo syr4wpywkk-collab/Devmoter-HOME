@@ -36,8 +36,7 @@ app.listen(config.port, config.host, () => {
 
 for (const sig of ['SIGINT', 'SIGTERM'] as const) {
   process.on(sig, () => {
-    for (const r of runs.active()) void runs.stop(r.runId, 'shutdown');
-    app.close(() => process.exit(0));
-    setTimeout(() => process.exit(0), 3000).unref();
+    setTimeout(() => process.exit(0), 5000).unref();
+    void Promise.allSettled(runs.active().map((r) => runs.stop(r.runId, 'shutdown'))).then(() => app.close(() => process.exit(0)));
   });
 }
