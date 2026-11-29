@@ -86,16 +86,35 @@ async function handleData(req, res, rest) {
 }
 
 function ipv4Parts(a) { return a.split(".").map(Number); }
+// IPv4 embedded in IPv6 (mapped ::ffff:a.b.c.d in any spelling, compatible ::a.b.c.d, NAT64 64:ff9b::/96).
+function embeddedIPv4(a) {
+  if (!net.isIPv6(a)) return null;
+  let s = a.toLowerCase();
+  const dotted = s.match(/(\d+\.\d+\.\d+\.\d+)$/);
+  if (dotted) { const p = ipv4Parts(dotted[1]); s = s.slice(0, -dotted[1].length) + ((p[0] << 8) | p[1]).toString(16) + ":" + ((p[2] << 8) | p[3]).toString(16); }
+  const [head, tail = ""] = s.split("::");
+  const h = head ? head.split(":") : [];
+  const t = tail ? tail.split(":") : [];
+  const groups = s.includes("::") ? [...h, ...Array(8 - h.length - t.length).fill("0"), ...t] : h;
+  const g = groups.map((x) => parseInt(x || "0", 16));
+  if (g.length !== 8) return null;
+  const v4 = () => [g[6] >> 8, g[6] & 255, g[7] >> 8, g[7] & 255].join(".");
+  if (g.slice(0, 5).every((x) => x === 0) && (g[5] === 0xffff || g[5] === 0) && (g[6] || g[7])) return v4();
+  if (g[0] === 0x64 && g[1] === 0xff9b && g.slice(2, 6).every((x) => x === 0)) return v4();
+  return null;
+}
 function unsafeAddress(a) {
   a = a.toLowerCase();
-  if (a.startsWith("::ffff:") && net.isIPv4(a.slice(7))) return unsafeAddress(a.slice(7));
+  const v4 = embeddedIPv4(a);
+  if (v4) return unsafeAddress(v4);
   if (net.isIPv6(a)) return a === "::" || /^fe[89ab]/.test(a) || a.startsWith("ff");
   const p = ipv4Parts(a);
   return p[0] === 0 || (p[0] === 169 && p[1] === 254) || p[0] >= 224 || (p[0] === 100 && p[1] >= 64 && p[1] <= 127);
 }
 function localAddress(a) {
   a = a.toLowerCase();
-  if (a.startsWith("::ffff:") && net.isIPv4(a.slice(7))) return localAddress(a.slice(7));
+  const v4 = embeddedIPv4(a);
+  if (v4) return localAddress(v4);
   if (net.isIPv6(a)) return a === "::1" || /^f[cd]/.test(a);
   const p = ipv4Parts(a);
   return p[0] === 127 || p[0] === 10 || (p[0] === 172 && p[1] >= 16 && p[1] <= 31) || (p[0] === 192 && p[1] === 168);
@@ -113,6 +132,13 @@ async function targetRefusal(url) {
     if (localAddress(a) && !literal) return "API host name resolves to a local address";
   }
   return null;
+}
+function containsSecret(value, secret) {
+  if (typeof value === "string") return value.includes(secret);
+  if (typeof value === "number") return String(value).includes(secret);
+  if (Array.isArray(value)) return value.some((v) => containsSecret(v, secret));
+  if (value && typeof value === "object") return Object.entries(value).some(([k, v]) => k.includes(secret) || containsSecret(v, secret));
+  return false;
 }
 function redactDeep(value, secret) {
   if (typeof value === "string") return value.split(secret).join("[redacted]");
@@ -157,7 +183,12 @@ async function handleGateway(req, res, opId) {
   try { parsed = JSON.parse(text); } catch { return send(res, 502, { error: "API did not return JSON" }); }
   if (!upstream.ok) return send(res, 502, { error: "API returned " + upstream.status });
   // Redact after decoding so escaped forms (\u0041...) of the key cannot slip through.
-  return send(res, 200, JSON.stringify(secretValue ? redactDeep(parsed, secretValue) : parsed));
+  // Untouched responses are passed through byte for byte (no re-serialization, so large integers survive).
+  if (!secretValue) return send(res, 200, text);
+  // A numeric key can only appear as a JSON number; refuse instead of guessing.
+  if (/^[0-9.eE+-]+$/.test(secretValue) && text.includes(secretValue)) return send(res, 502, { error: "API response contained the API key; refused" });
+  if (!containsSecret(parsed, secretValue)) return send(res, 200, text);
+  return send(res, 200, JSON.stringify(redactDeep(parsed, secretValue)));
 }
 
 function serveStatic(req, res) {
