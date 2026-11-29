@@ -393,8 +393,10 @@ export class WrapperService {
       record.builds = history.slice(0, 20);
       const current = history.find((b) => b.id === record.currentBuild);
       if (current && !record.builds.includes(current)) record.builds.push(current);
-      // A quarantine set while this build ran must survive the save below.
-      record.quarantine = this.load(id).record.quarantine;
+      // A quarantine or artifact written while this build ran must survive the save below.
+      const stored = this.load(id).record;
+      record.quarantine = stored.quarantine;
+      record.artifacts = stored.artifacts;
       this.pruneBuilds(record);
       this.save(record);
       this.activity.record("build", id, build.ok ? `${buildId} ok` : `${buildId}: ${record.lastBuildError}`, build.ok ? "ok" : "failed");
