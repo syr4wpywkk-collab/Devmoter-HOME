@@ -5,6 +5,7 @@
 pub mod adapters;
 pub mod posture;
 pub mod server;
+pub mod vault_cli;
 
 use std::path::PathBuf;
 

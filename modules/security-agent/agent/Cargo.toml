@@ -14,3 +14,5 @@ path = "src/main.rs"
 dsa-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
+rpassword = "7"
+zeroize.workspace = true

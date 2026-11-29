@@ -1,6 +1,6 @@
 //! DSA-03 contracts: secret handles (never values), the Secret Broker policy
 //! check, redaction for logs and AI context, and the local password generator.
-//! Encryption at rest is delegated to the Vault backend (gopass/age, Phase 2).
+//! Encryption at rest lives in `vault`.
 
 use crate::crypto;
 use crate::model::{Decision, DecisionReason, Principal};
