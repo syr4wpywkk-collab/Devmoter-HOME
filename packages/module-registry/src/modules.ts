@@ -16,7 +16,8 @@ export const fastModule: ModuleDefinition = {
   directory: "modules/fast",
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
-  health: { urlEnv: "DEVMOTER_HOME_FAST_URL", path: "/api/health", versionField: "version", openPath: "/" },
+  // FAST answers /api/health only after its OpenCode check (up to 2.5 s) and bridge checks finish.
+  health: { urlEnv: "DEVMOTER_HOME_FAST_URL", path: "/api/health", versionField: "version", openPath: "/", timeoutMs: 4000 },
   startHint: { cwd: "modules/fast", command: "npm ci && npm run build && npm start" },
   capabilities: [
     { id: "workspace", label: { ja: "統合ワークスペース", en: "Unified workspace" }, status: "available" },

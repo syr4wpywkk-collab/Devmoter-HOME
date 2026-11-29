@@ -16,6 +16,8 @@ export interface HealthProbe {
   versionField?: string;
   /** Path of the module's own UI, if it has one; without it HOME shows no Open button. */
   openPath?: string;
+  /** Probe deadline in ms (100-4000, default 1500) for modules whose health check waits on their own backends. */
+  timeoutMs?: number;
 }
 
 export interface ModuleCapability {

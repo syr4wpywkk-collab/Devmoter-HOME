@@ -39,6 +39,7 @@ export type ModuleStateReason =
   | "endpoint-rejected"
   | "connection-refused"
   | "timeout"
+  | "health-slow"
   | "bad-response"
   | "probe-failed"
   | "no-runtime"
