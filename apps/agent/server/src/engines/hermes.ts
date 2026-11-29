@@ -205,14 +205,17 @@ export class HermesEngine implements Engine {
     const page = 200;
     const pages = query ? SEARCH_PAGES : 1;
     const q = query?.toLowerCase();
-    const found: SessionSummary[] = [];
+    // Keyed by id: Hermes back-fills pinned sessions into every page.
+    const found = new Map<string, SessionSummary>();
     for (let i = 0; i < pages; i++) {
       const body = await this.json<{ data?: Json[] }>(`/api/sessions?limit=${page}&offset=${i * page}`);
       const rows = (body.data ?? []).map(toSession);
-      found.push(...(q ? rows.filter((s) => (s.title ?? '').toLowerCase().includes(q) || s.id.includes(q)) : rows));
+      for (const s of rows) {
+        if (!q || (s.title ?? '').toLowerCase().includes(q) || s.id.includes(q)) found.set(s.id, s);
+      }
       if (rows.length < page) break;
     }
-    return found;
+    return [...found.values()];
   }
 
   async createSession(title?: string): Promise<SessionSummary> {
