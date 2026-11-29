@@ -200,7 +200,10 @@ fn rustic(args: &[&str], repo: &str) -> Result<(), String> {
 fn count_files(p: &Path) -> usize {
     match std::fs::read_dir(p) {
         // file_type() does not follow symlinks, so link cycles cannot loop.
-        Ok(d) => d.flatten().map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { count_files(&e.path()) } else { 1 }).sum(),
+        Ok(d) => d
+            .flatten()
+            .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { count_files(&e.path()) } else { 1 })
+            .sum(),
         Err(_) => 0,
     }
 }
@@ -210,7 +213,11 @@ fn count_files(p: &Path) -> usize {
 /// restored copy is kept for inspection; nothing is deleted.
 fn restore_test(ctx: &Ctx, args: &[String]) -> Result<(), String> {
     let repo = flag(args, "--repo").ok_or("--repo required")?;
-    let snap = flag(args, "--snapshot").unwrap_or_else(|| "latest".into());
+    let snap = match flag(args, "--snapshot") {
+        Some(s) if !s.starts_with("--") => s,
+        None if !has(args, "--snapshot") => "latest".into(),
+        _ => return Err("--snapshot needs a snapshot id".into()),
+    };
     ctx.require_recovery_auth("restore.test")?;
     let at = now_ms();
     let target = ctx.dir.join("restore-tests").join(at.to_string());

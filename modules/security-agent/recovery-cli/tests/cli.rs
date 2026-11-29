@@ -207,9 +207,10 @@ fn restore_test_records_result_and_doctor_reports_it() {
         std::fs::write(&p, format!("#!/bin/sh\nPATH=/usr/bin:/bin\nfor t; do :; done\n{body}\n")).unwrap();
         std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
     };
-    let test = |key: &Path| {
+    let test_with = |key: &Path, extra: &[&str]| {
         Command::new(bin())
             .args(["restore", "test", "--repo", "/repo"])
+            .args(extra)
             .env_clear()
             .env("DEVMOTER_RECOVERY_DIR", &dir)
             .env("DEVMOTER_RECOVERY_KEY_FILE", key)
@@ -217,10 +218,12 @@ fn restore_test_records_result_and_doctor_reports_it() {
             .output()
             .unwrap()
     };
+    let test = |key: &Path| test_with(key, &[]);
 
     assert!(stdout(&run(&dir, &["doctor"], None)).contains("last restore test: never"));
+    assert!(String::from_utf8_lossy(&test_with(&good, &["--snapshot"]).stderr).contains("needs a snapshot id"));
 
-    write_stub("mkdir -p \"$t/a\"; echo x > \"$t/a/f\"; echo y > \"$t/g\"");
+    write_stub("mkdir -p \"$t/a\"; echo x > \"$t/a/f\"; echo y > \"$t/g\"; ln -s .. \"$t/a/up\"");
     let bad = dir.join("bad");
     std::fs::write(&bad, "dsarec_NOT-THE-KEY").unwrap();
     assert!(!test(&bad).status.success());
@@ -228,7 +231,7 @@ fn restore_test_records_result_and_doctor_reports_it() {
 
     let ok = test(&good);
     assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
-    assert!(stdout(&ok).contains("2 files"));
+    assert!(stdout(&ok).contains("3 files"));
     assert!(stdout(&run(&dir, &["doctor"], None)).contains("last restore test: ok"));
 
     write_stub("exit 0");
