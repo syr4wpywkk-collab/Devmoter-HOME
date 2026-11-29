@@ -123,22 +123,24 @@ export class DecisionService {
       const hold = provider.external ? this.ledger.reserve(req.model, estimatedTokens) : { estimate: 0, release: () => {} };
       const estimatedCost = hold.estimate;
       const started = Date.now();
+      let retryWait = 0;
       try {
         const response = await provider.evaluate(req);
         const record = this.ledger.record({
           provider: provider.id, model: req.model, resolvedModel: response.model, ok: true, cached: false, latencyMs: Date.now() - started,
           inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, usage: response.usage, estimatedCost,
         });
-        hold.release();
         this.cache.set(provider.id, req, response);
         return { response, record, cached: false };
       } catch (err) {
         const e = err instanceof ProviderError ? err : new ProviderError("server", (err as Error).message);
         this.ledger.record({ provider: provider.id, model: req.model, resolvedModel: null, ok: false, cached: false, latencyMs: Date.now() - started, inputTokens: null, outputTokens: null, estimatedCost: 0, error: e.kind });
-        hold.release();
         if (!RETRYABLE.has(e.kind) || attempt >= this.settings.maxRetries) throw e;
-        await this.sleep(Math.min(10_000, e.retryAfterMs ?? 500 * 2 ** attempt));
+        retryWait = Math.min(10_000, e.retryAfterMs ?? 500 * 2 ** attempt);
+      } finally {
+        hold.release();
       }
+      await this.sleep(retryWait);
     }
   }
 

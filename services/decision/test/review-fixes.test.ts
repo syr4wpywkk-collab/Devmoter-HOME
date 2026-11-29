@@ -67,3 +67,17 @@ test("retries stop at the daily cap", async () => {
   await assert.rejects(service.evaluate({ problem: p, statement: "s", provider: "typesafe", model: "jev-1.14.0" }), /daily request limit|rate/);
   assert.equal(calls.length, 1);
 });
+
+test("a failing usage write still releases the reservation", async () => {
+  const { fn } = fakeFetch({ status: [500] });
+  const provider = new SystemOneProvider({ id: "typesafe", label: "T", endpoint: "https://api.typesafe.ai/v1/systemone", apiKey: () => "k", fetch: fn, models: [{ id: "jev-1.14.0", free: false }] });
+  const service = new DecisionService({ dataDir: tmp(), providers: [provider], sleep: async () => {} });
+  service.updateSettings({ externalEnabled: true, allowPaidModels: true, dailyRequestLimit: 5, maxRetries: 0 });
+  const record = service.ledger.record.bind(service.ledger);
+  service.ledger.record = () => { throw new Error("disk full"); };
+  await assert.rejects(service.evaluate({ problem: problem(), statement: "s", provider: "typesafe", model: "jev-1.14.0" }), /disk full/);
+  service.ledger.record = record;
+  const hold = service.ledger.reserve("jev-1.14.0", 10);
+  assert.ok(hold);
+  for (let i = 0; i < 4; i++) service.ledger.reserve("jev-1.14.0", 10);
+});
