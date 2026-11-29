@@ -99,7 +99,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 "Security Agent posture API on http://{addr} (read-only; token in {})",
                 state_dir().join("api-token").display()
             );
-            server::serve(listener, &token, &posture_json);
+            server::serve(listener, &token, std::sync::Arc::new(posture_json));
             Ok(())
         }
         Some("status") => {
