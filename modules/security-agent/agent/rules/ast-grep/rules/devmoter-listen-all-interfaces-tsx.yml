@@ -7,18 +7,18 @@ ignores:
   - "**/node_modules/**"
   - "**/upstream/**"
   - "**/dist/**"
-constraints:
-  HOST:
-    regex: '^["''`](0\.0\.0\.0|::)["''`]$'
 rule:
-  any:
-    - pattern: $S.listen($PORT, $HOST)
-    - pattern: $S.listen($PORT, $HOST, $$$REST)
-    - all:
-        - pattern: $S.listen($$$ARGS)
-        - has:
-            stopBy: end
-            kind: pair
-            all:
-              - has: { field: key, regex: '^["'']?host["'']?$' }
-              - has: { field: value, regex: '^["''`](0\.0\.0\.0|::)["''`]$' }
+  all:
+    - pattern: $S.listen($$$ARGS)
+    - has:
+        field: arguments
+        any:
+          - has:
+              nthChild: 2
+              regex: '^["''`](0\.0\.0\.0|::)["''`]$'
+          - has:
+              stopBy: end
+              kind: pair
+              all:
+                - has: { field: key, regex: '^["'']?host["'']?$' }
+                - has: { field: value, regex: '^["''`](0\.0\.0\.0|::)["''`]$' }
