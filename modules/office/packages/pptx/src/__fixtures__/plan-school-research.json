@@ -1,0 +1,52 @@
+{
+  "title": "The Water Cycle",
+  "audience": "Grade 8 science class",
+  "goal": "Explain the stages of the water cycle for a research report",
+  "slides": [
+    {
+      "intent": "title",
+      "heading": "The Water Cycle",
+      "bullets": ["A school research report", "By Alex Rivera"],
+      "imageHint": "diagram of clouds and rain over mountains",
+      "notes": "Introduce myself and the topic."
+    },
+    {
+      "intent": "agenda",
+      "heading": "Outline",
+      "bullets": ["Evaporation", "Condensation", "Precipitation", "Collection"]
+    },
+    {
+      "intent": "concept",
+      "heading": "Evaporation",
+      "bullets": [
+        "Sun heats water in oceans and lakes",
+        "Liquid water becomes water vapor",
+        "Plants also release vapor (transpiration)"
+      ]
+    },
+    {
+      "intent": "data",
+      "heading": "Average annual precipitation",
+      "chart": {
+        "kind": "bar",
+        "labels": ["Coastal", "Inland", "Desert"],
+        "series": [{ "name": "mm/year", "values": [1200, 600, 150] }]
+      },
+      "notes": "Source: class textbook, chapter 4."
+    },
+    {
+      "intent": "summary",
+      "heading": "Key takeaways",
+      "bullets": [
+        "The cycle is driven by solar energy",
+        "Water is conserved — it changes state, not amount",
+        "Every stage connects to the next"
+      ]
+    },
+    {
+      "intent": "closing",
+      "heading": "Thank you!",
+      "bullets": ["Questions?"]
+    }
+  ]
+}

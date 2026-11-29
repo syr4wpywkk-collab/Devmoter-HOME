@@ -1,0 +1,33 @@
+{
+  "compileOnSave": false,
+  "compilerOptions": {
+    "inlineSources": true,
+    "inlineSourceMap": true,
+    "declaration": false,
+    "module": "es2020",
+    "target": "es2017",
+    "skipLibCheck": true,
+    "moduleResolution": "bundler",
+    "emitDecoratorMetadata": true,
+    "experimentalDecorators": true,
+    "esModuleInterop": true,
+    "allowJs": true,
+    "importHelpers": true,
+    "noEmitHelpers": true,
+    "lib": [
+      "es2019",
+      "dom"
+    ],
+    "types": ["jest"]
+  },
+  "include": [
+    "src/*",
+    "spec/*"
+  ],
+  "angularCompilerOptions": {
+    "enableIvy": true,
+    "skipMetadataEmit": true,
+    "flatModuleOutFile": "index.js",
+    "flatModuleId": "@casl/angular"
+  }
+}

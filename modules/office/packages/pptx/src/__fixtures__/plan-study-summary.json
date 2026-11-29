@@ -1,0 +1,41 @@
+{
+  "title": "Exam Prep: Cell Biology",
+  "audience": "Self study",
+  "goal": "Condense chapter 3 into a revision deck",
+  "slides": [
+    {
+      "intent": "title",
+      "heading": "Cell Biology — Study Summary"
+    },
+    {
+      "intent": "concept",
+      "heading": "Cell structure",
+      "bullets": [
+        "Nucleus stores DNA",
+        "Mitochondria produce ATP",
+        "Ribosomes build proteins"
+      ]
+    },
+    {
+      "intent": "data",
+      "heading": "Organelle counts per cell (typical)",
+      "table": {
+        "header": ["Organelle", "Approx. count"],
+        "rows": [
+          ["Nucleus", "1"],
+          ["Mitochondria", "100-1000"],
+          ["Ribosomes", "millions"]
+        ]
+      },
+      "notes": "Numbers vary by cell type."
+    },
+    {
+      "intent": "summary",
+      "heading": "Remember for the exam",
+      "bullets": [
+        "Structure follows function",
+        "Know the organelle table cold"
+      ]
+    }
+  ]
+}

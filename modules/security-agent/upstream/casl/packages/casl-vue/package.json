@@ -1,0 +1,58 @@
+{
+  "name": "@casl/vue",
+  "version": "3.1.0",
+  "description": "Vue plugin for CASL which makes it easy to add permissions in any Vue application",
+  "main": "./dist/esm/index.mjs",
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "require": "./dist/cjs/index.cjs",
+      "import": "./dist/esm/index.mjs"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stalniy/casl.git",
+    "directory": "packages/casl-vue"
+  },
+  "bugs": {
+    "url": "https://github.com/stalniy/casl/issues"
+  },
+  "homepage": "https://casl.js.org",
+  "publishConfig": {
+    "access": "public"
+  },
+  "scripts": {
+    "build.prepare": "rm -rf dist/* && dx tsc",
+    "build": "npm run build.prepare && dx tsdown",
+    "lint": "dx eslint src/ spec/",
+    "test": "dx jest --env jsdom",
+    "release.prepare": "npm run lint && npm test && NODE_ENV=production npm run build",
+    "release": "pnpm publish --tag \"$RELEASE_DIST_TAG\" --publish-branch \"$RELEASE_PUBLISH_BRANCH\""
+  },
+  "keywords": [
+    "casl",
+    "vue",
+    "authorization",
+    "acl",
+    "permissions"
+  ],
+  "author": "Sergii Stotskyi <sergiy.stotskiy@gmail.com>",
+  "license": "MIT",
+  "peerDependencies": {
+    "@casl/ability": "^2.0.0 || ^3.0.0 || ^4.0.0 || ^5.1.0 || ^6.0.0 || ^7.0.0",
+    "vue": "^3.0.0"
+  },
+  "devDependencies": {
+    "@casl/ability": "workspace:*",
+    "@casl/dx": "workspace:^",
+    "@types/jest": "^30.0.0",
+    "chai": "^6.0.0",
+    "chai-spies": "^1.1.0",
+    "vue": "^3.5.40"
+  },
+  "files": [
+    "dist"
+  ]
+}

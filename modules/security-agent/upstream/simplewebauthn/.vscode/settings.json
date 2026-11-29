@@ -1,0 +1,28 @@
+{
+  "js/ts.tsdk.path": "node_modules/typescript/lib",
+  "editor.formatOnSave": true,
+  "deno.enable": true,
+  "deno.disablePaths": [
+    "./scratchenv",
+    "./example",
+    "./cov_profile"
+  ],
+  "editor.rulers": [
+    100
+  ],
+  "editor.defaultFormatter": "denoland.vscode-deno",
+  // Required for formatOnSave to work, see https://github.com/denoland/vscode_deno/issues/789
+  "[typescript]": {
+    "editor.defaultFormatter": "denoland.vscode-deno"
+  },
+  "[jsonc]": {
+    "editor.defaultFormatter": "denoland.vscode-deno"
+  },
+  "[markdown]": {
+    "editor.defaultFormatter": "denoland.vscode-deno"
+  },
+  "gitlens.advanced.blame.customArguments": [
+    "--ignore-revs-file",
+    ".git-blame-ignore-revs"
+  ]
+}

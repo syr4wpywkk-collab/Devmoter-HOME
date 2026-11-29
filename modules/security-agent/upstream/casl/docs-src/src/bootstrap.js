@@ -1,0 +1,21 @@
+import { bootstrap } from './app.js';
+import { register } from './serviceWorker.js';
+import { initializeAnalytics } from './services/analytics.js';
+
+window.__isAppExecuted__ = true;
+initializeAnalytics();
+const app = bootstrap('casl-docs');
+const fallback = document.getElementById('prerender-fallback');
+app.addEventListener('route-ready', ({ detail }) => {
+  if (!fallback || detail.path !== `${window.location.pathname}${window.location.search}${window.location.hash}`) return;
+  fallback.hidden = true;
+  fallback.setAttribute('aria-hidden', 'true');
+  fallback.setAttribute('inert', '');
+});
+register({
+  onUpdate(update) {
+    app.notify('updateAvailable', {
+      onClick: update
+    });
+  }
+});

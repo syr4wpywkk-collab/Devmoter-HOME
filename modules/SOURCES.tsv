@@ -1,0 +1,6 @@
+module	repository	ref	commit
+fast	https://github.com/syr4wpywkk-collab/DevMoter-FAST.git	main	24266659a58a952112851a96723319c0a51badc0
+base	https://github.com/syr4wpywkk-collab/DevMoter-Base.git	main	6b2171cf1ae5858b17bb2420cce947488f9d6570
+office	https://github.com/syr4wpywkk-collab/devmoter-office.git	main	314c8675f05bf5e69f1f2de71001c89030f9d19e
+math-engine	https://github.com/syr4wpywkk-collab/rust-math-engine.git	main	24c1c6751e3f2b32fff426f42ffa778683ae794f
+security-agent	https://github.com/syr4wpywkk-collab/DevMoter-Security-Agent.git	main	e94f260b2cc883a5e986ee7036ea56410c0860d8

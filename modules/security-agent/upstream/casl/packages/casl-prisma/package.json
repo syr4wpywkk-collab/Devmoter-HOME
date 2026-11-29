@@ -1,0 +1,67 @@
+{
+  "name": "@casl/prisma",
+  "version": "2.2.0",
+  "description": "Allows to query accessible records using Prisma client based on CASL rules",
+  "main": "./dist/cjs/index.cjs",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/esm/index.mjs",
+      "require": "./dist/cjs/index.cjs"
+    },
+    "./runtime": {
+      "types": "./dist/types/runtime.d.ts",
+      "import": "./dist/esm/runtime.mjs",
+      "require": "./dist/cjs/runtime.cjs"
+    }
+  },
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/stalniy/casl.git",
+    "directory": "packages/casl-prisma"
+  },
+  "bugs": {
+    "url": "https://github.com/stalniy/casl/issues"
+  },
+  "publishConfig": {
+    "access": "public"
+  },
+  "homepage": "https://casl.js.org",
+  "scripts": {
+    "build.prepare": "rm -rf dist/* && dx tsc",
+    "build": "npm run prisma.prepare && npm run build.prepare && dx tsdown",
+    "lint": "dx eslint src/ spec/",
+    "test": "npm run prisma.prepare && dx jest",
+    "release.prepare": "npm run lint && npm test && NODE_ENV=production npm run build",
+    "release": "pnpm publish --tag \"$RELEASE_DIST_TAG\" --publish-branch \"$RELEASE_PUBLISH_BRANCH\"",
+    "prisma.prepare": "prisma generate && prisma migrate dev"
+  },
+  "keywords": [
+    "casl",
+    "sql",
+    "authorization",
+    "acl",
+    "permissions"
+  ],
+  "author": "Sergii Stotskyi <sergiy.stotskiy@gmail.com>",
+  "license": "MIT",
+  "peerDependencies": {
+    "@casl/ability": "^7.0.0",
+    "@prisma/client": "^4.16.0 || ^5.0.0 || ^6.0.0 || ^7.0.0"
+  },
+  "devDependencies": {
+    "@casl/ability": "workspace:*",
+    "@casl/dx": "workspace:^",
+    "@prisma/adapter-better-sqlite3": "^7.9.1",
+    "@prisma/client": "^7.9.1",
+    "@types/jest": "^30.0.0",
+    "prisma": "^7.9.1"
+  },
+  "files": [
+    "dist"
+  ],
+  "dependencies": {
+    "@ucast/core": "^2.0.0",
+    "@ucast/js": "^4.0.1"
+  }
+}
