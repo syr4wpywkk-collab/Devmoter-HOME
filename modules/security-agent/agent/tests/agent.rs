@@ -228,7 +228,7 @@ fn server_answers_over_tcp() {
         assert_eq!(std::fs::metadata(dir.join("api-token")).unwrap().permissions().mode() & 0o777, 0o600);
     }
     let t2 = token.clone();
-    std::thread::spawn(move || server::serve(l, &t2, &|| r#"{"ok":1}"#.to_string()));
+    std::thread::spawn(move || server::serve(l, &t2, std::sync::Arc::new(|| r#"{"ok":1}"#.to_string())));
     let mut s = std::net::TcpStream::connect(addr).unwrap();
     write!(
         s,
@@ -246,6 +246,23 @@ fn server_answers_over_tcp() {
     s.read_to_string(&mut out).unwrap();
     assert!(out.starts_with("HTTP/1.1 401"), "{out}");
     std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn idle_connection_does_not_block_other_requests() {
+    use std::io::{Read, Write};
+    let l = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    std::thread::spawn(move || server::serve(l, "t".repeat(32).as_str(), std::sync::Arc::new(|| "{}".to_string())));
+    let _idle = std::net::TcpStream::connect(addr).unwrap();
+    std::thread::sleep(std::time::Duration::from_millis(50));
+    let started = std::time::Instant::now();
+    let mut s = std::net::TcpStream::connect(addr).unwrap();
+    write!(s, "GET /v1/health HTTP/1.1\r\nHost: 127.0.0.1:{}\r\n\r\n", addr.port()).unwrap();
+    let mut out = String::new();
+    s.read_to_string(&mut out).unwrap();
+    assert!(out.starts_with("HTTP/1.1 200"), "{out}");
+    assert!(started.elapsed() < std::time::Duration::from_secs(1), "health waited on the idle connection");
 }
 
 #[test]
