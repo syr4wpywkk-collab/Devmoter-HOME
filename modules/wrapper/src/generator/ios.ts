@@ -405,7 +405,7 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     // target=_blank: never open a second web view.
     func webView(_ webView: WKWebView, createWebViewWith configuration: WKWebViewConfiguration, for navigationAction: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
         if let url = navigationAction.request.url {
-            if Self.allowed(url) { webView.load(URLRequest(url: url)) }
+            if Self.allowed(url) { webView.load(navigationAction.request) }
             else if Self.openExternal, Self.origin(of: url) != nil { UIApplication.shared.open(url) }
         }
         return nil
