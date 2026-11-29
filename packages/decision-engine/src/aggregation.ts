@@ -31,8 +31,8 @@ export function analyze(problem: DecisionProblem, opts: AnalyzeOptions = {}): An
       const effective = override !== undefined ? { ...(a ?? { source: "manual" as const }), value: override, levelProbabilities: undefined } : a;
       const normalized = normalizeAssessment(c, effective);
       if (normalized === null) missing.push(c.id);
-      else covered += weights[c.id];
-      contributions.push({ criterionId: c.id, weight: weights[c.id], normalized, contribution: normalized === null ? 0 : weights[c.id] * normalized });
+      else covered += weights[c.id]!;
+      contributions.push({ criterionId: c.id, weight: weights[c.id]!, normalized, contribution: normalized === null ? 0 : weights[c.id]! * normalized });
       const v = checkMandatory(c, effective);
       if (v) violations.push(v);
     }
