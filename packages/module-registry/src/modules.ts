@@ -41,7 +41,10 @@ export const devagentModule: ModuleDefinition = {
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
   health: { urlEnv: "DEVMOTER_HOME_AGENT_URL", path: "/healthz", versionField: "version", openPath: "/" },
-  startHint: { cwd: "apps/agent", command: "npm ci && npm run build && npm start" },
+  startHint: {
+    cwd: "apps/agent",
+    command: "# Hermes engine, in another terminal:\n# cd ../../modules/devagent && source ./activate && API_SERVER_ENABLED=true API_SERVER_KEY=<key> hermes gateway run\nnpm ci && npm run build\nHERMES_API_KEY=<key> npm start  # sign in with ~/.devmoter/agent/access-token"
+  },
   capabilities: [
     { id: "agent-runs", label: { ja: "エージェント実行", en: "Agent runs" }, status: "available" },
     { id: "sessions", label: { ja: "セッション履歴", en: "Session history" }, status: "available" },
