@@ -24,28 +24,28 @@ const baseOptions = (extra: Record<string, unknown> = {}) => ({ responsive: true
 
 export function weightsDonut(p: DecisionProblem, a: AnalysisResult): ChartSpec {
   const labels = p.criteria.map((c) => c.name);
-  const values = p.criteria.map((c) => round(a.weights[c.id] * 100, 2));
+  const values = p.criteria.map((c) => round(a.weights[c.id]! * 100, 2));
   return {
     id: "weights",
     title: "Criterion weights",
     description: "Share of the total weight each criterion carries (sums to 100%).",
     kind: "doughnut",
     config: { type: "doughnut", data: { labels, datasets: [{ label: "Weight %", data: values, backgroundColor: labels.map((_, i) => color(i)) }] }, options: baseOptions() },
-    table: { columns: ["Criterion", "Weight %"], rows: labels.map((l, i) => [l, values[i]]) },
+    table: { columns: ["Criterion", "Weight %"], rows: labels.map((l, i) => [l, values[i]!]) },
   };
 }
 
 /** Jev Choice probabilities: the model's distribution over options, not real-world odds. */
 export function choiceProbabilityPie(choice: { probabilities: Record<string, number>; confidence: number }): ChartSpec {
   const labels = Object.keys(choice.probabilities);
-  const values = labels.map((l) => round(choice.probabilities[l] * 100, 1));
+  const values = labels.map((l) => round(choice.probabilities[l]! * 100, 1));
   return {
     id: "choice",
     title: "Jev choice probabilities",
     description: `Jev's probability for each option being the best fit (model confidence ${round(choice.confidence * 100)}%). Not a real-world success rate.`,
     kind: "pie",
     config: { type: "pie", data: { labels, datasets: [{ label: "Probability %", data: values, backgroundColor: labels.map((_, i) => color(i)) }] }, options: baseOptions() },
-    table: { columns: ["Option", "Probability %"], rows: labels.map((l, i) => [l, values[i]]) },
+    table: { columns: ["Option", "Probability %"], rows: labels.map((l, i) => [l, values[i]!]) },
   };
 }
 
@@ -64,7 +64,7 @@ export function totalScoreBar(p: DecisionProblem, a: AnalysisResult): ChartSpec 
       data: { labels, datasets: [{ label: "Score", data: values, backgroundColor: sorted.map((r) => (r.eligible ? color(0) : "#9CA3AF")) }] },
       options: baseOptions({ indexAxis: "y", scales: { x: { min: 0, max: 100 } } }),
     },
-    table: { columns: ["Option", "Rank", "Score"], rows: sorted.map((r, i) => [n.get(r.optionId)!, r.rank ?? "excluded", values[i]]) },
+    table: { columns: ["Option", "Rank", "Score"], rows: sorted.map((r, i) => [n.get(r.optionId)!, r.rank ?? "excluded", values[i]!]) },
   };
 }
 
@@ -120,7 +120,7 @@ export function contributionStack(p: DecisionProblem, a: AnalysisResult): ChartS
     description: "Weighted contribution of each criterion to the option's total.",
     kind: "bar",
     config: { type: "bar", data: { labels, datasets }, options: baseOptions({ scales: { x: { stacked: true }, y: { stacked: true, min: 0, max: 100 } } }) },
-    table: { columns: ["Option", ...p.criteria.map((c) => c.name)], rows: labels.map((l, i) => [l, ...datasets.map((d) => d.data[i])]) },
+    table: { columns: ["Option", ...p.criteria.map((c) => c.name)], rows: labels.map((l, i) => [l, ...datasets.map((d) => d.data[i]!)]) },
   };
 }
 
@@ -128,7 +128,7 @@ export function sensitivityLine(p: DecisionProblem, sweep: SweepPoint[], criteri
   const n = names(p);
   const labels = sweep.map((s) => `${round(s.weight * 100, 0)}%`);
   const ids = Object.keys(sweep[0]?.totals ?? {});
-  const datasets = ids.map((id, i) => ({ label: n.get(id), data: sweep.map((s) => round(s.totals[id], 2)), borderColor: color(i), backgroundColor: color(i), pointRadius: 0 }));
+  const datasets = ids.map((id, i) => ({ label: n.get(id), data: sweep.map((s) => round(s.totals[id]!, 2)), borderColor: color(i), backgroundColor: color(i), pointRadius: 0 }));
   const cname = cnames(p).get(criterionId);
   return {
     id: "sensitivity",
@@ -136,7 +136,7 @@ export function sensitivityLine(p: DecisionProblem, sweep: SweepPoint[], criteri
     description: `Totals when ${cname} carries 0-100% of the weight; other weights keep their proportions. Crossing lines are rank changes.`,
     kind: "line",
     config: { type: "line", data: { labels, datasets }, options: baseOptions({ scales: { y: { min: 0, max: 100 } } }) },
-    table: { columns: [`${cname} weight`, ...ids.map((id) => n.get(id)!)], rows: sweep.map((s, i) => [labels[i], ...ids.map((id) => round(s.totals[id], 2))]) },
+    table: { columns: [`${cname} weight`, ...ids.map((id) => n.get(id)!)], rows: sweep.map((s, i) => [labels[i]!, ...ids.map((id) => round(s.totals[id]!, 2))]) },
   };
 }
 

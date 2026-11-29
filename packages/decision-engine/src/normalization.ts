@@ -33,7 +33,7 @@ export function normalizeValue(criterion: Criterion, raw: number): number {
   const pos = clamp(raw, 0, values.length - 1);
   const lo = Math.floor(pos);
   const hi = Math.ceil(pos);
-  const v = values[lo] + (values[hi] - values[lo]) * (pos - lo);
+  const v = values[lo]! + (values[hi]! - values[lo]!) * (pos - lo);
   return orient(criterion, v);
 }
 
@@ -50,7 +50,7 @@ export function normalizeAssessment(criterion: Criterion, a: Assessment | undefi
     for (const [k, p] of Object.entries(a.levelProbabilities)) {
       const i = Number(k);
       if (!Number.isInteger(i) || i < 0 || i >= values.length || !Number.isFinite(p) || p < 0) continue;
-      sum += p * values[i];
+      sum += p * values[i]!;
       mass += p;
     }
     if (mass > EPSILON) return orient(criterion, sum / mass);

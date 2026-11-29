@@ -8,9 +8,9 @@ export type Crossover = { weight: number; above: string; below: string };
 /** Weights with `criterionId` fixed to `share`; the others keep their relative proportions. */
 export function weightsWithShare(problem: DecisionProblem, criterionId: string, share: number): Record<string, number> {
   const base = normalizeWeights(problem.criteria);
-  const rest = 1 - base[criterionId];
+  const rest = 1 - base[criterionId]!;
   return Object.fromEntries(
-    problem.criteria.map((c) => [c.id, c.id === criterionId ? share : rest > EPSILON ? (base[c.id] / rest) * (1 - share) : (1 - share) / Math.max(1, problem.criteria.length - 1)]),
+    problem.criteria.map((c) => [c.id, c.id === criterionId ? share : rest > EPSILON ? (base[c.id]! / rest) * (1 - share) : (1 - share) / Math.max(1, problem.criteria.length - 1)]),
   );
 }
 
@@ -32,26 +32,26 @@ export function weightSweep(problem: DecisionProblem, criterionId: string, steps
 export function crossovers(problem: DecisionProblem, criterionId: string, steps = 40): Crossover[] {
   const sweep = weightSweep(problem, criterionId, steps);
   if (!sweep.length) return [];
-  const ids = sweep[0].ranking;
+  const ids = sweep[0]!.ranking;
   const found: Crossover[] = [];
   for (let a = 0; a < ids.length; a++)
     for (let b = a + 1; b < ids.length; b++) {
-      const diff = (p: SweepPoint) => p.totals[ids[a]] - p.totals[ids[b]];
+      const diff = (p: SweepPoint) => p.totals[ids[a]!]! - p.totals[ids[b]!]!;
       for (let i = 1; i < sweep.length; i++) {
-        const d0 = diff(sweep[i - 1]);
-        const d1 = diff(sweep[i]);
+        const d0 = diff(sweep[i - 1]!);
+        const d1 = diff(sweep[i]!);
         if (Math.sign(d0) === Math.sign(d1) || Math.abs(d0) < EPSILON) continue;
-        let lo = sweep[i - 1].weight;
-        let hi = sweep[i].weight;
+        let lo = sweep[i - 1]!.weight;
+        let hi = sweep[i]!.weight;
         for (let k = 0; k < 30; k++) {
           const mid = (lo + hi) / 2;
           const r = totalsAt(problem, criterionId, mid);
           const t = Object.fromEntries(r.results.map((x) => [x.optionId, x.total]));
-          if (Math.sign(t[ids[a]] - t[ids[b]]) === Math.sign(d0)) lo = mid;
+          if (Math.sign(t[ids[a]!]! - t[ids[b]!]!) === Math.sign(d0)) lo = mid;
           else hi = mid;
         }
         const w = (lo + hi) / 2;
-        found.push({ weight: w, above: d1 > 0 ? ids[a] : ids[b], below: d1 > 0 ? ids[b] : ids[a] });
+        found.push({ weight: w, above: d1 > 0 ? ids[a]! : ids[b]!, below: d1 > 0 ? ids[b]! : ids[a]! });
       }
     }
   return found.sort((x, y) => x.weight - y.weight);
@@ -65,7 +65,7 @@ export function rankStability(problem: DecisionProblem, delta = 0.05): { top: st
   const top = base.ranking[0] ?? null;
   if (problem.criteria.length < 2) return { top, rows: [], stable: true };
   const rows = problem.criteria.map((c) => {
-    const w = base.weights[c.id];
+    const w = base.weights[c.id]!;
     const stable = [w - delta, w + delta].every((s) => totalsAt(problem, c.id, Math.min(1, Math.max(0, s))).ranking[0] === top);
     const changes = crossovers(problem, c.id).filter((x) => x.above === top || x.below === top).map((x) => Math.abs(x.weight - w));
     return { criterionId: c.id, currentWeight: w, stable, nearestTopChange: changes.length ? Math.min(...changes) : null };
@@ -143,7 +143,8 @@ export function monteCarloWinShare(problem: DecisionProblem, samples = 500, seed
   const wins: Record<string, number> = Object.fromEntries(problem.options.map((o) => [o.id, 0]));
   for (let i = 0; i < samples; i++) {
     const r = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h) => l + (h - l) * rand()) });
-    if (r.ranking[0]) wins[r.ranking[0]] += 1;
+    const top = r.ranking[0];
+    if (top) wins[top] = (wins[top] ?? 0) + 1;
   }
   return Object.fromEntries(Object.entries(wins).map(([k, v]) => [k, v / samples]));
 }
