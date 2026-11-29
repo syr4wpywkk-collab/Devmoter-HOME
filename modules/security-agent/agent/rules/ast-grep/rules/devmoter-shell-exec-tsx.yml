@@ -26,7 +26,7 @@ rule:
                         - pattern: const exec = $CP.exec
                         - pattern: let exec = $CP.exec
                         - pattern: const exec = require($M).exec
-                    - regex: '(child_process|childProcess|\bcp|\bproc)\b'
+                    - regex: '(child_process|childProcess|=\s*(cp|proc)\.)'
     - all:
         - pattern: execSync($$$ARGS)
         - inside:
@@ -44,7 +44,7 @@ rule:
                         - pattern: const execSync = $CP.execSync
                         - pattern: let execSync = $CP.execSync
                         - pattern: const execSync = require($M).execSync
-                    - regex: '(child_process|childProcess|\bcp|\bproc)\b'
+                    - regex: '(child_process|childProcess|=\s*(cp|proc)\.)'
     - all:
         - any:
             - pattern: $CP.exec($$$ARGS)
