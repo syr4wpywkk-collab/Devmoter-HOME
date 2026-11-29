@@ -57,7 +57,10 @@ export const baseModule: ModuleDefinition = {
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
   health: { urlEnv: "DEVMOTER_HOME_BASE_URL", path: "/v1/health" },
-  startHint: { cwd: "modules/base", command: "npm ci && npm start" },
+  startHint: {
+    cwd: "modules/base",
+    command: "npm ci && npm run build:engines -- sqlite\ncp devmoter-base.config.example.json devmoter-base.config.json && mkdir -p data\nnpm start"
+  },
   capabilities: [
     { id: "rest-api", label: { ja: "統合 REST API", en: "Unified REST API" }, status: "available" },
     { id: "admin-ui", label: { ja: "管理 UI", en: "Admin UI" }, status: "planned" }
