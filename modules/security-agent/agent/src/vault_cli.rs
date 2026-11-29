@@ -30,19 +30,41 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 }
 
 /// Reads from `<env>` file when set (scripts, tests), else prompts without echo.
-fn secret_input(env: &str, prompt: &str) -> Result<Zeroizing<String>, String> {
-    let raw = match std::env::var_os(env) {
-        Some(p) => std::fs::read_to_string(p).map_err(|e| e.to_string())?,
-        None => rpassword::prompt_password(prompt).map_err(|e| e.to_string())?,
-    };
-    Ok(Zeroizing::new(raw.trim_end_matches(['\r', '\n']).to_string()))
+/// File contents are kept byte for byte unless `strip_newline` removes one
+/// trailing line ending (passphrase files).
+fn secret_input(env: &str, prompt: &str, strip_newline: bool) -> Result<Zeroizing<String>, String> {
+    match std::env::var_os(env) {
+        Some(p) => {
+            let mut raw = Zeroizing::new(std::fs::read_to_string(p).map_err(|e| e.to_string())?);
+            if strip_newline {
+                let keep = raw.strip_suffix("\r\n").or_else(|| raw.strip_suffix('\n')).map(str::len).unwrap_or(raw.len());
+                raw.truncate(keep);
+            }
+            Ok(raw)
+        }
+        None => rpassword::prompt_password(prompt).map(Zeroizing::new).map_err(|e| e.to_string()),
+    }
 }
 
 fn passphrase() -> Result<Zeroizing<String>, String> {
-    secret_input("DEVMOTER_VAULT_PASSPHRASE_FILE", "Vault passphrase: ")
+    secret_input("DEVMOTER_VAULT_PASSPHRASE_FILE", "Vault passphrase: ", true)
 }
 
-fn audit(operation: &str, resource: &str, outcome: Outcome, result: &str) {
+/// A new passphrase typed at the prompt must be typed twice.
+fn new_passphrase(env: &str, prompt: &str) -> Result<Zeroizing<String>, String> {
+    let p = secret_input(env, prompt, true)?;
+    if std::env::var_os(env).is_none() {
+        let again = Zeroizing::new(rpassword::prompt_password("Repeat passphrase: ").map_err(|e| e.to_string())?);
+        if again != p {
+            return Err("passphrases differ".into());
+        }
+    }
+    Ok(p)
+}
+
+/// Fails when the event could not be recorded; callers that show a value
+/// refuse to show it, the rest warn.
+fn audit(operation: &str, resource: &str, outcome: Outcome, result: &str) -> Result<(), String> {
     let rec = AuditRecord {
         actor: owner(),
         resource: resource.into(),
@@ -54,7 +76,16 @@ fn audit(operation: &str, resource: &str, outcome: Outcome, result: &str) {
         incident_id: None,
         result: result.into(),
     };
-    let _ = AuditLog::open(&state_dir().join("audit"), None, Limits::default()).and_then(|mut l| l.append(rec, now_ms()));
+    AuditLog::open(&state_dir().join("audit"), None, Limits::default())
+        .and_then(|mut l| l.append(rec, now_ms()))
+        .map(|_| ())
+        .map_err(|e| format!("audit write failed: {e}"))
+}
+
+fn audit_or_warn(operation: &str, resource: &str, outcome: Outcome, result: &str) {
+    if let Err(e) = audit(operation, resource, outcome, result) {
+        eprintln!("warning: {e}");
+    }
 }
 
 /// Exclusive while held; a crashed process leaves `vault.lock` to remove by hand.
@@ -102,15 +133,9 @@ pub fn run(args: &[String]) -> Result<(), String> {
             if path().exists() {
                 return Err(format!("{} already exists", path().display()));
             }
-            let p = passphrase()?;
-            if std::env::var_os("DEVMOTER_VAULT_PASSPHRASE_FILE").is_none() {
-                let again = rpassword::prompt_password("Repeat passphrase: ").map_err(|e| e.to_string())?;
-                if again != *p {
-                    return Err("passphrases differ".into());
-                }
-            }
+            let p = new_passphrase("DEVMOTER_VAULT_PASSPHRASE_FILE", "Vault passphrase: ")?;
             save(&VaultFile::create(p.as_bytes()).map_err(|e| e.to_string())?)?;
-            audit("init", "vault", Outcome::Allow, "created");
+            audit_or_warn("init", "vault", Outcome::Allow, "created");
             println!("vault created at {}", path().display());
         }
         Some("list") => {
@@ -141,7 +166,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let value = if args.iter().any(|a| a == "--generate") {
                 Zeroizing::new(generate_password(PasswordPolicy::default())?)
             } else {
-                secret_input("DEVMOTER_VAULT_VALUE_FILE", "Secret value: ")?
+                secret_input("DEVMOTER_VAULT_VALUE_FILE", "Secret value: ", false)?
             };
             let new = NewSecret {
                 name: &name,
@@ -152,7 +177,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             };
             let id = v.put(&mut u, new, now_ms()).map_err(|e| e.to_string())?;
             save(&v)?;
-            audit("add", &format!("vault:{id}"), Outcome::Allow, "stored");
+            audit_or_warn("add", &format!("vault:{id}"), Outcome::Allow, "stored");
             println!("{id}");
         }
         Some("reveal") => {
@@ -162,7 +187,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut u = match v.unlock(passphrase()?.as_bytes(), now_ms(), IDLE_MS) {
                 Ok(u) => u,
                 Err(e) => {
-                    audit("reveal", &format!("vault:{id}"), Outcome::Deny, &e.to_string());
+                    audit_or_warn("reveal", &format!("vault:{id}"), Outcome::Deny, &e.to_string());
                     return Err(e.to_string());
                 }
             };
@@ -170,11 +195,11 @@ pub fn run(args: &[String]) -> Result<(), String> {
             match v.reveal(&mut u, &id, &me, now_ms()) {
                 Ok(value) => {
                     save(&v)?;
-                    audit("reveal", &format!("vault:{id}"), Outcome::Allow, "shown to owner");
+                    audit("reveal", &format!("vault:{id}"), Outcome::Allow, "shown to owner").map_err(|e| format!("{e}; value not shown"))?;
                     println!("{}", String::from_utf8_lossy(&value));
                 }
                 Err(e) => {
-                    audit("reveal", &format!("vault:{id}"), Outcome::Deny, &e.to_string());
+                    audit_or_warn("reveal", &format!("vault:{id}"), Outcome::Deny, &e.to_string());
                     return Err(e.to_string());
                 }
             }
@@ -186,7 +211,7 @@ pub fn run(args: &[String]) -> Result<(), String> {
             v.unlock(passphrase()?.as_bytes(), now_ms(), IDLE_MS).map_err(|e| e.to_string())?;
             v.revoke(&id, now_ms()).map_err(|e| e.to_string())?;
             save(&v)?;
-            audit("revoke", &format!("vault:{id}"), Outcome::Allow, "revoked");
+            audit_or_warn("revoke", &format!("vault:{id}"), Outcome::Allow, "revoked");
             println!("revoked {id}");
         }
         Some("rotate") => {
@@ -196,17 +221,17 @@ pub fn run(args: &[String]) -> Result<(), String> {
             let mut u = v.unlock(p.as_bytes(), now_ms(), IDLE_MS).map_err(|e| e.to_string())?;
             v.rotate_data_key(&mut u, p.as_bytes(), now_ms()).map_err(|e| e.to_string())?;
             save(&v)?;
-            audit("rotate", "vault", Outcome::Allow, &format!("generation {}", v.key_generation));
+            audit_or_warn("rotate", "vault", Outcome::Allow, &format!("generation {}", v.key_generation));
             println!("data key rotated (generation {})", v.key_generation);
         }
         Some("passwd") => {
             let _lock = Lock::take()?;
             let mut v = load()?;
             let old = passphrase()?;
-            let new = secret_input("DEVMOTER_VAULT_NEW_PASSPHRASE_FILE", "New passphrase: ")?;
+            let new = new_passphrase("DEVMOTER_VAULT_NEW_PASSPHRASE_FILE", "New passphrase: ")?;
             v.change_passphrase(old.as_bytes(), new.as_bytes()).map_err(|e| e.to_string())?;
             save(&v)?;
-            audit("passwd", "vault", Outcome::Allow, "passphrase changed");
+            audit_or_warn("passwd", "vault", Outcome::Allow, "passphrase changed");
             println!("passphrase changed");
         }
         _ => return Err(format!("usage: devmoter-security {USAGE}")),
