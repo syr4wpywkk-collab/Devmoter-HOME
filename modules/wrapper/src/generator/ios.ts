@@ -334,12 +334,14 @@ final class AppDelegate: UIResponder, UIApplicationDelegate {
 import UIKit
 import WebKit
 
-final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate {
+final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDelegate, WKDownloadDelegate {
     static let startURL = URL(string: ${swift(manifest.target.url ?? "")})!
     static let allowedOrigins: Set<String> = [${origins.map(swift).join(", ")}]
     static let openExternal = ${manifest.ui.externalLinks === "open-browser"}
+    static let allowDownloads = ${manifest.ui.downloads === "allow"}
 
     private var webView: WKWebView!
+    private var downloadDestination: URL?
 
     static func origin(of url: URL) -> String? {
         guard let scheme = url.scheme?.lowercased(), scheme == "https" || scheme == "http", let host = url.host?.lowercased() else { return nil }
@@ -370,11 +372,34 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
-        if Self.allowed(url) { return decisionHandler(.allow) }
+        if Self.allowed(url) { return decisionHandler(navigationAction.shouldPerformDownload ? (Self.allowDownloads ? .download : .cancel) : .allow) }
         if navigationAction.targetFrame?.isMainFrame != false, Self.openExternal, Self.origin(of: url) != nil {
             UIApplication.shared.open(url)
         }
         decisionHandler(.cancel)
+    }
+
+    func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
+        if navigationResponse.canShowMIMEType { return decisionHandler(.allow) }
+        decisionHandler(Self.allowDownloads ? .download : .cancel)
+    }
+
+    func webView(_ webView: WKWebView, navigationAction: WKNavigationAction, didBecome download: WKDownload) { download.delegate = self }
+    func webView(_ webView: WKWebView, navigationResponse: WKNavigationResponse, didBecome download: WKDownload) { download.delegate = self }
+
+    // Downloads (only when allowed) land in the app's temporary directory and are offered through the share sheet.
+    func download(_ download: WKDownload, decideDestinationUsing response: URLResponse, suggestedFilename: String, completionHandler: @escaping (URL?) -> Void) {
+        let name = (suggestedFilename as NSString).lastPathComponent
+        let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + "-" + (name.isEmpty ? "download" : name))
+        downloadDestination = url
+        completionHandler(url)
+    }
+
+    func downloadDidFinish(_ download: WKDownload) {
+        guard let url = downloadDestination else { return }
+        let share = UIActivityViewController(activityItems: [url], applicationActivities: nil)
+        share.popoverPresentationController?.sourceView = view
+        present(share, animated: true)
     }
 
     // target=_blank: never open a second web view.
