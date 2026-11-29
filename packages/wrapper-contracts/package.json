@@ -1,0 +1,11 @@
+{
+  "name": "@devmoter/wrapper-contracts",
+  "version": "0.1.0",
+  "private": true,
+  "description": "DevMoter Wrapper shared contracts: Application Manifest schema, validation and the framework allowlist",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "license": "UNLICENSED"
+}

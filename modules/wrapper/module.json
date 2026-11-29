@@ -1,0 +1,10 @@
+{
+  "id": "wrapper",
+  "name": "DevMoter Wrapper",
+  "description": "Webサービス・APIを利用者自身の環境で動くアプリに変換する",
+  "entry": "modules/wrapper/src/main.ts",
+  "ui": "apps/wrapper",
+  "defaultUrl": "http://127.0.0.1:8791/",
+  "exposure": "loopback",
+  "phase": "MVP (Phase 0-1)"
+}
