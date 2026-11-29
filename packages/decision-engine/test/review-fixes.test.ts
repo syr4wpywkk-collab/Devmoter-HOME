@@ -2,6 +2,9 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { analyze, compareScenarios, crossovers, monteCarloWinShare, rankStability, weightSweep } from "../src/index.ts";
 import { laptopProblem } from "./fixtures.ts";
+import type { DecisionProblem } from "../src/index.ts";
+
+const analyzeTotal = (p: DecisionProblem, id: string) => analyze(p).results.find((r) => r.optionId === id)!.total;
 
 test("sensitivity with a single criterion returns empty results instead of throwing", () => {
   const p = laptopProblem();
@@ -33,5 +36,10 @@ test("uncertainty bounds keep an option whose range straddles the budget", async
   p.criteria[0].direction = "benefit";
   p.budget = { criterionId: "price", limit: 1000 };
   p.matrix.b.price = { value: 800, source: "manual", range: { low: 700, high: 1300 } };
-  assert.ok(uncertaintyBounds(p).some((r) => r.optionId === "b"));
+  const b = uncertaintyBounds(p).find((r) => r.optionId === "b")!;
+  assert.ok(b);
+  const capped = laptopProblem();
+  capped.criteria[0].direction = "benefit";
+  capped.matrix.b.price = { value: 1000, source: "manual" };
+  assert.equal(b.bestTotal, analyzeTotal(capped, "b"));
 });

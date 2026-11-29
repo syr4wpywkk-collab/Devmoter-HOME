@@ -73,25 +73,27 @@ export function rankStability(problem: DecisionProblem, delta = 0.05): { top: st
   return { top, rows, stable: rows.every((r) => r.stable) };
 }
 
-function valuesAt(problem: DecisionProblem, pick: (optionId: string, low: number, high: number, criterionId: string) => number) {
+function valuesAt(problem: DecisionProblem, pick: (optionId: string, low: number, high: number, criterionId: string) => number, withinBudget = false) {
   const overrides: Record<string, Record<string, number>> = {};
   for (const o of problem.options)
     for (const c of problem.criteria) {
       const range = problem.matrix[o.id]?.[c.id]?.range;
-      if (range) (overrides[o.id] ??= {})[c.id] = pick(o.id, range.low, range.high, c.id);
+      if (!range) continue;
+      const cap = withinBudget && problem.budget?.criterionId === c.id && range.low <= problem.budget.limit ? problem.budget.limit : Infinity;
+      (overrides[o.id] ??= {})[c.id] = pick(o.id, range.low, Math.min(range.high, cap), c.id);
     }
   return overrides;
 }
 
 export type UncertaintyRow = { optionId: string; worstTotal: number; bestTotal: number; bestRank: number; worstRank: number };
 
-/** Best and worst achievable total and rank per option given the user's value ranges. */
+/** Best and worst achievable total and rank per option given the user's value ranges (budget ranges clipped to the limit). */
 export function uncertaintyBounds(problem: DecisionProblem): UncertaintyRow[] {
   const dir = new Map(problem.criteria.map((c) => [c.id, c.direction]));
   const favorable = (low: number, high: number, cid: string) => (dir.get(cid) === "cost" ? low : high);
   const unfavorable = (low: number, high: number, cid: string) => (dir.get(cid) === "cost" ? high : low);
-  const best = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => favorable(l, h, c)) });
-  const worst = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => unfavorable(l, h, c)) });
+  const best = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => favorable(l, h, c), true) });
+  const worst = analyze(problem, { valueOverrides: valuesAt(problem, (_o, l, h, c) => unfavorable(l, h, c), true) });
   const total = (r: AnalysisResult, id: string) => r.results.find((x) => x.optionId === id)!.total;
   // Eligible if any bound keeps it within constraints (a range can straddle a budget limit).
   const eligible = problem.options.map((o) => o.id).filter((id) => [best, worst].some((r) => r.results.find((x) => x.optionId === id)!.eligible));
