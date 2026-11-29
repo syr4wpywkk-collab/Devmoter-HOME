@@ -37,7 +37,9 @@ rule:
                                 - kind: call_expression
                                 - has:
                                     stopBy: end
-                                    kind: string
+                                    any:
+                                      - kind: string
+                                      - kind: template_string
                                     regex: '^["''`](node:)?child_process["''`]$'
     - all:
         - pattern: execSync($$$ARGS)
@@ -67,7 +69,9 @@ rule:
                                 - kind: call_expression
                                 - has:
                                     stopBy: end
-                                    kind: string
+                                    any:
+                                      - kind: string
+                                      - kind: template_string
                                     regex: '^["''`](node:)?child_process["''`]$'
     - all:
         - any:
