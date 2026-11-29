@@ -113,17 +113,20 @@ export const securityAgentModule: ModuleDefinition = {
   nav: "security",
   icon: "shield",
   description: {
-    ja: "セキュリティ・認証・復旧の基盤。現在は上流ソース（CASL、SimpleWebAuthn、gopass、CrowdSec、rustic 等）の取り込みのみ。",
-    en: "Security, authentication and recovery foundation. Only upstream sources (CASL, SimpleWebAuthn, gopass, CrowdSec, rustic, …) are imported so far."
+    ja: "権限・監査・復旧・検知の Security Core と、ローカルスキャン結果を読み取り専用で返す Security Agent。",
+    en: "Security Core for permissions, audit, recovery and detection, plus a Security Agent that serves local scan results read-only."
   },
   directory: "modules/security-agent",
-  kind: "sources-only",
+  kind: "service",
+  versionSource: { type: "cargo-workspace", file: "Cargo.toml" },
+  health: { urlEnv: "DEVMOTER_HOME_SECURITY_URL", path: "/v1/health", versionField: "version" },
+  startHint: { cwd: "modules/security-agent", command: "cargo run --release -p devmoter-security -- scan --root ../.. && cargo run --release -p devmoter-security -- serve" },
   capabilities: [
-    { id: "permissions", label: { ja: "権限管理", en: "Permission management" }, status: "planned" },
-    { id: "recovery", label: { ja: "復旧・インシデント解決", en: "Recovery and incident resolution" }, status: "planned" },
+    { id: "permissions", label: { ja: "権限管理（Security Core）", en: "Permission management (Security Core)" }, status: "available" },
+    { id: "recovery", label: { ja: "独立復旧 CLI", en: "Independent recovery CLI" }, status: "available" },
     { id: "secrets", label: { ja: "パスワード・機密情報管理", en: "Password and secret management" }, status: "planned" },
     { id: "logins", label: { ja: "ログイン情報管理", en: "Login management" }, status: "planned" },
-    { id: "detection", label: { ja: "インシデント発見", en: "Incident detection" }, status: "planned" },
+    { id: "detection", label: { ja: "インシデント発見（ローカルスキャン）", en: "Incident detection (local scans)" }, status: "available" },
     { id: "countermeasures", label: { ja: "カウンター機構", en: "Countermeasures" }, status: "planned" }
   ],
   order: 60

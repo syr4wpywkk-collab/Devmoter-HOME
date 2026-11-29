@@ -86,12 +86,59 @@ export interface SecurityCheck {
   state: "pass" | "fail";
 }
 
+export const SCAN_COVERAGES = ["not_scanned", "scanning", "scanned", "failed", "stale"] as const;
+export type ScanCoverage = (typeof SCAN_COVERAGES)[number];
+export const FINDING_SEVERITIES = ["info", "low", "medium", "high", "critical"] as const;
+export type FindingSeverity = (typeof FINDING_SEVERITIES)[number];
+export const MECHANISM_IDS = ["permissions", "recovery", "secrets", "logins", "detection", "countermeasures"] as const;
+export type MechanismId = (typeof MECHANISM_IDS)[number];
+export type MechanismStatus = "available" | "core_only" | "planned";
+
+/** One scanner run as reported by the Security Agent. */
+export interface SecurityScanSummary {
+  source: string;
+  target: string;
+  coverage: ScanCoverage;
+  findingCount: number;
+  truncated: boolean;
+}
+
+/** A finding without any secret value: rule, location and fingerprint only. */
+export interface SecurityFinding {
+  ruleId: string;
+  source: string;
+  severity: FindingSeverity;
+  target: string;
+  line: number | null;
+  message: string;
+  fingerprint: string;
+}
+
+export interface SecurityAgentReport {
+  version: string;
+  /** When the last scan finished; null when the agent has never scanned. */
+  scannedAt: string | null;
+  scans: SecurityScanSummary[];
+  /** Highest severity first, capped. */
+  findings: SecurityFinding[];
+  findingTotal: number;
+  audit: { state: "ok" | "missing" | "broken"; events: number };
+  recovery: { keysActive: number; backupEngine: boolean };
+  mechanisms: { id: MechanismId; status: MechanismStatus }[];
+}
+
 export interface SecurityPosture {
-  /** Whether a Security Agent is connected. HOME never claims safety without one. */
-  agent: "connected" | "not-connected";
-  /** Overall verdict. Without a connected agent this is always "unknown". */
+  /** Whether a Security Agent answered. HOME never claims safety without one. */
+  agent: "connected" | "not-connected" | "unreachable";
+  /**
+   * Overall verdict. "unknown" unless the agent is connected and every
+   * scanner fully covered its target; "ok" only with full coverage, no
+   * findings and an intact audit chain.
+   */
   assessment: "unknown" | "attention" | "ok";
   selfChecks: SecurityCheck[];
+  /** Present only while the agent is connected. */
+  report?: SecurityAgentReport;
 }
 
 export type SystemEventCode =

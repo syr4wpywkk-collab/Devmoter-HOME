@@ -19,10 +19,12 @@ test("built-in registry has the six DevMoter foundations in order", () => {
   assert.deepEqual(ids, ["fast", "devagent", "base", "office", "math-engine", "security-agent"]);
 });
 
-test("Security Agent claims no available capability", () => {
+test("Security Agent is a loopback service and claims only what ships", () => {
   const security = createModuleRegistry(builtinModules).get("security-agent");
-  assert.equal(security?.kind, "sources-only");
-  assert.ok(security?.capabilities.every((c) => c.status === "planned"));
+  assert.equal(security?.kind, "service");
+  assert.equal(security?.health?.urlEnv, "DEVMOTER_HOME_SECURITY_URL");
+  const available = security?.capabilities.filter((c) => c.status === "available").map((c) => c.id);
+  assert.deepEqual(available, ["permissions", "recovery", "detection"]);
 });
 
 test("a new module registers without touching existing ones", () => {

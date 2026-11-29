@@ -60,7 +60,7 @@ test("overview reports honest states and no secrets", async () => {
     base: "unavailable",
     office: "unavailable",
     "math-engine": "unavailable",
-    "security-agent": "not-integrated"
+    "security-agent": "unavailable"
   });
   assert.equal(overview.security.agent, "not-connected");
   assert.equal(overview.security.assessment, "unknown");

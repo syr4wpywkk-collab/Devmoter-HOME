@@ -37,6 +37,7 @@ npm run start          # serves UI + API on http://127.0.0.1:8790
 | `DEVMOTER_HOME_PORT` | `8790` | Chosen so it does not collide with FAST / BASE (`8787`). |
 | `DEVMOTER_HOME_FAST_URL` | unset | Loopback base URL of a running FAST, e.g. `http://127.0.0.1:8787`. HOME probes `GET /api/health`. |
 | `DEVMOTER_HOME_BASE_URL` | unset | Loopback base URL of a running BASE. HOME probes `GET /v1/health`. Give BASE its own port if FAST already uses 8787. |
+| `DEVMOTER_HOME_SECURITY_URL` | unset | Loopback base URL of `devmoter-security serve` (default `http://127.0.0.1:8795`). HOME reads `GET /v1/posture`. |
 
 To use HOME from another device, forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 host`); do not expose it publicly.
 
@@ -77,7 +78,7 @@ Module states come from facts, never from guesses:
 | DevMoter BASE | `modules/base` | Probed via `DEVMOTER_HOME_BASE_URL` → `/v1/health`. |
 | DevMoter Office | `modules/office` | Library (format engines); shown as Unavailable as a standalone runtime. |
 | Math Engine | `modules/math-engine` | Rust library / CLI / WASM; shown as Unavailable as a standalone runtime. |
-| Security Agent | `modules/security-agent` | Upstream sources only; Not Integrated. Security posture stays "not assessed". |
+| Security Agent | `modules/security-agent` | Probed via `DEVMOTER_HOME_SECURITY_URL` → `/v1/health`; HOME reads `/v1/posture` (scan coverage, findings without secret values, audit chain, recovery keys). |
 
 HOME never starts, stops or executes modules; module pages show the manual start command as guidance.
 
@@ -88,12 +89,12 @@ HOME never starts, stops or executes modules; module pages show the manual start
 - Health probes go only to loopback URLs without credentials, with a 1.5 s timeout, no redirects and a 64 KiB response cap. Only a sanitized version string is read; upstream text is never forwarded.
 - Strict CSP (`default-src 'self'`, no inline script/style), `nosniff`, `no-referrer`, `frame-ancestors 'none'`, COOP/CORP, Permissions-Policy. React renders text only; no `dangerouslySetInnerHTML`.
 - No secrets reach the frontend; `localStorage` holds only theme, locale and sidebar state, and unknown keys are dropped on read.
-- Without a connected Security Agent the assessment is always "unknown"; HOME's self-checks describe HOME itself, not the whole system.
+- Without a connected Security Agent the assessment is always "unknown"; HOME's self-checks describe HOME itself, not the whole system. With an agent, "ok" needs every scanner to have fully covered its target with no findings and an intact audit chain; a missing or failed scanner keeps it "unknown". The agent's report is validated field by field (512 KiB cap) and rejected whole if anything is malformed.
 - Recovery guidance (`/recovery`) is a static page that works without JavaScript or login; privileged steps must be done on the host with separate identity verification.
 - Telemetry is disabled; system fonts and a local SVG icon set mean nothing is fetched from outside.
 
 ## Not implemented yet
 
-Authentication and per-user authorization, project / AI-session / agent-task history, all quick actions (shown disabled as "Planned"), Security Agent runtime (permissions, secrets vault, login management, detection, countermeasures), backup/restore, Devv-Agent health probe, and starting modules from HOME.
+Authentication and per-user authorization, project / AI-session / agent-task history, all quick actions (shown disabled as "Planned"), Security Agent secrets vault, login management, countermeasure execution and HOME login, backup/restore, Devv-Agent health probe, and starting modules from HOME.
 
 See `docs/integration-phase-0.md` for the source import process.
