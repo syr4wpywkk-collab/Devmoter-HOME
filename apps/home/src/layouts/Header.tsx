@@ -5,6 +5,9 @@ import { useDismiss } from "../hooks/useDismiss.ts";
 import { routeHref } from "../hooks/route.ts";
 import type { Notice } from "../features/notifications/notifications.ts";
 import type { Connection } from "../hooks/useOverview.ts";
+import type { SecurityPosture } from "@devmoter/contracts";
+import type { MessageKey } from "../i18n/messages.ts";
+import { securitySummary, securityTone } from "../features/security/summary.ts";
 
 function Popover({ id, label, icon, badge, children }: { id: string; label: string; icon: "bell" | "user"; badge?: number; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -26,13 +29,25 @@ function Popover({ id, label, icon, badge, children }: { id: string; label: stri
   );
 }
 
-export function Header({ connection, notices, onOpenPalette, onOpenDrawer }: {
+const CHIP: Record<ReturnType<typeof securitySummary>, MessageKey> = {
+  unavailable: "security.chip.offline",
+  "not-connected": "security.chip.unknown",
+  unreachable: "security.chip.unknown",
+  partial: "security.chip.unknown",
+  attention: "security.chip.attention",
+  ok: "security.chip.ok"
+};
+
+export function Header({ connection, security, notices, onOpenPalette, onOpenDrawer }: {
   connection: Connection;
+  security?: SecurityPosture;
   notices: Notice[];
   onOpenPalette: (query?: string) => void;
   onOpenDrawer: () => void;
 }) {
   const { t } = useI18n();
+  const summary = connection === "disconnected" ? "unavailable" : securitySummary(security);
+  const chipLabel = t(CHIP[summary]);
   const isMac = /mac|iphone|ipad/i.test(navigator.platform || navigator.userAgent);
   return (
     <header className="dm-header">
@@ -70,9 +85,9 @@ export function Header({ connection, notices, onOpenPalette, onOpenDrawer }: {
             </ul>
           )}
         </Popover>
-        <a className="dm-security-chip" href={routeHref("security")} aria-label={`${t("overview.security")}: ${connection === "disconnected" ? t("security.chip.offline") : t("security.chip.unknown")}`}>
+        <a className="dm-security-chip" href={routeHref("security")} aria-label={`${t("overview.security")}: ${chipLabel}`}>
           <Icon name="shield" size={16} />
-          <StatusBadge tone={connection === "disconnected" ? "danger" : "warning"} label={connection === "disconnected" ? t("security.chip.offline") : t("security.chip.unknown")} />
+          <StatusBadge tone={summary === "unavailable" ? "danger" : securityTone(summary)} label={chipLabel} />
         </a>
         <a className="dm-icon-button dm-header__desktop-only" href={routeHref("settings")} aria-label={t("header.settings")}>
           <Icon name="settings" />
