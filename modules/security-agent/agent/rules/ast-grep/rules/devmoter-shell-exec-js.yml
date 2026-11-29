@@ -12,8 +12,22 @@ constraints:
     regex: '^(child_process|childProcess|cp|proc|shell)$'
 rule:
   any:
-    - pattern: exec($$$ARGS)
-    - pattern: execSync($$$ARGS)
+    - all:
+        - any:
+            - pattern: exec($$$ARGS)
+            - pattern: execSync($$$ARGS)
+        - not:
+            inside:
+              stopBy: end
+              kind: program
+              has:
+                stopBy: end
+                any:
+                  - kind: import_specifier
+                    regex: '^execFile(Sync)?\s+as\s+exec(Sync)?$'
+                  - pattern: const exec = promisify(execFile)
+                  - pattern: const exec = util.promisify(execFile)
+                  - pattern: const execSync = execFileSync
     - pattern: $CP.exec($$$ARGS)
     - pattern: $CP.execSync($$$ARGS)
     - all:
