@@ -74,7 +74,16 @@ export class RunSupervisor {
     this.sleep = sleep;
   }
 
+  private closing = false;
+
+  /** Refuses new runs and stops every active one. */
+  async shutdown(): Promise<void> {
+    this.closing = true;
+    await Promise.allSettled(this.active().map((r) => this.stop(r.runId, 'shutdown')));
+  }
+
   async start(input: Omit<StartRunInput, 'instructions'>, mode: ModePolicy): Promise<RunRecord> {
+    if (this.closing) throw new RunError(503, 'shutting_down', 'DevMoter Agent is shutting down');
     if (!mode.available) throw new RunError(409, 'mode_unavailable', mode.unavailableReason ?? 'Mode is not available');
     for (const r of this.runs.values()) {
       if (r.sessionId === input.sessionId && !isTerminal(r.status)) {
