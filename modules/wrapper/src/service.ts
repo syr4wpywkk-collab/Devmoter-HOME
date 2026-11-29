@@ -101,6 +101,8 @@ export class WrapperService {
   private readonly env: NodeJS.ProcessEnv;
   private readonly sandboxAvailable: () => boolean;
   private readonly busy = new Set<string>();
+  private readonly reservedIds = new Set<string>();
+  private readonly runningBuild = new Map<string, string>();
 
   constructor(config: WrapperConfig, options: ServiceOptions = {}) {
     this.config = config;
@@ -200,10 +202,19 @@ export class WrapperService {
       throw error;
     }
     const record: AppRecord = {
-      id: slugify(input.name, (id) => this.exists(id)), name: input.name, createdAt: new Date().toISOString(), updatedAt: "",
+      id: slugify(input.name, (id) => this.exists(id) || this.reservedIds.has(id)), name: input.name, createdAt: new Date().toISOString(), updatedAt: "",
       manifestHash: "", approvedHash: null, approvedAt: null, currentBuild: null, lastBuildError: null, builds: [], analysis: null,
       proposal: null as unknown as ArchitectureProposal, apiSkipped: [], quarantine: null, workflow: newWorkflow()
     };
+    this.reservedIds.add(record.id);
+    try {
+      return await this.finishCreate(record, input);
+    } finally {
+      this.reservedIds.delete(record.id);
+    }
+  }
+
+  private async finishCreate(record: AppRecord, input: CreateAppInput): Promise<{ app: AppView; manifest: ApplicationManifest; issues: ValidationIssue[] }> {
     setStep(record, "input", "done", input.url ?? input.apiSpecUrl ?? "要件のみ");
     if (input.url) {
       record.analysis = await analyzeService(input.url, { allowPrivateNetwork: input.allowPrivateNetwork }, this.fetcher);
@@ -362,7 +373,12 @@ export class WrapperService {
       } finally {
         fs.rmSync(staging, { recursive: true, force: true });
       }
-      record.builds = [build, ...record.builds].slice(0, 20);
+      const history = [build, ...record.builds];
+      record.builds = history.slice(0, 20);
+      const current = history.find((b) => b.id === record.currentBuild);
+      if (current && !record.builds.includes(current)) record.builds.push(current);
+      // A quarantine set while this build ran must survive the save below.
+      record.quarantine = this.load(id).record.quarantine;
       this.pruneBuilds(record);
       this.save(record);
       this.activity.record("build", id, build.ok ? `${buildId} ok` : `${buildId}: ${record.lastBuildError}`, build.ok ? "ok" : "failed");
@@ -377,6 +393,8 @@ export class WrapperService {
     if (!fs.existsSync(dir)) return;
     const keep = new Set(record.builds.filter((b) => b.ok).slice(0, this.config.maxBuildsKept).map((b) => b.id));
     if (record.currentBuild) keep.add(record.currentBuild);
+    const serving = this.runningBuild.get(record.id);
+    if (serving && this.deployer.get(record.id)) keep.add(serving);
     for (const name of fs.readdirSync(dir)) if (!keep.has(name)) fs.rmSync(path.join(dir, name), { recursive: true, force: true });
   }
 
@@ -405,6 +423,7 @@ export class WrapperService {
     fs.mkdirSync(path.join(dir, "logs"), { recursive: true, mode: 0o700 });
     try {
       const running = await this.deployer.start(builtManifest, path.join(dir, "builds", record.currentBuild), path.join(dir, "data"), path.join(dir, "logs", "app.log"), secrets.env);
+      this.runningBuild.set(id, record.currentBuild);
       setStep(record, "deploy", "done", running.url);
       const smoke = await fetch(running.url, { signal: AbortSignal.timeout(5000) }).then((r) => r.status).catch(() => 0);
       setStep(record, "smoke", smoke === 200 ? "done" : "failed", smoke === 200 ? "GET / 200" : `GET / ${smoke || "no response"}`);

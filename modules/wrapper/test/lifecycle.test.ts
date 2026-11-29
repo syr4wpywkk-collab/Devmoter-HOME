@@ -211,3 +211,31 @@ test("enhanced wrapper: per-app SQLite databases are separate", { skip: !sandbox
     await site.close();
   }
 });
+
+test("a quarantine set during a build survives it; long failure streaks keep the current build startable", async () => {
+  const site = await mockServer(siteHandler());
+  let check: () => Promise<{ ok: boolean; output: string }> = async () => ({ ok: true, output: "ok" });
+  const service = makeService({ buildCheck: () => check() });
+  try {
+    const id = await createApproveBuild(service, { name: "Race", url: site.url, allowPrivateNetwork: true });
+    let release!: () => void;
+    const pending = new Promise<void>((r) => { release = r; });
+    check = async () => { await pending; return { ok: true, output: "ok" }; };
+    const building = service.build(id);
+    await new Promise((r) => setTimeout(r, 50));
+    await service.quarantine(id, "manual during build");
+    release();
+    await building;
+    assert.ok(service.getApp(id).app.quarantine, "quarantine is not overwritten by the build");
+    service.release(id);
+
+    check = async () => ({ ok: false, output: "simulated failure" });
+    for (let i = 0; i < 22; i++) await service.build(id);
+    const { app } = service.getApp(id);
+    assert.ok(app.builds.some((b) => b.id === app.currentBuild));
+    assert.equal((await service.start(id)).status, "running");
+  } finally {
+    await service.shutdown();
+    await site.close();
+  }
+});
