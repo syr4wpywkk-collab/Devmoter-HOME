@@ -372,6 +372,10 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationAction: WKNavigationAction, decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
         guard let url = navigationAction.request.url else { return decisionHandler(.cancel) }
+        // blob: files created by an allowed page (blob:https://host/uuid) may be downloaded when downloads are allowed.
+        if url.scheme == "blob", let inner = URL(string: String(url.absoluteString.dropFirst(5))), Self.allowed(inner) {
+            return decisionHandler(Self.allowDownloads && navigationAction.shouldPerformDownload ? .download : (navigationAction.shouldPerformDownload ? .cancel : .allow))
+        }
         if Self.allowed(url) { return decisionHandler(navigationAction.shouldPerformDownload ? (Self.allowDownloads ? .download : .cancel) : .allow) }
         if navigationAction.targetFrame?.isMainFrame != false, Self.openExternal, Self.origin(of: url) != nil {
             UIApplication.shared.open(url)
@@ -380,7 +384,8 @@ final class WebViewController: UIViewController, WKNavigationDelegate, WKUIDeleg
     }
 
     func webView(_ webView: WKWebView, decidePolicyFor navigationResponse: WKNavigationResponse, decisionHandler: @escaping (WKNavigationResponsePolicy) -> Void) {
-        if navigationResponse.canShowMIMEType { return decisionHandler(.allow) }
+        let disposition = (navigationResponse.response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Disposition")?.lowercased() ?? ""
+        if navigationResponse.canShowMIMEType && !disposition.hasPrefix("attachment") { return decisionHandler(.allow) }
         decisionHandler(Self.allowDownloads ? .download : .cancel)
     }
 

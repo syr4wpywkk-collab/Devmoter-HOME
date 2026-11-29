@@ -165,6 +165,9 @@ test("generator: iOS Xcode project and IPA build targets", async () => {
     assert.match(files["mobile/ios/ci/github-actions/ios-ipa.yml"], /runs-on: macos-15/);
     assert.match(files["mobile/ios/ci/github-actions/ios-ipa.yml"], /workflow_dispatch/);
     assert.ok(files["mobile/ios/ci/codemagic.yaml"]);
+    const controller = files["mobile/ios/PhoneApp/WebViewController.swift"];
+    assert.match(controller, /Content-Disposition/);
+    assert.match(controller, /url\.scheme == "blob"/);
     assert.deepEqual(scanGenerated(manifest, files).filter((f) => f.severity === "block"), []);
     const bridged = { ...files, "mobile/ios/PhoneApp/WebViewController.swift": files["mobile/ios/PhoneApp/WebViewController.swift"].replace("import WebKit", "import WebKit // WKScriptMessageHandler") };
     assert.ok(scanGenerated(manifest, bridged).some((f) => f.rule === "ios-bridge"));
