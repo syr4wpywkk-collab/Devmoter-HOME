@@ -17,5 +17,6 @@ pub mod model;
 pub mod permissions;
 pub mod recovery;
 pub mod secrets;
+pub mod vault;
 
 pub use model::*;

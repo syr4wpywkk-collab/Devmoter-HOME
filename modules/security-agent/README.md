@@ -7,8 +7,8 @@ independent recovery CLI. Local-first, no telemetry, no network.
 
 | Path | What |
 |---|---|
-| `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture API for HOME, default `127.0.0.1:8795`), `status` |
+| `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture API for HOME, default `127.0.0.1:8795`), `status`, `vault` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore` |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -39,7 +39,24 @@ then keeps the assessment at "unknown". Betterleaks always runs with
 scanners. Bundled ast-grep rules are in `agent/rules/ast-grep/`. Scan state
 lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`).
 
+## Vault
+
+```sh
+devmoter-security vault init                  # asks for a passphrase (12+ chars)
+devmoter-security vault add --name openai --category ai_api_key [--generate] [--expires-days 90]
+devmoter-security vault list                  # metadata only
+devmoter-security vault reveal --id sec_...   # asks for the passphrase again
+devmoter-security vault revoke --id sec_...   # record is kept, value can no longer be read
+devmoter-security vault rotate                # new data key, every entry re-encrypted
+devmoter-security vault passwd
+```
+
+`~/.devmoter/security/vault.json` (mode 0600) holds only ciphertext:
+XChaCha20-Poly1305 entries under a random data key, which is wrapped by an
+Argon2id key derived from the passphrase. Entry id, category and key
+generation are bound as associated data. AI principals never receive values
+(they use the Secret Broker); the audit log records ids, never values.
+
 ## Not done yet (later phases)
-HOME login (Better Auth / SimpleWebAuthn), gopass vault and Secret Broker
-wiring, countermeasure executors and sandbox, FAST/BASE/Devv-Agent wiring,
+HOME login (Better Auth / SimpleWebAuthn), Secret Broker wiring into callers, countermeasure executors and sandbox, FAST/BASE/Devv-Agent wiring,
 BYOK AI Security Auditor.
