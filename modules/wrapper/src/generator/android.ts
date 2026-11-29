@@ -19,7 +19,8 @@ function emulatorUrl(url: string): string {
 
 export function androidPackage(id: string): string {
   const segment = id.replace(/-/g, "_");
-  return `dev.devmoter.wrapper.${JAVA_KEYWORDS.has(segment) ? `${segment}_app` : segment}`;
+  // App ids are lowercase, so an uppercase suffix can never collide with another app's package.
+  return `dev.devmoter.wrapper.${JAVA_KEYWORDS.has(segment) ? `${segment}_K` : segment}`;
 }
 
 /**
@@ -111,8 +112,11 @@ public class MainActivity extends Activity {
             @Override
             public void onGeolocationPermissionsShowPrompt(String origin, GeolocationPermissions.Callback callback) { callback.invoke(origin, false, false); }
         });
+        // Downloads are their own setting: allowed-origin files go to the system handler even when external links are blocked.
         web.setDownloadListener((url, userAgent, contentDisposition, mimeType, length) -> {
-            if (ALLOW_DOWNLOADS) openOutside(Uri.parse(url));
+            Uri u = Uri.parse(url);
+            if (!ALLOW_DOWNLOADS || !allowed(u)) return;
+            try { startActivity(new Intent(Intent.ACTION_VIEW, u)); } catch (Exception ignored) { }
         });
         setContentView(web);
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
