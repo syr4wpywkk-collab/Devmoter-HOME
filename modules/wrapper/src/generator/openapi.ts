@@ -19,12 +19,21 @@ export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
   if (!doc || typeof doc !== "object") return result;
   const d = doc as Record<string, any>;
   if (typeof d.info?.title === "string") result.title = d.info.title.slice(0, 80);
-  if (Array.isArray(d.servers) && typeof d.servers[0]?.url === "string") {
-    const vars = (d.servers[0].variables ?? {}) as Record<string, { default?: unknown }>;
-    const url = String(d.servers[0].url).replace(/\{([^}]+)\}/g, (m: string, name: string) => (typeof vars[name]?.default === "string" ? String(vars[name].default) : m));
-    if (!url.includes("{")) {
-      try { result.baseUrl = new URL(url, specUrl ?? undefined).toString(); } catch { /* relative without base */ }
-    }
+  const firstServer = (list: unknown): string | null | undefined => {
+    if (!Array.isArray(list) || typeof list[0]?.url !== "string") return undefined;
+    const vars = (list[0].variables ?? {}) as Record<string, { default?: unknown }>;
+    const url = String(list[0].url).replace(/\{([^}]+)\}/g, (m: string, name: string) => (typeof vars[name]?.default === "string" ? String(vars[name].default) : m));
+    if (url.includes("{")) return null;
+    try { return new URL(url, specUrl ?? undefined).toString(); } catch { return null; }
+  };
+  // Path- or operation-level servers override the document's; without document servers the first one becomes the base.
+  const effectiveServer = (item: any, op: any) => firstServer(op?.servers) ?? firstServer(item?.servers);
+  const topServer = firstServer(d.servers);
+  const firstLocal = Object.values((d.paths ?? {}) as Record<string, any>).flatMap((item) => [effectiveServer(item, item?.get)]).find((s) => typeof s === "string");
+  if (topServer !== undefined) {
+    result.baseUrl = topServer;
+  } else if (typeof d.openapi === "string" && firstLocal) {
+    result.baseUrl = firstLocal;
   } else if (typeof d.openapi === "string" && specUrl) {
     result.baseUrl = new URL("/", specUrl).toString();
   } else if (typeof d.host === "string") {
@@ -38,6 +47,8 @@ export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
       const op = item[method];
       if (!op) continue;
       if (method !== "get") { result.skipped.push({ method: method.toUpperCase(), path: p, reason: "書き込み操作は MVP では生成しない" }); continue; }
+      const server = effectiveServer(item, op);
+      if (server !== undefined && server !== result.baseUrl) { result.skipped.push({ method: "GET", path: p, reason: "ベース URL と異なるサーバーの操作" }); continue; }
       const params = [...(Array.isArray(item.parameters) ? item.parameters : []), ...(Array.isArray(op.parameters) ? op.parameters : [])].map((x: any) => resolveRef(d, x));
       if (p.includes("{") || params.some((x: any) => x === null || x?.required === true)) { result.skipped.push({ method: "GET", path: p, reason: "必須パラメーターがある" }); continue; }
       if (result.operations.length >= 30) { result.skipped.push({ method: "GET", path: p, reason: "30 操作の上限" }); continue; }
@@ -53,10 +64,17 @@ export function parseOpenApi(doc: unknown, specUrl: string | null): ParsedApi {
 }
 
 /** Resolve a local `$ref` (`#/components/parameters/X`, `#/parameters/X`); unresolvable refs return null and are treated as required. */
-function resolveRef(doc: Record<string, any>, value: any): any {
+function resolveRef(doc: Record<string, any>, value: any, depth = 0): any {
   if (!value || typeof value !== "object" || typeof value.$ref !== "string") return value;
-  if (!value.$ref.startsWith("#/")) return null;
+  if (!value.$ref.startsWith("#/") || depth >= 8) return null;
   let node: any = doc;
-  for (const part of value.$ref.slice(2).split("/")) node = node && typeof node === "object" ? node[part.replace(/~1/g, "/").replace(/~0/g, "~")] : undefined;
-  return node && typeof node === "object" && typeof node.$ref !== "string" ? node : null;
+  try {
+    for (const raw of value.$ref.slice(2).split("/")) {
+      const part = decodeURIComponent(raw).replace(/~1/g, "/").replace(/~0/g, "~");
+      node = node && typeof node === "object" ? node[part] : undefined;
+    }
+  } catch {
+    return null;
+  }
+  return node && typeof node === "object" ? resolveRef(doc, node, depth + 1) : null;
 }

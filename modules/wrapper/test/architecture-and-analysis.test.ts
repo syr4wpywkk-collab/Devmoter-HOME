@@ -118,3 +118,14 @@ test("OpenAPI: default server, server variables and $ref parameters", async () =
   assert.deepEqual(refs.operations.map((o) => o.path), ["/opt"]);
   assert.deepEqual(refs.skipped.map((s) => s.path).sort(), ["/bad", "/req"]);
 });
+
+test("OpenAPI: path-level servers, encoded and chained refs", async () => {
+  const { parseOpenApi } = await import("../src/generator/openapi.ts");
+  const local = parseOpenApi({ openapi: "3.0.0", paths: { "/a": { servers: [{ url: "https://api.example.com/v2" }], get: {} }, "/b": { get: { servers: [{ url: "https://other.example.com" }] } } } }, "https://docs.example.com/openapi.json");
+  assert.equal(local.baseUrl, "https://api.example.com/v2");
+  assert.deepEqual(local.operations.map((o) => o.path), ["/a"]);
+  assert.deepEqual(local.skipped.map((s) => s.path), ["/b"]);
+  const refs = parseOpenApi({ openapi: "3.0.0", servers: [{ url: "https://x.example.com" }], components: { parameters: { "a b": { name: "o", in: "query" }, Alias: { $ref: "#/components/parameters/a%20b" } } },
+    paths: { "/enc": { get: { parameters: [{ $ref: "#/components/parameters/a%20b" }] } }, "/chain": { get: { parameters: [{ $ref: "#/components/parameters/Alias" }] } } } }, null);
+  assert.deepEqual(refs.operations.map((o) => o.path), ["/enc", "/chain"]);
+});
