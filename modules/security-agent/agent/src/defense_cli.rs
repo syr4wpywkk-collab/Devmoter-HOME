@@ -82,6 +82,11 @@ fn audit(operation: &str, resource: &str, incident: Option<&str>, approval: Opti
 
 /// The offline recovery key is the second factor. Returns its id.
 fn second_factor(op: &str) -> Result<String, String> {
+    let input = match std::env::var_os("DEVMOTER_RECOVERY_KEY_FILE") {
+        Some(p) => std::fs::read_to_string(p).map_err(|e| e.to_string())?,
+        None => rpassword::prompt_password(format!("Recovery key (needed for {op}): ")).map_err(|e| e.to_string())?,
+    };
+    // Loaded after the prompt so a key revoked meanwhile is not accepted.
     let path = recovery_dir().join("recovery-keys.json");
     let mut store: RecoveryKeyStore = match std::fs::read(&path) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("recovery key store is corrupt: {e}"))?,
@@ -90,10 +95,6 @@ fn second_factor(op: &str) -> Result<String, String> {
     if store.active() == 0 {
         return Err("no active recovery key; run `devmoter-recovery key init`".into());
     }
-    let input = match std::env::var_os("DEVMOTER_RECOVERY_KEY_FILE") {
-        Some(p) => std::fs::read_to_string(p).map_err(|e| e.to_string())?,
-        None => rpassword::prompt_password(format!("Recovery key (needed for {op}): ")).map_err(|e| e.to_string())?,
-    };
     match store.verify(&input, now_ms(), false) {
         Some(id) => Ok(id),
         None => {
