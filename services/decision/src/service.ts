@@ -118,9 +118,10 @@ export class DecisionService {
       return { response: hit, record, cached: true };
     }
     const estimatedTokens = Math.ceil(JSON.stringify(req).length / 3);
-    const estimatedCost = provider.external ? this.ledger.assertAllowed(req.model, estimatedTokens) : 0;
     for (let attempt = 0; ; attempt++) {
       this.throttle();
+      const hold = provider.external ? this.ledger.reserve(req.model, estimatedTokens) : { estimate: 0, release: () => {} };
+      const estimatedCost = hold.estimate;
       const started = Date.now();
       try {
         const response = await provider.evaluate(req);
@@ -128,11 +129,13 @@ export class DecisionService {
           provider: provider.id, model: req.model, resolvedModel: response.model, ok: true, cached: false, latencyMs: Date.now() - started,
           inputTokens: response.usage.inputTokens, outputTokens: response.usage.outputTokens, usage: response.usage, estimatedCost,
         });
+        hold.release();
         this.cache.set(provider.id, req, response);
         return { response, record, cached: false };
       } catch (err) {
         const e = err instanceof ProviderError ? err : new ProviderError("server", (err as Error).message);
         this.ledger.record({ provider: provider.id, model: req.model, resolvedModel: null, ok: false, cached: false, latencyMs: Date.now() - started, inputTokens: null, outputTokens: null, estimatedCost: 0, error: e.kind });
+        hold.release();
         if (!RETRYABLE.has(e.kind) || attempt >= this.settings.maxRetries) throw e;
         await this.sleep(Math.min(10_000, e.retryAfterMs ?? 500 * 2 ** attempt));
       }

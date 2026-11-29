@@ -95,9 +95,29 @@ export class UsageLedger {
     const estimate = this.estimateCost(model, estimatedInputTokens);
     if (!Number.isFinite(estimate)) throw new ProviderError("budget", `no price is configured for ${model}; refusing to call it`);
     const s = this.summary();
-    if (s.dayRequests >= this.settings.dailyRequestLimit) throw new ProviderError("budget", "daily request limit reached");
-    if (estimate > 0 && s.monthSpentUsd + estimate > this.settings.monthlyUsd) throw new ProviderError("budget", `monthly budget $${this.settings.monthlyUsd} would be exceeded`);
+    if (s.dayRequests + this.pendingRequests >= this.settings.dailyRequestLimit) throw new ProviderError("budget", "daily request limit reached");
+    if (estimate > 0 && s.monthSpentUsd + this.pendingUsd + estimate > this.settings.monthlyUsd) throw new ProviderError("budget", `monthly budget $${this.settings.monthlyUsd} would be exceeded`);
     return estimate;
+  }
+
+  private pendingRequests = 0;
+  private pendingUsd = 0;
+
+  /** assertAllowed plus a hold on the estimate until `release`, so concurrent calls cannot share the same headroom. */
+  reserve(model: string, estimatedInputTokens: number): { estimate: number; release: () => void } {
+    const estimate = this.assertAllowed(model, estimatedInputTokens);
+    this.pendingRequests += 1;
+    this.pendingUsd += estimate;
+    let done = false;
+    return {
+      estimate,
+      release: () => {
+        if (done) return;
+        done = true;
+        this.pendingRequests -= 1;
+        this.pendingUsd -= estimate;
+      },
+    };
   }
 
   record(entry: Omit<UsageRecord, "at" | "costUsd" | "costSource"> & { usage?: Usage; estimatedCost: number }): UsageRecord {
