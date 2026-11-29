@@ -1,0 +1,38 @@
+{
+  "name": "@devmoter/agent",
+  "private": true,
+  "version": "0.1.0",
+  "description": "DevMoter Agent: DevMoter's own UI and control plane over the Hermes Agent engine (modules/devagent)",
+  "license": "SEE LICENSE IN NOTICE.md",
+  "type": "module",
+  "engines": { "node": ">=22.18" },
+  "scripts": {
+    "dev:web": "vite --config web/vite.config.ts",
+    "build": "vite build --config web/vite.config.ts",
+    "start": "node server/src/main.ts",
+    "start:mock": "DEVMOTER_AGENT_ENGINE=mock node server/src/main.ts",
+    "typecheck": "tsc -p server/tsconfig.json && tsc -p web/tsconfig.json",
+    "test": "vitest run",
+    "test:e2e": "playwright test -c web/playwright.config.ts"
+  },
+  "dependencies": {
+    "zod": "3.25.76"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.55.0",
+    "@types/node": "22.18.0",
+    "@types/react": "19.1.12",
+    "@types/react-dom": "19.1.9",
+    "@vitejs/plugin-react": "5.0.2",
+    "katex": "0.16.22",
+    "react": "19.1.1",
+    "react-dom": "19.1.1",
+    "react-markdown": "10.1.0",
+    "rehype-katex": "7.0.1",
+    "remark-gfm": "4.0.1",
+    "remark-math": "6.0.0",
+    "typescript": "5.9.2",
+    "vite": "7.1.4",
+    "vitest": "3.2.4"
+  }
+}

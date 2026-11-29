@@ -1,0 +1,220 @@
+import { mkdtempSync } from 'node:fs';
+import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { AuditLog } from '../src/audit.ts';
+import { MockEngine } from '../src/engines/mock.ts';
+import { normalizeHermesEvent } from '../src/engines/hermes.ts';
+import { createApp } from '../src/http.ts';
+import { HttpSecurityAgent, UnconfiguredSecurityAgent, type SecurityAuthorizer } from '../src/policy/security.ts';
+import { redact } from '../src/redact.ts';
+import { RunSupervisor } from '../src/runs.ts';
+import { MODES, checkToolForMode } from '../src/policy/modes.ts';
+import { classifyTool } from '../src/policy/tools.ts';
+import { SettingsStore } from '../src/settings.ts';
+
+const TOKEN = 'test-token-abcdefghijklmnopqrstuvwxyz012345';
+const allowAll: SecurityAuthorizer = {
+  status: async () => ({ configured: true, available: true, detail: null }),
+  authorize: async () => ({ allow: true, reason: 'test', source: 'security-agent' }),
+};
+
+let base = '';
+let close = () => {};
+let engine: MockEngine;
+
+async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent()) {
+  engine = new MockEngine(5);
+  const audit = new AuditLog(null);
+  const dir = mkdtempSync(join(tmpdir(), 'dm-agent-'));
+  const allowedHosts: string[] = [];
+  const server = createApp({
+    engine, security, audit, runs: new RunSupervisor(engine, security, audit, async () => {}),
+    settings: new SettingsStore(dir), accessToken: TOKEN, allowedHosts, staticDir: null,
+  });
+  await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
+  const port = (server.address() as AddressInfo).port;
+  allowedHosts.push(`127.0.0.1:${port}`);
+  base = `http://127.0.0.1:${port}`;
+  close = () => server.close();
+  return port;
+}
+
+async function req(path: string, init: RequestInit & { json?: unknown; auth?: boolean } = {}) {
+  const headers: Record<string, string> = { Host: new URL(base).host };
+  if (init.auth !== false) headers.Authorization = `Bearer ${TOKEN}`;
+  if (init.json !== undefined) headers['Content-Type'] = 'application/json';
+  const res = await fetch(base + path, { ...init, headers: { ...headers, ...(init.headers as object) }, body: init.json === undefined ? init.body : JSON.stringify(init.json) });
+  return { status: res.status, body: await res.json().catch(() => null) as any };
+}
+
+async function events(runId: string): Promise<any[]> {
+  const res = await fetch(`${base}/api/runs/${runId}/events`, { headers: { Authorization: `Bearer ${TOKEN}` } });
+  const text = await res.text();
+  return text.split('\n').filter((l) => l.startsWith('data: ')).map((l) => JSON.parse(l.slice(6)));
+}
+
+async function waitFor<T>(fn: () => Promise<T | undefined>, ms = 3000): Promise<T> {
+  const end = Date.now() + ms;
+  for (;;) {
+    const v = await fn();
+    if (v !== undefined) return v;
+    if (Date.now() > end) throw new Error('timeout');
+    await new Promise((r) => setTimeout(r, 20));
+  }
+}
+
+describe('control plane', () => {
+  beforeEach(async () => {
+    await boot();
+  });
+  afterEach(() => close());
+
+  it('requires auth and never exposes the engine key', async () => {
+    expect((await req('/api/status', { auth: false })).status).toBe(401);
+    expect((await req('/api/auth/login', { method: 'POST', json: { token: 'wrong' }, auth: false })).status).toBe(401);
+    const s = await req('/api/status');
+    expect(s.status).toBe(200);
+    expect(JSON.stringify(s.body)).not.toMatch(/key|token/i);
+    expect(s.body.telemetry).toBe(false);
+  });
+
+  it('refuses cross-origin writes', async () => {
+    const r = await req('/api/sessions', { method: 'POST', json: {}, headers: { Origin: 'https://evil.example' } });
+    expect(r.status).toBe(403);
+  });
+
+  it('creates, streams, resumes and forks a session', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'hello', mode: 'chat', model: 'mock-local', provider: 'mock' } })).body;
+    const ev = await events(run.runId);
+    expect(ev.filter((e) => e.type === 'message.delta').length).toBeGreaterThan(1);
+    expect(ev.at(-1).type).toBe('run.completed');
+    const msgs = (await req(`/api/sessions/${s.id}/messages`)).body.data;
+    expect(msgs.map((m: any) => m.role)).toEqual(['user', 'assistant']);
+    expect(msgs[1].content).toContain('mock-local');
+    const fork = (await req(`/api/sessions/${s.id}/fork`, { method: 'POST', json: {} })).body;
+    expect(fork.parentId).toBe(s.id);
+    expect((await req(`/api/sessions/${fork.id}/messages`)).body.data).toHaveLength(2);
+  });
+
+  it('stops a running run', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'SLOW', mode: 'chat', model: 'mock-local', provider: 'mock' } })).body;
+    expect((await req(`/api/runs/${run.runId}/stop`, { method: 'POST', json: {} })).status).toBe(200);
+    const ev = await events(run.runId);
+    expect(ev.at(-1).type).toBe('run.cancelled');
+  });
+
+  it('blocks external AI until the user allows it, then switches models', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const blocked = await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'hi', mode: 'chat', model: 'mock-cloud', provider: 'mock-cloud' } });
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.error.code).toBe('external_ai_blocked');
+    await req('/api/settings', { method: 'PUT', json: { allowExternalAi: true } });
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'hi', mode: 'chat', model: 'mock-cloud', provider: 'mock-cloud' } })).body;
+    expect((await events(run.runId)).at(-1).output).toContain('mock-cloud');
+  });
+
+  it('rejects invalid input', async () => {
+    expect((await req('/api/runs', { method: 'POST', json: { sessionId: '../etc', input: 'x', mode: 'chat' } })).status).toBe(400);
+    expect((await req('/api/runs', { method: 'POST', json: { sessionId: 'a', input: 'x', mode: 'root' } })).status).toBe(400);
+    expect((await req('/api/runs', { method: 'POST', json: { sessionId: 'a', input: 'x', mode: 'chat', extra: 1 } })).status).toBe(400);
+    expect((await req('/api/settings', { method: 'PUT', json: { telemetry: true } })).status).toBe(400);
+    expect((await req('/api/runs', { method: 'POST', json: { sessionId: 'a', input: 'x', mode: 'decide' } })).status).toBe(409);
+  });
+
+  it('denies privileged tools when the Security Agent is unavailable (fail closed)', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'RUNTOOL', mode: 'agent', model: 'mock-local', provider: 'mock' } })).body;
+    const ev = await events(run.runId);
+    expect(ev.some((e) => e.type === 'policy.violation' && e.code === 'security_denied')).toBe(true);
+    expect(ev.some((e) => e.type === 'approval.request')).toBe(false);
+    const activity = (await req('/api/activity')).body.data;
+    expect(activity.some((a: any) => a.decision === 'deny' && a.tool === 'terminal')).toBe(true);
+  });
+
+  it('denies write tools in read-only modes even with a Security Agent', async () => {
+    close();
+    await boot(allowAll);
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'RUNTOOL', mode: 'chat', model: 'mock-local', provider: 'mock' } })).body;
+    const ev = await events(run.runId);
+    expect(ev.some((e) => e.type === 'policy.violation' && e.code === 'mode_risk')).toBe(true);
+  });
+
+  it('only accepts approvals that match a pending request and allowed choice', async () => {
+    close();
+    await boot(allowAll);
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'RUNTOOL', mode: 'agent', model: 'mock-local', provider: 'mock' } })).body;
+    const r = await waitFor(async () => {
+      const v = (await req(`/api/runs/${run.runId}`)).body;
+      return v.pendingApprovals > 0 ? v : undefined;
+    });
+    expect(r.status).toBe('waiting_for_approval');
+    expect((await req(`/api/runs/${run.runId}/approval`, { method: 'POST', json: { requestId: 'forged', choice: 'once' } })).status).toBe(409);
+    expect((await req(`/api/runs/${run.runId}/approval`, { method: 'POST', json: { requestId: 'appr_1', choice: 'always' } })).status).toBe(400);
+    expect((await req(`/api/runs/${run.runId}/approval`, { method: 'POST', json: { requestId: 'appr_1', choice: 'deny' } })).status).toBe(200);
+    const ev = await events(run.runId);
+    expect(ev.find((e) => e.type === 'approval.request').choices).toEqual(['once', 'deny']);
+    expect(ev.at(-1).type).toBe('run.completed');
+  });
+
+  it('requires a model when a provider is named', async () => {
+    const r = await req('/api/runs', { method: 'POST', json: { sessionId: 'a', input: 'x', mode: 'chat', provider: 'mock-cloud' } });
+    expect(r.status).toBe(400);
+  });
+
+  it('survives an unparsable request target', async () => {
+    const { connect } = await import('node:net');
+    const u = new URL(base);
+    const raw = await new Promise<string>((resolve) => {
+      const sock = connect(Number(u.port), u.hostname, () => sock.write(`GET // HTTP/1.1\r\nHost: ${u.host}\r\nConnection: close\r\n\r\n`));
+      let out = '';
+      sock.on('data', (d) => (out += d));
+      sock.on('end', () => resolve(out));
+    });
+    expect(raw).toMatch(/^HTTP\/1\.1 [45]\d\d/);
+    expect((await req('/api/status')).status).toBe(200);
+  });
+
+  it('exposes a read-only HOME summary', async () => {
+    const h = (await req('/api/home/summary')).body;
+    expect(h).toMatchObject({ module: 'agent', state: 'online', security: { available: false } });
+  });
+});
+
+describe('units', () => {
+  it('gates CDP, delegation and clarify', () => {
+    expect(classifyTool('browser_cdp').privileged).toBe(true);
+    expect(checkToolForMode(MODES.ask, classifyTool('delegate_task')).allowed).toBe(false);
+    expect(classifyTool('delegate_task').privileged).toBe(true);
+    expect(checkToolForMode(MODES.agent, classifyTool('clarify'))).toEqual({ allowed: false, code: 'tool_unsupported' });
+  });
+  it('cancels the engine run when its stream is lost', async () => {
+    const engine = new MockEngine();
+    let stopped = '';
+    engine.streamRun = async function* () { throw new Error('down'); };
+    const stop = engine.stopRun.bind(engine);
+    engine.stopRun = async (id: string) => { stopped = id; await stop(id); };
+    const runs = new RunSupervisor(engine, new UnconfiguredSecurityAgent(), new AuditLog(null), async () => {});
+    const session = await engine.createSession();
+    const run = await runs.start({ sessionId: session.id, input: 'hi' }, MODES.chat);
+    await vi.waitFor(() => expect(run.status).toBe('failed'));
+    expect(stopped).toBe(run.runId);
+  });
+  it('redacts credentials', () => {
+    expect(redact('key sk-abcdefghijklmnopqrstuv and OPENAI_API_KEY=xyz')).not.toMatch(/abcdefghijklmnop|xyz/);
+  });
+  it('fails closed when the Security Agent is unreachable', async () => {
+    const sa = new HttpSecurityAgent('http://127.0.0.1:1', fetch, 300);
+    expect((await sa.authorize({ action: 'tool.execute', tool: 'terminal', mode: 'agent', sessionId: null, risk: 'critical' })).allow).toBe(false);
+  });
+  it('normalizes Hermes approval events', () => {
+    expect(normalizeHermesEvent({ event: 'approval.request', prompt_id: 'p', execution_generation: 4, command: 'rm', description: 'd', choices: ['once', 'deny'] }))
+      .toMatchObject({ type: 'approval.request', requestId: 'p', generation: 4 });
+    expect(normalizeHermesEvent({ event: 'unknown.thing' })).toBeNull();
+  });
+});
