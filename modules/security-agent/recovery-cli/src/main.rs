@@ -233,7 +233,7 @@ fn restore_test(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         "error": outcome.as_ref().err(),
     });
     // Written beside and renamed over, so a full disk keeps the previous record.
-    let tmp = ctx.dir.join(".restore-test.json.tmp");
+    let tmp = ctx.dir.join(format!(".restore-test.{}.{at}.tmp", std::process::id()));
     std::fs::write(&tmp, serde_json::to_vec_pretty(&record).expect("serializes"))
         .and_then(|()| std::fs::rename(&tmp, ctx.dir.join("restore-test.json")))
         .map_err(|e| format!("could not record restore test result: {e}"))?;
