@@ -588,6 +588,26 @@ export class WrapperService {
     }
   }
 
+  /** iOS Xcode project (plus GitHub Actions / Codemagic / own-Mac build configs) as tar.gz; the IPA is built on macOS. */
+  exportIos(id: string): { app: AppView; artifact: ArtifactRecord } {
+    const { record, manifest } = this.load(id);
+    if (record.quarantine) throw new RefusedError(`quarantined: ${record.quarantine.reason}`, 423);
+    if (!record.currentBuild) throw new RefusedError("build the app first", 409);
+    const build = record.builds.find((b) => b.id === record.currentBuild);
+    if (!build || build.manifestHash !== record.approvedHash) throw new RefusedError("the current build does not match the approved manifest; rebuild", 409);
+    const root = path.join(this.appDir(id), "builds", record.currentBuild, "mobile", "ios");
+    if (!fs.existsSync(root)) throw new RefusedError("this build has no iOS project; add the iOS platform and rebuild", 409);
+    const entries = listFiles(root).map((rel) => ({ path: `${id}-ios/${rel}`, content: fs.readFileSync(path.join(root, rel)), mode: rel.endsWith(".sh") ? 0o755 : undefined }));
+    const name = `${id}-${record.currentBuild}-ios.tar.gz`;
+    const data = createTarGz(entries);
+    fs.writeFileSync(path.join(this.exportsDir(), name), data, { mode: 0o600 });
+    const artifact: ArtifactRecord = { name, kind: "ios-project", build: record.currentBuild, at: new Date().toISOString(), bytes: data.length };
+    record.artifacts = [artifact, ...(record.artifacts ?? []).filter((a) => a.name !== name)].slice(0, 10);
+    this.save(record);
+    this.activity.record("ios-export", id, `${name} (${entries.length} files)`, "ok");
+    return { app: this.view(record, manifest), artifact };
+  }
+
   exportFile(name: string): string {
     if (!/^[a-z0-9-]+-((source|backup|ios)\.tar\.gz|debug\.apk)$/.test(name)) throw new RefusedError("invalid export name", 400);
     const file = resolveInside(this.exportsDir(), name);

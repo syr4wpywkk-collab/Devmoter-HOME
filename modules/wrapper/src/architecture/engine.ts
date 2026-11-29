@@ -27,6 +27,7 @@ const RUNTIME_SCORES: Record<OutputTarget, { scores: Record<CriterionId, number>
   pwa: { scores: { security: 4, performance: 3, memory: 5, storage: 5, devEfficiency: 5, maintainability: 5, license: 5, crossPlatform: 4, selfHost: 5 }, notes: "No extra runtime; runs in the installed browser. Cannot embed sites that forbid framing." },
   tauri: { scores: { security: 5, performance: 4, memory: 4, storage: 4, devEfficiency: 3, maintainability: 4, license: 5, crossPlatform: 4, selfHost: 4 }, notes: "System WebView, Rust core, capability-based IPC. Needs Rust and WebKitGTK/WebView2 to build." },
   android: { scores: { security: 4, performance: 4, memory: 4, storage: 4, devEfficiency: 4, maintainability: 4, license: 5, crossPlatform: 2, selfHost: 4 }, notes: "Plain Android project on the platform WebView; Android only. APK is built with Gradle outside Wrapper." },
+  ios: { scores: { security: 4, performance: 4, memory: 4, storage: 4, devEfficiency: 3, maintainability: 4, license: 4, crossPlatform: 1, selfHost: 3 }, notes: "UIKit + WKWebView Xcode project generated on Linux; the IPA is built on macOS (GitHub Actions / Codemagic / own Mac)." },
   electron: { scores: { security: 3, performance: 3, memory: 2, storage: 2, devEfficiency: 4, maintainability: 4, license: 4, crossPlatform: 4, selfHost: 4 }, notes: "Bundles Chromium (~100 MB+ per app); predictable rendering across OSes." }
 };
 

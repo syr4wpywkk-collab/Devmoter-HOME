@@ -55,6 +55,16 @@ export function scanGenerated(manifest: ApplicationManifest, files: FileMap, sec
     const perms = [...androidManifest.matchAll(/uses-permission android:name="([^"]+)"/g)].map((m) => m[1]);
     if (perms.some((p) => p !== "android.permission.INTERNET")) findings.push({ severity: "block", rule: "android-permissions", message: `unexpected Android permissions: ${perms.join(", ")}`, file: "mobile/android/app/src/main/AndroidManifest.xml" });
   }
+  const iosController = Object.keys(files).find((f) => f.startsWith("mobile/ios/") && f.endsWith("/WebViewController.swift"));
+  if (iosController) {
+    const src = files[iosController];
+    if (/WKScriptMessageHandler|addScriptMessageHandler|allowFileAccessFromFileURLs|allowUniversalAccessFromFileURLs|loadFileURL/.test(src)) findings.push({ severity: "block", rule: "ios-bridge", message: "remote content must not get a script message bridge or file access", file: iosController });
+    for (const needle of ["decidePolicyFor navigationAction", "decisionHandler(.cancel)", "decisionHandler(.deny)"]) {
+      if (!src.includes(needle)) findings.push({ severity: "block", rule: "ios-webview", message: `missing ${needle}`, file: iosController });
+    }
+    const plist = Object.entries(files).find(([f]) => f.startsWith("mobile/ios/") && f.endsWith("/Info.plist"))?.[1] ?? "";
+    if (/NSAllowsArbitraryLoads/.test(plist)) findings.push({ severity: "block", rule: "ios-ats", message: "App Transport Security must not be disabled globally" });
+  }
   if (manifest.platforms.includes("electron")) findings.push({ severity: "info", rule: "electron-size", message: "Electron bundles Chromium; each app is ~100 MB+" });
   return findings;
 }

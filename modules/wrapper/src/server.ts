@@ -8,6 +8,7 @@ import { InputError, parseCreateAppInput } from "./input.ts";
 import { TEMPLATES } from "./templates/catalog.ts";
 import { CRITERIA, DEFAULT_WEIGHTS, type Weights } from "./architecture/engine.ts";
 import { SECURITY_MECHANISMS } from "./security/scan.ts";
+import { IPA_BUILD_TARGETS } from "./ios/build-targets.ts";
 import { resolveInside } from "./fs-util.ts";
 import { parseOrigin } from "../../../packages/wrapper-contracts/src/index.ts";
 
@@ -98,6 +99,7 @@ export function createWrapperServer(service: WrapperService): WrapperServer {
     if (method === "GET" && a === "overview") return json(res, 200, service.overview());
     if (method === "GET" && a === "host") return json(res, 200, service.host());
     if (method === "GET" && a === "templates") return json(res, 200, TEMPLATES);
+    if (method === "GET" && a === "ios-build-targets") return json(res, 200, IPA_BUILD_TARGETS.map(({ id: targetId, label, instructions, configEnv }) => ({ id: targetId, label, instructions, configured: configEnv.every((k) => Boolean(process.env[k])), configEnv })));
     if (method === "GET" && a === "frameworks") return json(res, 200, { allowlist: FRAMEWORKS, rejected: REJECTED_CANDIDATES });
     if (method === "GET" && a === "activity") return json(res, 200, service.activity.list(Math.min(500, Number(url.searchParams.get("limit") ?? 200)), url.searchParams.get("app") ?? undefined));
     if (method === "GET" && a === "security") {
@@ -162,6 +164,7 @@ export function createWrapperServer(service: WrapperService): WrapperServer {
       case "export": { const r = service.exportSource(id); return json(res, 200, { name: r.name, bytes: r.bytes, files: r.files }); }
       case "backup": { const r = service.backup(id); return json(res, 200, { name: r.name, bytes: r.bytes }); }
       case "apk": return json(res, 200, await service.buildApk(id));
+      case "ios": return json(res, 200, service.exportIos(id));
       default: throw new HttpError(404, "not found");
     }
   }

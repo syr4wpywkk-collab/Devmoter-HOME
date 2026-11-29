@@ -144,3 +144,47 @@ test("generator: Android project keeps remote content unprivileged", async () =>
     await site.close();
   }
 });
+
+test("generator: iOS Xcode project and IPA build targets", async () => {
+  const site = await mockServer(siteHandler());
+  const service = new WrapperService(tempConfig());
+  try {
+    const { manifest, issues } = await service.createApp({ name: "Phone App", url: site.url, allowPrivateNetwork: true, platforms: ["pwa", "ios"] });
+    assert.deepEqual(issues, []);
+    const files = generateApp(manifest, { frameAllowed: true, generatedAt: "2026-01-01T00:00:00Z" });
+    const pbx = files["mobile/ios/PhoneApp.xcodeproj/project.pbxproj"];
+    assert.ok(pbx);
+    assert.match(pbx, /PRODUCT_BUNDLE_IDENTIFIER = dev\.devmoter\.wrapper\.phone-app;/);
+    const ids = [...pbx.matchAll(/^\t\t([0-9A-F]{24}) /gm)].map((m) => m[1]);
+    assert.equal(new Set(ids).size, ids.length, "object ids are unique");
+    for (const ref of pbx.matchAll(/= ([0-9A-F]{24})[ ;]/g)) assert.ok(ids.includes(ref[1]), `dangling reference ${ref[1]}`);
+    assert.ok(files["mobile/ios/PhoneApp.xcodeproj/xcshareddata/xcschemes/PhoneApp.xcscheme"]);
+    assert.match(files["mobile/ios/PhoneApp/Info.plist"], /NSExceptionAllowsInsecureHTTPLoads/, "loopback http target gets a host-scoped ATS exception");
+    assert.doesNotMatch(files["mobile/ios/PhoneApp/Info.plist"], /NSAllowsArbitraryLoads/);
+    assert.match(files["mobile/ios/ci/build-ipa.sh"], /CODE_SIGNING_ALLOWED=NO/);
+    assert.match(files["mobile/ios/ci/github-actions/ios-ipa.yml"], /runs-on: macos-15/);
+    assert.match(files["mobile/ios/ci/github-actions/ios-ipa.yml"], /workflow_dispatch/);
+    assert.ok(files["mobile/ios/ci/codemagic.yaml"]);
+    assert.deepEqual(scanGenerated(manifest, files).filter((f) => f.severity === "block"), []);
+    const bridged = { ...files, "mobile/ios/PhoneApp/WebViewController.swift": files["mobile/ios/PhoneApp/WebViewController.swift"].replace("import WebKit", "import WebKit // WKScriptMessageHandler") };
+    assert.ok(scanGenerated(manifest, bridged).some((f) => f.rule === "ios-bridge"));
+
+    service.approve(manifest.id, service.getApp(manifest.id).app.manifestHash);
+    await service.build(manifest.id);
+    const { artifact } = service.exportIos(manifest.id);
+    const list = spawnSync("tar", ["-tvzf", service.exportFile(artifact.name)], { encoding: "utf8" });
+    assert.equal(list.status, 0);
+    assert.match(list.stdout, /-rwxr-xr-x .*phone-app-ios\/ci\/build-ipa\.sh/);
+    await assert.rejects(service.buildApk(manifest.id), /no Android project/);
+  } finally {
+    await service.shutdown();
+    await site.close();
+  }
+});
+
+
+test("generator: Android package ids never collide", async () => {
+  const { androidPackage } = await import("../src/generator/android.ts");
+  assert.notEqual(androidPackage("new"), androidPackage("new-app"));
+  assert.equal(androidPackage("my-notes"), "dev.devmoter.wrapper.my_notes");
+});

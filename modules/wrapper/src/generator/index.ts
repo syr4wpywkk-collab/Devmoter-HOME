@@ -5,6 +5,7 @@ import { SERVER_MJS } from "./server-asset.ts";
 import { tauriProject } from "./tauri.ts";
 import { electronProject } from "./electron.ts";
 import { androidProject } from "./android.ts";
+import { iosProject } from "./ios.ts";
 
 export class GenerationError extends Error {}
 
@@ -84,6 +85,7 @@ function readme(manifest: ApplicationManifest, hasServer: boolean): string {
   if (manifest.platforms.includes("tauri")) lines.push("## Tauri デスクトップ版", "", "`desktop/tauri/BUILD.md` を参照。", "");
   if (manifest.platforms.includes("electron")) lines.push("## Electron デスクトップ版", "", "`desktop/electron/BUILD.md` を参照。", "");
   if (manifest.platforms.includes("android")) lines.push("## Android 版（APK）", "", "`mobile/android/BUILD.md` を参照。", "");
+  if (manifest.platforms.includes("ios")) lines.push("## iOS 版（Xcode / IPA）", "", "`mobile/ios/BUILD.md` を参照。", "");
   lines.push("## ライセンス", "", manifest.license.app, ...manifest.license.notices.map((n) => `- ${n}`), "");
   return lines.join("\n");
 }
@@ -126,5 +128,6 @@ export function generateApp(manifest: ApplicationManifest, options: GenerateOpti
   if (manifest.platforms.includes("tauri")) Object.assign(files, tauriProject(manifest, csp));
   if (manifest.platforms.includes("electron")) Object.assign(files, electronProject(manifest));
   if (manifest.platforms.includes("android")) Object.assign(files, androidProject(manifest));
+  if (manifest.platforms.includes("ios")) Object.assign(files, iosProject(manifest));
   return files;
 }

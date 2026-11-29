@@ -92,6 +92,8 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
         )}
         <button type="button" disabled={!!busy || !app.currentBuild} onClick={() => act("export", () => post(`/api/apps/${id}/export`), (r) => { const x = r as { name: string; bytes: number; files: number }; setNotice({ text: `ソースを書き出しました（${x.files} ファイル、${bytes(x.bytes)}）。`, href: `/api/exports/${x.name}` }); })}>ソース出力</button>
         <button type="button" disabled={!!busy} onClick={() => act("backup", () => post(`/api/apps/${id}/backup`), (r) => { const x = r as { name: string; bytes: number }; setNotice({ text: `バックアップを作りました（${bytes(x.bytes)}）。`, href: `/api/exports/${x.name}` }); })}>バックアップ</button>
+        {manifest.platforms.includes("android") && <button type="button" disabled={!!busy || !app.currentBuild || quarantined} onClick={() => act("apk", () => post(`/api/apps/${id}/apk`), (r) => { const x = (r as { artifact: { name: string; bytes: number } }).artifact; setNotice({ text: `APK を作りました（${bytes(x.bytes)}）。`, href: `/api/exports/${x.name}` }); })}>{busy === "apk" ? "APK をビルド中…（数分かかります）" : "APK をビルド"}</button>}
+        {manifest.platforms.includes("ios") && <button type="button" disabled={!!busy || !app.currentBuild || quarantined} onClick={() => act("ios", () => post(`/api/apps/${id}/ios`), (r) => { const x = (r as { artifact: { name: string; bytes: number } }).artifact; setNotice({ text: `iOS の Xcode プロジェクトを書き出しました（${bytes(x.bytes)}）。IPA は同梱の GitHub Actions / Codemagic / 自前 Mac の設定でビルドします。`, href: `/api/exports/${x.name}` }); })}>iOS プロジェクトを書き出す</button>}
         {quarantined
           ? <button type="button" disabled={!!busy} onClick={() => act("release", () => post(`/api/apps/${id}/release`))}>隔離を解除</button>
           : <button type="button" disabled={!!busy} onClick={() => act("quarantine", () => post(`/api/apps/${id}/quarantine`, { reason: "手動で隔離" }))}>隔離</button>}
@@ -142,6 +144,17 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
             </table>
           )}
           {app.builds[0] && <details open={!app.builds[0].ok}><summary>直近のビルドログ</summary><pre className="code">{app.builds[0].log.join("\n")}</pre></details>}
+          {app.artifacts.length > 0 && (
+            <>
+              <h2>モバイル成果物</h2>
+              <table>
+                <thead><tr><th scope="col">種類</th><th scope="col">ファイル</th><th scope="col" className="num">サイズ</th><th scope="col">作成</th></tr></thead>
+                <tbody>{app.artifacts.map((a) => (
+                  <tr key={a.name}><td>{a.kind === "apk" ? "Android APK（debug）" : "iOS Xcode プロジェクト"}</td><td className="mono"><a href={`/api/exports/${a.name}`} download>{a.name}</a></td><td className="num">{bytes(a.bytes)}</td><td>{time(a.at)}</td></tr>
+                ))}</tbody>
+              </table>
+            </>
+          )}
           <h2>実行ログ</h2>
           {logs.length === 0 ? <Empty>ログはありません。</Empty> : <pre className="code">{logs.join("\n")}</pre>}
         </div>

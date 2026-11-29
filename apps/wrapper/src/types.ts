@@ -24,7 +24,7 @@ export interface Running { port: number; kind: string; startedAt: string; url: s
 export interface AppView {
   id: string; name: string; createdAt: string; updatedAt: string; status: string; manifestHash: string; approvedHash: string | null; currentBuild: string | null;
   lastBuildError: string | null; builds: Build[]; analysis: Analysis | null; proposal: Proposal; apiSkipped: { method: string; path: string; reason: string }[];
-  quarantine: { reason: string; at: string } | null; workflow: Step[]; running: Running | null; pendingEscalations: { kind: string; value: string }[]; sourceBytes: number; dataBytes: number;
+  quarantine: { reason: string; at: string } | null; workflow: Step[]; running: Running | null; pendingEscalations: { kind: string; value: string }[]; sourceBytes: number; dataBytes: number; artifacts: { name: string; kind: "apk" | "ios-project"; build: string; at: string; bytes: number }[];
 }
 export interface Manifest {
   id: string; name: string; version: string; mode: string; platforms: string[];

@@ -94,7 +94,7 @@ export function detectHost(refresh = false): HostCapabilities {
     { id: "windows", label: "Windows exe / msi", buildable: false, exportable: true, reason: "needs a Windows host (or a signing setup) for signed installers" },
     { id: "macos", label: "macOS app / dmg", buildable: false, exportable: true, reason: "needs macOS with Xcode and an Apple Developer ID for signing/notarization" },
     { id: "android", label: "Android APK", buildable: tools["android-sdk"] && bubblewrap, exportable: true, reason: tools["android-sdk"] && bubblewrap ? "debug APK built by Wrapper: Gradle runs in bubblewrap (network only for Maven downloads, SDK read-only)" : `Gradle project generated; building the APK here needs ${[...androidToolchain().missing, ...(bubblewrap ? [] : ["bubblewrap"])].join(", ")}` },
-    { id: "ios", label: "iOS Xcode project / IPA", buildable: false, exportable: false, reason: "needs macOS, Xcode and an Apple Developer account for signing; not generated yet" }
+    { id: "ios", label: "iOS Xcode project / IPA", buildable: false, exportable: true, reason: "Xcode project generated here; the unsigned IPA is built on macOS via GitHub Actions, Codemagic or your own Mac (configs included)" }
   ];
   cached = { os, arch: cpu, tools, sandbox: { bubblewrap, prlimit, reason: sandboxReason }, targets };
   return cached;
