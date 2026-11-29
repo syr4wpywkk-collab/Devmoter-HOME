@@ -20,7 +20,7 @@ const service: ModuleDefinition = {
   directory: "modules/svc",
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
-  health: { urlEnv: "SVC_URL", path: "/api/health", versionField: "version" },
+  health: { urlEnv: "SVC_URL", path: "/api/health", versionField: "version", openPath: "/" },
   capabilities: [],
   order: 1
 };
@@ -61,6 +61,11 @@ test("health responses map to states", async () => {
   assert.deepEqual([stopped.state, stopped.openUrl], ["stopped", null]);
   const timeout = Object.assign(new Error("t"), { name: "TimeoutError" });
   assert.equal((await resolveModuleStatus(service, { root, env, fetch: respond(timeout) })).reason, "timeout");
+});
+
+test("modules without a UI get no Open link", async () => {
+  const r = await resolveModuleStatus({ ...service, health: { urlEnv: "SVC_URL", path: "/v1/health" } }, { root, env, fetch: respond(Response.json({})) });
+  assert.deepEqual([r.state, r.openUrl], ["running", null]);
 });
 
 test("oversized or malformed versions are not trusted", async () => {

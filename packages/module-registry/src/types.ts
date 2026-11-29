@@ -14,6 +14,8 @@ export interface HealthProbe {
   path: string;
   /** Top-level JSON field carrying the version, if the endpoint reports one. */
   versionField?: string;
+  /** Path of the module's own UI, if it has one; without it HOME shows no Open button. */
+  openPath?: string;
 }
 
 export interface ModuleCapability {

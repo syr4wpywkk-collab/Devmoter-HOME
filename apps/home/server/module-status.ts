@@ -112,7 +112,8 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
       redirect: "manual",
       headers: { accept: "application/json" }
     });
-    const openUrl = base.origin + "/";
+    const openPath = definition.health.openPath;
+    const openUrl = openPath?.startsWith("/") && !openPath.startsWith("//") ? new URL(openPath, base.origin).href : null;
     if (response.status === 401 || response.status === 403) {
       return report({ state: "running", reason: "auth-required", version: manifestVersion, openUrl });
     }

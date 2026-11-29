@@ -16,7 +16,7 @@ export const fastModule: ModuleDefinition = {
   directory: "modules/fast",
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
-  health: { urlEnv: "DEVMOTER_HOME_FAST_URL", path: "/api/health", versionField: "version" },
+  health: { urlEnv: "DEVMOTER_HOME_FAST_URL", path: "/api/health", versionField: "version", openPath: "/" },
   startHint: { cwd: "modules/fast", command: "npm ci && npm run build && npm start" },
   capabilities: [
     { id: "workspace", label: { ja: "統合ワークスペース", en: "Unified workspace" }, status: "available" },
