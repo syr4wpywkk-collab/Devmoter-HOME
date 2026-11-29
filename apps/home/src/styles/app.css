@@ -175,8 +175,8 @@ button { font: inherit; color: inherit; }
   .dm-search, .dm-security-chip .dm-badge, .dm-header .dm-header__desktop-only { display: none; }
   .dm-header__tools { gap: 0; }
   .dm-logo { font-size: 14px; }
-  .dm-sidebar, .dm-sidebar.is-collapsed { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; height: 100%; width: min(300px, 84vw); transform: translateX(-102%); transition: transform 0.2s ease; box-shadow: var(--shadow-lg); padding-top: 8px; }
-  .dm-sidebar.is-open { transform: none; }
+  .dm-sidebar, .dm-sidebar.is-collapsed { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; height: 100%; width: min(300px, 84vw); transform: translateX(-102%); visibility: hidden; transition: transform 0.2s ease, visibility 0s linear 0.2s; box-shadow: var(--shadow-lg); padding-top: 8px; }
+  .dm-sidebar.is-open { transform: none; visibility: visible; transition: transform 0.2s ease; }
   .dm-sidebar.is-collapsed .dm-nav__label { display: inline; }
   .dm-sidebar.is-collapsed .dm-nav__link { justify-content: flex-start; padding: 0 12px; }
   .dm-sidebar__mobile-head { display: flex; align-items: center; justify-content: space-between; padding: 4px 4px 12px 12px; }
