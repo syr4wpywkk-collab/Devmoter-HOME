@@ -11,11 +11,13 @@ rule:
   any:
     - pattern: $S.listen($PORT, "0.0.0.0", $$$REST)
     - pattern: $S.listen($PORT, "::", $$$REST)
+    - pattern: $S.listen($PORT, '0.0.0.0', $$$REST)
+    - pattern: $S.listen($PORT, '::', $$$REST)
     - all:
         - pattern: $S.listen($$$ARGS)
         - has:
             stopBy: end
             kind: pair
             all:
-              - has: { field: key, regex: '^"?host"?$' }
-              - has: { field: value, regex: '^"(0\.0\.0\.0|::)"$' }
+              - has: { field: key, regex: '^["'']?host["'']?$' }
+              - has: { field: value, regex: '^["''`](0\.0\.0\.0|::)["''`]$' }
