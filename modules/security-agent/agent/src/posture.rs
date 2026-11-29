@@ -128,6 +128,16 @@ pub struct Posture {
     pub audit: AuditStatus,
     pub recovery: RecoveryStatus,
     pub mechanisms: Vec<Mechanism>,
+    #[serde(default)]
+    pub defense: DefenseSummary,
+}
+
+/// Countermeasures in force; `fail_closed` when the state file is unreadable.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct DefenseSummary {
+    pub safe_mode: bool,
+    pub fail_closed: bool,
+    pub active: usize,
 }
 
 pub fn audit_status(dir: &Path) -> AuditStatus {
@@ -186,6 +196,14 @@ pub fn posture(state: &Path, recovery_dir: &Path, backup_engine: bool) -> Postur
         audit: audit_status(&state.join("audit")),
         recovery: recovery_status(recovery_dir, backup_engine),
         mechanisms: mechanisms(),
+        defense: {
+            let d = dsa_core::defense::DefenseState::load(&state.join("defense.json"));
+            DefenseSummary {
+                safe_mode: d.safe_mode(),
+                fail_closed: d.fail_closed,
+                active: d.active.len(),
+            }
+        },
     }
 }
 

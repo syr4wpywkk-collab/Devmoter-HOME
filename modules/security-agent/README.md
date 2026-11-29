@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture API for HOME, default `127.0.0.1:8795`), `status`, `vault` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture API for HOME, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore` |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -57,6 +57,27 @@ Argon2id key derived from the passphrase. Entry id, category and key
 generation are bound as associated data. AI principals never receive values
 (they use the Secret Broker); the audit log records ids, never values.
 
+## Incidents and countermeasures
+
+```sh
+devmoter-security incident open --title "leaked key" --severity high --module fast
+devmoter-security incident move --id inc_... --to validating        # then confirmed
+devmoter-security incident evidence --id inc_... --file ./log --summary "proxy log"
+devmoter-security counter apply --incident inc_... --measure stop_agent --target agent:devv
+devmoter-security counter apply --incident inc_... --measure enter_safe_mode --emergency
+devmoter-security counter check --principal agent:devv --op tool_execution   # exit 2 when denied
+devmoter-security counter release --id cm_... --confirm cm_...
+```
+
+Medium measures need a CONFIRMED incident; high ones need an independent
+human approval or `--emergency`. Resolving states (`verified`, `recovered`,
+`closed`, `false_positive`), `--emergency` and `release` ask for the offline
+recovery key as the second factor. Every change is audited first; if the
+audit write fails nothing changes. Evidence is copied read-only to
+`evidence/<sha256>`. State lives in `defense.json` / `incidents.json`; an
+unreadable `defense.json` makes `check` deny everything except reads.
+Products are not wired to `counter check` yet.
+
 ## Not done yet (later phases)
-HOME login (Better Auth / SimpleWebAuthn), Secret Broker wiring into callers, countermeasure executors and sandbox, FAST/BASE/Devv-Agent wiring,
+HOME login (Better Auth / SimpleWebAuthn), Secret Broker wiring into callers, sandbox executors, FAST/BASE/Devv-Agent wiring,
 BYOK AI Security Auditor.

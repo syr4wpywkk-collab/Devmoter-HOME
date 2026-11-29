@@ -3,6 +3,7 @@
 //! Adapters never enable credential validation or any other network use.
 
 pub mod adapters;
+pub mod defense_cli;
 pub mod posture;
 pub mod server;
 pub mod vault_cli;
