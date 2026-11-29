@@ -192,3 +192,53 @@ fn audit_verify_fails_without_a_log_and_restore_refuses_existing_file() {
     assert_eq!(std::fs::read_to_string(&target).unwrap(), "keep");
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn restore_test_records_result_and_doctor_reports_it() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = state();
+    let init = run(&dir, &["key", "init"], None);
+    let good = dir.join("good");
+    std::fs::write(&good, extract_key(&init)).unwrap();
+    let stub = dir.join("bin");
+    std::fs::create_dir_all(&stub).unwrap();
+    let write_stub = |body: &str| {
+        let p = stub.join("rustic");
+        std::fs::write(&p, format!("#!/bin/sh\nPATH=/usr/bin:/bin\nfor t; do :; done\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    let test = |key: &Path| {
+        Command::new(bin())
+            .args(["restore", "test", "--repo", "/repo"])
+            .env_clear()
+            .env("DEVMOTER_RECOVERY_DIR", &dir)
+            .env("DEVMOTER_RECOVERY_KEY_FILE", key)
+            .env("PATH", &stub)
+            .output()
+            .unwrap()
+    };
+
+    assert!(stdout(&run(&dir, &["doctor"], None)).contains("last restore test: never"));
+
+    write_stub("mkdir -p \"$t/a\"; echo x > \"$t/a/f\"; echo y > \"$t/g\"");
+    let bad = dir.join("bad");
+    std::fs::write(&bad, "dsarec_NOT-THE-KEY").unwrap();
+    assert!(!test(&bad).status.success());
+    assert!(!dir.join("restore-test.json").exists(), "nothing is restored without the recovery key");
+
+    let ok = test(&good);
+    assert!(ok.status.success(), "{}", String::from_utf8_lossy(&ok.stderr));
+    assert!(stdout(&ok).contains("2 files"));
+    assert!(stdout(&run(&dir, &["doctor"], None)).contains("last restore test: ok"));
+
+    write_stub("exit 0");
+    let empty = test(&good);
+    assert!(String::from_utf8_lossy(&empty.stderr).contains("restore produced no files"));
+    assert!(stdout(&run(&dir, &["doctor"], None)).contains("last restore test: FAILED"));
+    assert_eq!(
+        std::fs::read_dir(dir.join("restore-tests")).unwrap().count(),
+        1,
+        "earlier restored copy is kept, empty one never created"
+    );
+    std::fs::remove_dir_all(dir).unwrap();
+}
