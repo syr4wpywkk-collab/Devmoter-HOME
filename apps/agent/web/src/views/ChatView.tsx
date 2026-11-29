@@ -53,6 +53,9 @@ function fmtCost(inv: ModelInventory | null, model: string, provider: string, in
   return `$${((input * m.inputPrice + output * m.outputPrice) / 1_000_000).toFixed(4)}`;
 }
 
+/** Survives the re-login screen after a control-plane restart; never sent anywhere. */
+const DRAFT_KEY = 'devmoter.draft';
+
 export function ChatView({ status }: { status: Status | null }) {
   const { t } = useI18n();
   const caps = status?.engine.capabilities;
@@ -65,7 +68,11 @@ export function ChatView({ status }: { status: Status | null }) {
   const [inventory, setInventory] = useState<ModelInventory | null>(null);
   const [modelKey, setModelKey] = useState('');
   const [effort, setEffort] = useState('');
-  const [draft, setDraft] = useState('');
+  const [draft, setDraft] = useState(() => sessionStorage.getItem(DRAFT_KEY) ?? '');
+  useEffect(() => {
+    if (draft) sessionStorage.setItem(DRAFT_KEY, draft);
+    else sessionStorage.removeItem(DRAFT_KEY);
+  }, [draft]);
   const [live, setLive] = useState<LiveRun | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
