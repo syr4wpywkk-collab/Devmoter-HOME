@@ -104,25 +104,25 @@ fn second_factor(op: &str) -> Result<String, String> {
     }
 }
 
-/// Serialises writers of the incident and defense stores.
-struct Lock(PathBuf);
+/// Serialises writers of the incident and defense stores with an OS file
+/// lock, which is released when the process exits, even if it is killed.
+struct Lock(#[allow(dead_code)] std::fs::File);
 
 impl Lock {
     fn take() -> Result<Self, String> {
-        let p = state_dir().join("defense.lock");
         std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
-        std::fs::OpenOptions::new()
+        let p = state_dir().join("defense.lock");
+        let f = std::fs::OpenOptions::new()
             .write(true)
-            .create_new(true)
+            .create(true)
+            .truncate(false)
             .open(&p)
-            .map_err(|_| format!("another defense change is running ({} exists)", p.display()))?;
-        Ok(Self(p))
-    }
-}
-
-impl Drop for Lock {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_file(&self.0);
+            .map_err(|e| e.to_string())?;
+        match f.try_lock() {
+            Ok(()) => Ok(Self(f)),
+            Err(std::fs::TryLockError::WouldBlock) => Err("another defense change is running; try again".into()),
+            Err(std::fs::TryLockError::Error(e)) => Err(format!("cannot lock {}: {e}", p.display())),
+        }
     }
 }
 

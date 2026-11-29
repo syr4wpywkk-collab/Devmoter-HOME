@@ -94,6 +94,10 @@ fn incident_to_countermeasure_to_release() {
     .starts_with("sha256:"));
     let audit = std::fs::read_dir(dir.join("state/audit")).unwrap().count();
     assert!(audit > 0);
-    assert!(!dir.join("state/defense.lock").exists());
+    let held = std::fs::File::open(dir.join("state/defense.lock")).unwrap();
+    held.try_lock().expect("lock is released when the CLI exits");
+    assert!(fails(&cli(&dir, &["incident", "open", "--title", "x", "--severity", "low", "--module", "m"])).contains("another defense change"));
+    drop(held);
+    ok(&cli(&dir, &["incident", "open", "--title", "x", "--severity", "low", "--module", "m"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
