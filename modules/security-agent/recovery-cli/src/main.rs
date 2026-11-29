@@ -225,7 +225,11 @@ fn restore_test(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         "files": outcome.as_ref().ok(),
         "error": outcome.as_ref().err(),
     });
-    std::fs::write(ctx.dir.join("restore-test.json"), serde_json::to_vec_pretty(&record).expect("serializes")).map_err(|e| e.to_string())?;
+    // Written beside and renamed over, so a full disk keeps the previous record.
+    let tmp = ctx.dir.join(".restore-test.json.tmp");
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&record).expect("serializes"))
+        .and_then(|()| std::fs::rename(&tmp, ctx.dir.join("restore-test.json")))
+        .map_err(|e| format!("could not record restore test result: {e}"))?;
     match outcome {
         Ok(n) => {
             ctx.audit("restore.test", Outcome::Allow, &format!("{snap}: {n} files restored"));
