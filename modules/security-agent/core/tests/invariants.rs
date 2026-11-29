@@ -999,3 +999,31 @@ fn audit_survives_concurrent_writers_and_interrupted_prune() {
     assert!(log.verify().is_ok());
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+#[test]
+fn resource_overlap_is_precise() {
+    let f = |id: &str| ResourcePattern::exact(ResourceKind::File, id);
+    assert!(!f("sales/*").overlaps(&f("sales-archive/*")));
+    assert!(f("sales/*").overlaps(&f("sales/q1/*")));
+    assert!(f("sales/*").overlaps(&f("sales/q1.xlsx")));
+    assert!(!f("sales/*").overlaps(&f("sales")));
+    assert!(!f("a.txt").overlaps(&f("a.txt").in_project("p1")), "unscoped exact id is a different resource");
+    assert!(f("*").overlaps(&f("a.txt").in_project("p1")));
+    assert!(!f("a.txt").in_project("p1").overlaps(&f("a.txt").in_project("p2")));
+
+    let mut e = setup();
+    let admin = Principal::user("admin2");
+    e.grant(
+        &owner(),
+        &mfa(),
+        GrantSpec::allow(admin.clone(), &[Action::Read, Action::Grant], ResourcePattern::any(ResourceKind::File)),
+    )
+    .unwrap();
+    e.grant(&owner(), &mfa(), GrantSpec::deny(admin.clone(), &[Action::Read], f("sales/*")))
+        .unwrap();
+    let agent = Principal::agent("devv");
+    assert!(e
+        .grant(&admin, &mfa(), GrantSpec::allow(agent.clone(), &[Action::Read], f("sales-archive/*")))
+        .is_ok());
+    assert!(e.grant(&admin, &mfa(), GrantSpec::allow(agent, &[Action::Read], f("sales/q1/*"))).is_err());
+}

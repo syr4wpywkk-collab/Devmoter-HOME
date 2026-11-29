@@ -75,23 +75,26 @@ impl ResourcePattern {
             && Self::scope_matches(self.is_wildcard(), &self.project, &r.project)
     }
 
-    /// Conservative: true when some resource could match both patterns.
+    /// True when some resource matches both patterns.
     pub fn overlaps(&self, other: &ResourcePattern) -> bool {
         if self.kind != other.kind {
             return false;
         }
-        let ids = self.id == "*"
-            || other.id == "*"
-            || self.id == other.id
-            || Self::id_matches(&self.id, other.id.trim_end_matches("/*"))
-            || Self::id_matches(&other.id, self.id.trim_end_matches("/*"))
-            || match (self.id.strip_suffix("/*"), other.id.strip_suffix("/*")) {
-                (Some(a), Some(b)) => a.starts_with(b) || b.starts_with(a),
-                _ => false,
-            };
+        let ids = match (self.id.as_str(), other.id.as_str()) {
+            ("*", _) | (_, "*") => true,
+            (a, b) => match (a.strip_suffix("/*"), b.strip_suffix("/*")) {
+                (None, None) => a == b,
+                (Some(_), None) => Self::id_matches(a, b),
+                (None, Some(_)) => Self::id_matches(b, a),
+                (Some(pa), Some(pb)) => pa == pb || pa.starts_with(&format!("{pb}/")) || pb.starts_with(&format!("{pa}/")),
+            },
+        };
+        let (wa, wb) = (self.is_wildcard(), other.is_wildcard());
         let scope = |a: &Option<String>, b: &Option<String>| match (a, b) {
             (Some(x), Some(y)) => x == y,
-            _ => true,
+            (None, None) => true,
+            (Some(_), None) => wb,
+            (None, Some(_)) => wa,
         };
         ids && scope(&self.module, &other.module) && scope(&self.project, &other.project)
     }
@@ -484,7 +487,7 @@ impl PermissionEngine {
         self.active_grants_for(p, ctx).any(|g| {
             g.effect == Effect::Deny
                 && (actions.iter().any(|a| g.covers_action(*a)) || g.covers_action(Action::Grant) || g.covers_action(Action::Delegate))
-                && (g.resource.is_subset_of(target) || target.is_subset_of(&g.resource) || g.resource.overlaps(target))
+                && g.resource.overlaps(target)
         })
     }
 
