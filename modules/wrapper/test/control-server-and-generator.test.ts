@@ -174,7 +174,7 @@ test("generator: iOS Xcode project and IPA build targets", async () => {
     const { artifact } = service.exportIos(manifest.id);
     const list = spawnSync("tar", ["-tvzf", service.exportFile(artifact.name)], { encoding: "utf8" });
     assert.equal(list.status, 0);
-    assert.match(list.stdout, /-rwxr-xr-x .*phone-app-ios\/ci\/build-ipa\.sh/);
+    assert.match(list.stdout, /-rwxr-xr-x .*phone-app\/mobile\/ios\/ci\/build-ipa\.sh/);
     await assert.rejects(service.buildApk(manifest.id), /no Android project/);
   } finally {
     await service.shutdown();

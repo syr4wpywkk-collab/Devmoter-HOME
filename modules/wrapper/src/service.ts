@@ -597,7 +597,7 @@ export class WrapperService {
     if (!build || build.manifestHash !== record.approvedHash) throw new RefusedError("the current build does not match the approved manifest; rebuild", 409);
     const root = path.join(this.appDir(id), "builds", record.currentBuild, "mobile", "ios");
     if (!fs.existsSync(root)) throw new RefusedError("this build has no iOS project; add the iOS platform and rebuild", 409);
-    const entries = listFiles(root).map((rel) => ({ path: `${id}-ios/${rel}`, content: fs.readFileSync(path.join(root, rel)), mode: rel.endsWith(".sh") ? 0o755 : undefined }));
+    const entries = listFiles(root).map((rel) => ({ path: `${id}/mobile/ios/${rel}`, content: fs.readFileSync(path.join(root, rel)), mode: rel.endsWith(".sh") ? 0o755 : undefined }));
     const name = `${id}-${record.currentBuild}-ios.tar.gz`;
     const data = createTarGz(entries);
     fs.writeFileSync(path.join(this.exportsDir(), name), data, { mode: 0o600 });
