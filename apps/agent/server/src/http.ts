@@ -70,7 +70,7 @@ const StartRun = z.object({
   model: z.string().max(200).optional(),
   provider: z.string().max(100).optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
-}).strict();
+}).strict().refine((v) => !v.provider || v.model, { message: 'provider requires model', path: ['model'] });
 const Approval = z.object({ requestId: z.string().min(1).max(256), choice: z.enum(['once', 'session', 'always', 'deny']) }).strict();
 const Login = z.object({ token: z.string().min(1).max(512) }).strict();
 
@@ -216,8 +216,8 @@ export function createApp(deps: AppDeps): Server {
 
   return createServer(async (req, res) => {
     for (const [k, v] of Object.entries(SECURITY_HEADERS)) res.setHeader(k, v);
-    const url = new URL(req.url ?? '/', 'http://local');
     try {
+      const url = new URL(req.url ?? '/', 'http://local');
       if (!hostAllowed(req)) throw new HttpError(421, 'host_not_allowed', 'Host not allowed');
       const method = req.method ?? 'GET';
       if (method !== 'GET' && method !== 'HEAD' && !originAllowed(req)) throw new HttpError(403, 'origin_not_allowed', 'Cross-origin request refused');

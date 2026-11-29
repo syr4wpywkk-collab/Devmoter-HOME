@@ -160,6 +160,24 @@ describe('control plane', () => {
     expect(ev.at(-1).type).toBe('run.completed');
   });
 
+  it('requires a model when a provider is named', async () => {
+    const r = await req('/api/runs', { method: 'POST', json: { sessionId: 'a', input: 'x', mode: 'chat', provider: 'mock-cloud' } });
+    expect(r.status).toBe(400);
+  });
+
+  it('survives an unparsable request target', async () => {
+    const { connect } = await import('node:net');
+    const u = new URL(base);
+    const raw = await new Promise<string>((resolve) => {
+      const sock = connect(Number(u.port), u.hostname, () => sock.write(`GET // HTTP/1.1\r\nHost: ${u.host}\r\nConnection: close\r\n\r\n`));
+      let out = '';
+      sock.on('data', (d) => (out += d));
+      sock.on('end', () => resolve(out));
+    });
+    expect(raw).toMatch(/^HTTP\/1\.1 [45]\d\d/);
+    expect((await req('/api/status')).status).toBe(200);
+  });
+
   it('exposes a read-only HOME summary', async () => {
     const h = (await req('/api/home/summary')).body;
     expect(h).toMatchObject({ module: 'agent', state: 'online', security: { available: false } });
