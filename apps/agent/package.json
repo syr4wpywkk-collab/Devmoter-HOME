@@ -1,0 +1,30 @@
+{
+  "name": "@devmoter/agent-decide",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "DevMoter Agent Decide mode: Decision Canvas UI. Local analysis runs in the browser; Jev calls go through services/decision.",
+  "scripts": {
+    "dev": "vite",
+    "build": "vite build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "node --test \"test/**/*.test.ts\" \"../../packages/decision-engine/test/**/*.test.ts\" \"../../packages/visualization/test/**/*.test.ts\" \"../../services/decision/test/**/*.test.ts\"",
+    "start": "npm run build && node ../../services/decision/src/cli.ts",
+    "check": "npm run typecheck && npm test && npm run build"
+  },
+  "engines": {
+    "node": ">=22.18"
+  },
+  "dependencies": {
+    "chart.js": "4.6.2",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@types/node": "22.20.5",
+    "@types/react": "19.3.0",
+    "@types/react-dom": "19.3.0",
+    "typescript": "7.0.2",
+    "vite": "8.3.8"
+  }
+}

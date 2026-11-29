@@ -1,0 +1,10 @@
+{
+  "name": "@devmoter/visualization",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Chart data builders for DevMoter (Decide first; reusable by FAST, Office and BASE). Produces Chart.js configs from structured data only.",
+  "exports": { ".": "./src/index.ts" },
+  "peerDependencies": { "chart.js": "^4.4.0" },
+  "scripts": { "test": "node --test \"test/**/*.test.ts\"" }
+}

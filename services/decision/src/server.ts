@@ -103,6 +103,7 @@ export function createDecideServer(opts: ServerOptions) {
         if (req.method === "GET" && serveStatic(url.pathname, res)) return;
         throw new HttpError(404, "not found");
       }
+      if (url.pathname === "/api/health" && req.method === "GET") return send(res, 200, { ok: true, service: "devmoter-decide", version: "0.1.0" });
       if (!authorized(req)) throw new HttpError(401, "missing or invalid session token");
       for (const [method, re, handler] of routes) {
         const m = url.pathname.match(re);
