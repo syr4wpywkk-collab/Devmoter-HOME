@@ -36,11 +36,16 @@ Tests: `npm test` (Node test runner, mock sites and APIs, real bubblewrap when p
 3. **Architecture** – deterministic weighted scoring over security, performance, memory, storage, development efficiency, maintainability, license, cross-platform and self-host fit. Weights are adjustable in the UI. The chosen stack is checked against the framework allowlist, license metadata and what this host can build. Jev/Decide is not available in HOME yet, so local rules decide and the UI says so.
 4. **Application Manifest** – the single source for permissions, allowed origins, exposure, secrets (references only), frameworks, dependencies and licenses. It is validated fail-closed.
 5. **Approval** – nothing is generated, built or started until the user approves the exact manifest hash. Adding permissions, origins, secrets or storage invalidates the approval.
-6. **Generation** – Simple Wrapper, Enhanced Wrapper (local bookmarks in a per-app SQLite file) and API Native (GET operations, through a local gateway). Every app gets a PWA shell; Tauri 2 and Electron projects are exported as source.
+6. **Generation** – Simple Wrapper, Enhanced Wrapper (local bookmarks in a per-app SQLite file) and API Native (GET operations, through a local gateway). Every app gets a PWA shell; Tauri 2 and Electron projects are exported as source; Android and iOS projects are generated for the `android` / `ios` targets.
 7. **Security scan → build → local start → smoke check** – builds are staged and only replace the current build when every check passes; a failed build keeps the previous one. Apps run on `127.0.0.1:47100-47199`.
 8. **Manage** – start / stop / restart, logs, build history and rollback, source export (`.tar.gz`), backup, quarantine, and deletion that keeps data unless you also ask to delete it (typed confirmation).
 
-Not in this MVP (shown as planned in the UI): Hybrid / Full Application / Service Integration modes, visual designer, Hono / FastAPI / Axum backends, PostgreSQL / DuckDB / Valkey, AI review via Jev/Decide, Security Agent runtime integration, native desktop/mobile builds on this host, and any external publication.
+Not in this MVP (shown as planned in the UI): Hybrid / Full Application / Service Integration modes, visual designer, Hono / FastAPI / Axum backends, PostgreSQL / DuckDB / Valkey, AI review via Jev/Decide, Security Agent runtime integration, Tauri/Electron binary builds, signed release APKs, IPA builds triggered from Wrapper, and any external publication. Terms of the target service are shown as a notice and never stop the pipeline (the user is responsible for them).
+
+## Mobile (Android APK / iOS)
+
+- **Android**: a plain Gradle project on the platform WebView (no AndroidX, no third-party code). On the app page, **APK をビルド** runs `gradle assembleDebug` inside bubblewrap (project copy writable, Android SDK read-only, network only for Maven downloads, Gradle/Android caches under the data directory) and offers the debug APK for download. Needs `ANDROID_HOME` (platforms;android-35, build-tools;35.0.0), JDK 17 and Gradle ≥ 8.9 (`DEVMOTER_GRADLE` or PATH). Loopback targets are rewritten to `10.0.2.2` so the emulator reaches the host.
+- **iOS**: a UIKit + WKWebView Xcode project is generated on any OS; **iOS プロジェクトを書き出す** downloads it with `ci/build-ipa.sh` (unsigned IPA: `CODE_SIGNING_ALLOWED=NO`, re-sign with SideStore/AltStore or your own certificate) and configs for each IPA build target (`src/ios/build-targets.ts`): GitHub Actions macOS runner (`workflow_dispatch`), Codemagic, or your own Mac. Wrapper never triggers a remote build; one-click builds on a registered Mac (`DEVMOTER_IOS_MAC_HOST`) are the next step.
 
 ## Security model
 
@@ -57,7 +62,10 @@ Not in this MVP (shown as planned in the UI): Hybrid / Full Application / Servic
 - Linux x86_64, Node 22.23: full test suite including bubblewrap sandbox tests.
 - Linux arm64 (Docker + QEMU user-mode, `node:22-bookworm-slim`): the suite passes; the three tests that need a working bubblewrap sandbox are skipped because QEMU user-mode cannot create user namespaces, and Wrapper correctly refuses backend apps there. Sandboxed runtime on real arm64 hardware is not yet verified.
 
-Tauri, Electron, Android and iOS binaries are not built by this MVP; their projects are exported with `BUILD.md` instructions.
+- Android: a debug APK built from Wrapper's UI/API for a self-made sample service installed and launched on the Android 15 emulator (x86_64).
+- iOS: the generated project was parsed (pbxproj, Info.plist, scheme, CI YAML, `sh -n`) on Linux; no IPA has been built yet (needs macOS).
+
+Tauri and Electron binaries are not built by Wrapper; their projects are exported with `BUILD.md` instructions.
 
 ## OSS and licenses
 

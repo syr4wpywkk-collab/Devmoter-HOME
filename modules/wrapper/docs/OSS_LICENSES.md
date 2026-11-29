@@ -22,6 +22,9 @@ No third-party code is vendored into this module.
 | --- | --- | --- |
 | Tauri 2 / tauri-plugin-opener | MIT OR Apache-2.0 | used under MIT; the system WebView (WebKitGTK, WebView2, WKWebView) keeps its own license |
 | Electron 45.5.0 | MIT | redistributed binaries must include Chromium's `LICENSES.chromium.html` |
+| Android Gradle Plugin 8.7.3, Android SDK platform 35 | Apache-2.0 (SDK under the Android SDK License) | fetched by Gradle / sdkmanager at build time, not vendored |
+| iOS UIKit / WebKit | Apple SDK terms | the Xcode project uses only system frameworks; building needs Xcode on macOS |
+| GitHub Actions `actions/checkout`, `actions/upload-artifact` | MIT | referenced by the emitted (not executed) iOS workflow |
 
 ## Evaluated and rejected
 
