@@ -59,9 +59,11 @@ impl ResourcePattern {
         }
     }
 
-    fn scope_matches(pattern: &Option<String>, value: &Option<String>) -> bool {
+    /// An unset scope means "any" only for wildcard ids; an exact id with no
+    /// module/project matches only resources that have none either.
+    fn scope_matches(wildcard: bool, pattern: &Option<String>, value: &Option<String>) -> bool {
         match pattern {
-            None => true,
+            None => wildcard || value.is_none(),
             Some(p) => value.as_deref() == Some(p.as_str()),
         }
     }
@@ -69,8 +71,29 @@ impl ResourcePattern {
     pub fn matches(&self, r: &Resource) -> bool {
         self.kind == r.kind
             && Self::id_matches(&self.id, &r.id)
-            && Self::scope_matches(&self.module, &r.module)
-            && Self::scope_matches(&self.project, &r.project)
+            && Self::scope_matches(self.is_wildcard(), &self.module, &r.module)
+            && Self::scope_matches(self.is_wildcard(), &self.project, &r.project)
+    }
+
+    /// Conservative: true when some resource could match both patterns.
+    pub fn overlaps(&self, other: &ResourcePattern) -> bool {
+        if self.kind != other.kind {
+            return false;
+        }
+        let ids = self.id == "*"
+            || other.id == "*"
+            || self.id == other.id
+            || Self::id_matches(&self.id, other.id.trim_end_matches("/*"))
+            || Self::id_matches(&other.id, self.id.trim_end_matches("/*"))
+            || match (self.id.strip_suffix("/*"), other.id.strip_suffix("/*")) {
+                (Some(a), Some(b)) => a.starts_with(b) || b.starts_with(a),
+                _ => false,
+            };
+        let scope = |a: &Option<String>, b: &Option<String>| match (a, b) {
+            (Some(x), Some(y)) => x == y,
+            _ => true,
+        };
+        ids && scope(&self.module, &other.module) && scope(&self.project, &other.project)
     }
 
     /// True when every resource this pattern matches is matched by `parent`.
@@ -88,8 +111,9 @@ impl ResourcePattern {
         } else {
             self.id == parent.id
         };
+        let parent_wildcard = parent.is_wildcard();
         let scope_ok = |p: &Option<String>, c: &Option<String>| match p {
-            None => true,
+            None => parent_wildcard || c.is_none(),
             Some(pv) => c.as_deref() == Some(pv.as_str()),
         };
         id_ok && scope_ok(&parent.module, &self.module) && scope_ok(&parent.project, &self.project)
@@ -437,6 +461,9 @@ impl PermissionEngine {
             return Err(PermissionError::MfaRequired);
         }
         self.require_authority(actor, ctx, &spec.resource)?;
+        if self.denied_overlap(actor, ctx, &spec.actions, &spec.resource) {
+            return Err(PermissionError::NotAuthorized(DecisionReason::ExplicitDeny));
+        }
         self.insert(actor, ctx.now, spec, None, None)
     }
 
@@ -449,6 +476,28 @@ impl PermissionEngine {
         } else {
             Err(PermissionError::NotAuthorized(DecisionReason::NoMatchingGrant))
         }
+    }
+
+    /// True when an active denial on `p` could hit any resource in `target`
+    /// for any of `actions` (or for granting/admin authority over it).
+    fn denied_overlap(&self, p: &Principal, ctx: &RequestContext, actions: &BTreeSet<Action>, target: &ResourcePattern) -> bool {
+        self.active_grants_for(p, ctx).any(|g| {
+            g.effect == Effect::Deny
+                && (actions.iter().any(|a| g.covers_action(*a)) || g.covers_action(Action::Grant) || g.covers_action(Action::Delegate))
+                && (g.resource.is_subset_of(target) || target.is_subset_of(&g.resource) || g.resource.overlaps(target))
+        })
+    }
+
+    /// Active denial on `p` for this exact request.
+    fn has_deny(&self, p: &Principal, action: Action, resource: &Resource, ctx: &RequestContext) -> bool {
+        self.grants.values().any(|g| {
+            g.subject == *p
+                && g.effect == Effect::Deny
+                && g.covers_action(action)
+                && g.resource.matches(resource)
+                && self.grant_active(g, ctx).is_ok()
+                && g.conditions.check(ctx).is_ok()
+        })
     }
 
     fn insert(&mut self, actor: &Principal, now: u64, spec: GrantSpec, parent: Option<String>, role: Option<String>) -> Result<Issued, PermissionError> {
@@ -558,6 +607,21 @@ impl PermissionEngine {
         if !actions_ok || escalates || !spec.resource.is_subset_of(&parent.resource) || !spec.conditions.at_least_as_strict_as(&parent.conditions) {
             return Err(PermissionError::NotSubset);
         }
+        if let Some(d) = &parent.capability_digest {
+            let presented = ctx
+                .capability
+                .as_deref()
+                .is_some_and(|t| crypto::constant_time_eq(crypto::sha256_hex(t.as_bytes()).as_bytes(), d.as_bytes()));
+            if !presented {
+                return Err(PermissionError::NotAuthorized(DecisionReason::CapabilityRequired));
+            }
+            if !spec.require_capability {
+                return Err(PermissionError::NotSubset);
+            }
+        }
+        if self.denied_overlap(delegator, ctx, &spec.actions, &spec.resource) {
+            return Err(PermissionError::NotAuthorized(DecisionReason::ExplicitDeny));
+        }
         self.insert(delegator, ctx.now, spec, Some(parent.id.clone()), parent.role.clone())
     }
 
@@ -565,8 +629,12 @@ impl PermissionEngine {
     /// grant's subject (renounce), its granter, or a human with authority.
     pub fn revoke(&mut self, actor: &Principal, ctx: &RequestContext, grant_id: &str) -> Result<Vec<String>, PermissionError> {
         let g = self.grants.get(grant_id).cloned().ok_or(PermissionError::UnknownGrant)?;
-        let allowed =
-            g.subject == *actor || g.granted_by == *actor || (actor.kind.is_human() && ctx.mfa && self.require_authority(actor, ctx, &g.resource).is_ok());
+        let allowed = (g.subject == *actor && g.effect == Effect::Allow)
+            || g.granted_by == *actor
+            || (actor.kind.is_human() && ctx.mfa && self.require_authority(actor, ctx, &g.resource).is_ok());
+        if g.effect == Effect::Deny && g.subject == *actor {
+            return Err(PermissionError::SelfEscalation);
+        }
         if !allowed {
             return Err(PermissionError::NotAuthorized(DecisionReason::NoMatchingGrant));
         }
@@ -679,6 +747,11 @@ impl PermissionEngine {
         }
         let mut best = DecisionReason::NoMatchingGrant;
         for g in candidates.iter().filter(|g| g.effect == Effect::Allow) {
+            let ancestor_denied = self.chain(g).iter().rev().skip(1).any(|a| self.has_deny(&a.subject, action, resource, ctx));
+            if ancestor_denied {
+                best = DecisionReason::DelegatorDenied;
+                continue;
+            }
             let res = self
                 .grant_active(g, ctx)
                 .and_then(|_| g.conditions.check(ctx))

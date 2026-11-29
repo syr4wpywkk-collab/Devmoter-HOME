@@ -794,3 +794,149 @@ proptest! {
         prop_assert!(!out.contains(&token));
     }
 }
+
+#[test]
+fn denials_bind_granting_renouncing_and_delegation() {
+    let mut e = setup();
+    let admin = Principal::user("admin2");
+    let agent = Principal::agent("devv");
+    let sub = Principal::subagent("devv/child");
+    e.grant(
+        &owner(),
+        &mfa(),
+        GrantSpec::allow(admin.clone(), &[Action::Read, Action::Grant], project_files()),
+    )
+    .unwrap();
+    let deny = e
+        .grant(
+            &owner(),
+            &mfa(),
+            GrantSpec::deny(
+                admin.clone(),
+                &[Action::Read],
+                ResourcePattern::exact(ResourceKind::File, "secret.txt").in_project("p1"),
+            ),
+        )
+        .unwrap();
+    let r = e.grant(
+        &admin,
+        &mfa(),
+        GrantSpec::allow(
+            agent.clone(),
+            &[Action::Read],
+            ResourcePattern::exact(ResourceKind::File, "secret.txt").in_project("p1"),
+        ),
+    );
+    assert_eq!(r.unwrap_err(), PermissionError::NotAuthorized(DecisionReason::ExplicitDeny));
+    assert!(
+        e.grant(&admin, &mfa(), GrantSpec::allow(agent.clone(), &[Action::Read], project_files()))
+            .is_err(),
+        "wildcard overlapping the denial"
+    );
+    assert!(e.revoke(&admin, &mfa(), &deny.grant.id).is_err(), "a denied subject cannot renounce its denial");
+
+    let g = e
+        .grant(&owner(), &mfa(), GrantSpec::allow(agent.clone(), &[Action::Read], project_files()).delegable())
+        .unwrap();
+    let child = e
+        .delegate(&agent, &mfa(), &g.grant.id, GrantSpec::allow(sub.clone(), &[Action::Read], project_files()))
+        .unwrap();
+    assert!(e.authorize(&req(sub.clone(), Action::Read, file("x.txt"))).allowed);
+    e.grant(
+        &owner(),
+        &mfa(),
+        GrantSpec::deny(
+            agent.clone(),
+            &[Action::Read],
+            ResourcePattern::exact(ResourceKind::File, "x.txt").in_project("p1"),
+        ),
+    )
+    .unwrap();
+    assert!(
+        !e.authorize(&req(sub.clone(), Action::Read, file("x.txt"))).allowed,
+        "delegator's later denial reaches the delegatee"
+    );
+    assert!(e.authorize(&req(sub.clone(), Action::Read, file("y.txt"))).allowed);
+    assert!(e
+        .delegate(
+            &agent,
+            &mfa(),
+            &g.grant.id,
+            GrantSpec::allow(Principal::subagent("other"), &[Action::Read], project_files())
+        )
+        .is_err());
+    let _ = child;
+}
+
+#[test]
+fn capability_gated_grants_delegate_only_with_token_and_stay_gated() {
+    let mut e = setup();
+    let agent = Principal::agent("devv");
+    let sub = Principal::subagent("devv/child");
+    let op = ResourcePattern::exact(ResourceKind::SystemOperation, "build");
+    let g = e
+        .grant(
+            &owner(),
+            &mfa(),
+            GrantSpec::allow(agent.clone(), &[Action::Execute], op.clone()).delegable().with_capability(),
+        )
+        .unwrap();
+    let token = g.capability.clone().unwrap();
+    assert!(
+        e.delegate(
+            &agent,
+            &mfa(),
+            &g.grant.id,
+            GrantSpec::allow(sub.clone(), &[Action::Execute], op.clone()).with_capability()
+        )
+        .is_err(),
+        "no token presented"
+    );
+    let mut ctx = mfa();
+    ctx.capability = Some(token);
+    assert_eq!(
+        e.delegate(&agent, &ctx, &g.grant.id, GrantSpec::allow(sub.clone(), &[Action::Execute], op.clone()))
+            .unwrap_err(),
+        PermissionError::NotSubset
+    );
+    let ok = e
+        .delegate(
+            &agent,
+            &ctx,
+            &g.grant.id,
+            GrantSpec::allow(sub.clone(), &[Action::Execute], ResourcePattern::exact(ResourceKind::SystemOperation, "build")).with_capability(),
+        )
+        .unwrap();
+    let mut r = req(sub, Action::Execute, Resource::new(ResourceKind::SystemOperation, "build"));
+    assert_eq!(e.authorize(&r).reason, DecisionReason::CapabilityRequired);
+    r.context.capability = ok.capability;
+    assert!(e.authorize(&r).allowed);
+}
+
+#[test]
+fn exact_unscoped_grant_does_not_cover_scoped_resources() {
+    let mut e = setup();
+    let svc = Principal::new(PrincipalKind::Service, "office");
+    e.grant(
+        &owner(),
+        &mfa(),
+        GrantSpec::allow(svc.clone(), &[Action::Read], ResourcePattern::exact(ResourceKind::File, "report.docx")),
+    )
+    .unwrap();
+    assert!(
+        e.authorize(&req(svc.clone(), Action::Read, Resource::new(ResourceKind::File, "report.docx")))
+            .allowed
+    );
+    assert!(
+        !e.authorize(&req(
+            svc.clone(),
+            Action::Read,
+            Resource::new(ResourceKind::File, "report.docx").in_project("p2")
+        ))
+        .allowed
+    );
+    assert!(
+        !e.authorize(&req(svc, Action::Read, Resource::new(ResourceKind::File, "report.docx").in_module("base")))
+            .allowed
+    );
+}
