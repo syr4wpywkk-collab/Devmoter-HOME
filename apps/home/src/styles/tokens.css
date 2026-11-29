@@ -1,0 +1,79 @@
+/* Design tokens, adapted from FAST's base.css palette. System font stacks only: nothing is fetched. */
+:root {
+  color-scheme: light;
+  --font-sans: system-ui, -apple-system, "Segoe UI", "Hiragino Sans", "Noto Sans JP", "Yu Gothic UI", Roboto, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", "Cascadia Code", "Noto Sans Mono", Menlo, Consolas, monospace;
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --surface-2: #f0f2f5;
+  --border: #e3e6ea;
+  --text: #15181d;
+  --text-2: #5b6370;
+  --text-3: #8a919c;
+  --accent: #2f6fed;
+  --accent-soft: #e8f0fe;
+  --accent-contrast: #ffffff;
+  --success: #1a7f4b;
+  --success-soft: #e3f4ea;
+  --warning: #9a6200;
+  --warning-soft: #fdf1dc;
+  --danger: #c0352b;
+  --danger-soft: #fbe7e5;
+  --muted-soft: #eceef1;
+  --shadow: 0 1px 2px rgb(16 24 40 / 0.05), 0 1px 3px rgb(16 24 40 / 0.06);
+  --shadow-lg: 0 12px 32px rgb(16 24 40 / 0.18);
+  --radius: 12px;
+  --radius-sm: 8px;
+  --header-h: 56px;
+  --sidebar-w: 232px;
+  --sidebar-w-collapsed: 64px;
+  --tabbar-h: 60px;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --bg: #0f1115;
+  --surface: #171a20;
+  --surface-2: #1e222a;
+  --border: #2a2f38;
+  --text: #e8eaee;
+  --text-2: #a3aab6;
+  --text-3: #737b88;
+  --accent: #6c9cff;
+  --accent-soft: #1b2a45;
+  --accent-contrast: #0b0d12;
+  --success: #4cc488;
+  --success-soft: #15301f;
+  --warning: #e5b04f;
+  --warning-soft: #34280f;
+  --danger: #f2776d;
+  --danger-soft: #3a1b19;
+  --muted-soft: #242933;
+  --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+  --shadow-lg: 0 16px 40px rgb(0 0 0 / 0.55);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --bg: #0f1115;
+    --surface: #171a20;
+    --surface-2: #1e222a;
+    --border: #2a2f38;
+    --text: #e8eaee;
+    --text-2: #a3aab6;
+    --text-3: #737b88;
+    --accent: #6c9cff;
+    --accent-soft: #1b2a45;
+    --accent-contrast: #0b0d12;
+    --success: #4cc488;
+    --success-soft: #15301f;
+    --warning: #e5b04f;
+    --warning-soft: #34280f;
+    --danger: #f2776d;
+    --danger-soft: #3a1b19;
+    --muted-soft: #242933;
+    --shadow: 0 1px 2px rgb(0 0 0 / 0.4);
+    --shadow-lg: 0 16px 40px rgb(0 0 0 / 0.55);
+  }
+}

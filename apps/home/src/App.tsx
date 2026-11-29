@@ -1,0 +1,103 @@
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { builtinModules, createModuleRegistry } from "@devmoter/module-registry";
+import { I18nProvider, useI18n } from "./i18n/I18nProvider.tsx";
+import { usePreferences } from "./hooks/usePreferences.ts";
+import { useOverview } from "./hooks/useOverview.ts";
+import { useRoute } from "./hooks/useRoute.ts";
+import { Header } from "./layouts/Header.tsx";
+import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
+import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
+import { HomePage } from "./pages/HomePage.tsx";
+import { ModulePage } from "./pages/ModulePage.tsx";
+import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
+import type { Command } from "./features/command-palette/commands.ts";
+import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
+import { deriveNotices } from "./features/notifications/notifications.ts";
+import type { Preferences } from "./hooks/preferences.ts";
+
+const registry = createModuleRegistry(builtinModules);
+
+function isTyping(target: EventTarget | null): boolean {
+  const el = target as HTMLElement | null;
+  return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
+}
+
+function Shell({ preferences, update }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void }) {
+  const { t, text } = useI18n();
+  const [route, navigate] = useRoute();
+  const overview = useOverview();
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [palette, setPalette] = useState<string | null>(null);
+  const modules = useMemo(() => registry.list(), []);
+  const toggleSidebar = useCallback(() => update({ sidebarCollapsed: !preferences.sidebarCollapsed }), [preferences.sidebarCollapsed, update]);
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      const mod = event.ctrlKey || event.metaKey;
+      if (mod && event.key.toLowerCase() === "k") {
+        event.preventDefault();
+        setPalette((open) => (open === null ? "" : null));
+      } else if (mod && event.key.toLowerCase() === "b") {
+        event.preventDefault();
+        toggleSidebar();
+      } else if (event.key === "/" && !isTyping(event.target) && palette === null) {
+        event.preventDefault();
+        setPalette("");
+      } else if (event.key === "Escape") {
+        setDrawerOpen(false);
+      }
+    };
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
+  }, [palette, toggleSidebar]);
+
+  useEffect(() => {
+    document.getElementById("dm-main")?.focus({ preventScroll: true });
+    window.scrollTo({ top: 0 });
+  }, [route]);
+
+  const commands = useMemo<Command[]>(() => {
+    const isDark = preferences.theme === "dark" || (preferences.theme === "system" && matchMedia("(prefers-color-scheme: dark)").matches);
+    return [
+      ...NAV_ITEMS.map((item) => ({ id: `nav-${item.section}`, group: "navigation" as const, label: t("palette.go", { name: t(item.label) }), icon: item.icon, run: () => navigate(item.section) })),
+      ...modules.map((m) => ({ id: `module-${m.id}`, group: "modules" as const, label: m.name, keywords: `${m.id} ${text(m.description)}`, icon: m.icon, run: () => navigate(m.nav) })),
+      ...QUICK_ACTIONS.map((a) => ({ id: `action-${a.id}`, group: "actions" as const, label: t(a.label), icon: a.icon, disabled: true, hint: t("actions.planned") })),
+      { id: "recovery", group: "actions", label: t("palette.recovery"), icon: "lifebuoy", run: () => location.assign("/recovery.html") },
+      { id: "theme", group: "preferences", label: t("palette.toggleTheme"), icon: "sun", run: () => update({ theme: isDark ? "light" : "dark" }) },
+      { id: "locale", group: "preferences", label: t("palette.toggleLanguage"), icon: "info", run: () => update({ locale: preferences.locale === "ja" ? "en" : "ja" }) },
+      { id: "sidebar", group: "preferences", label: t("palette.toggleSidebar"), icon: "sidebar", run: toggleSidebar }
+    ];
+  }, [modules, navigate, preferences.locale, preferences.theme, t, text, toggleSidebar, update]);
+
+  const notices = deriveNotices(overview.connection, overview.data, modules);
+  const routeModule = registry.byNav(route);
+
+  let page: React.ReactNode;
+  if (route === "security") page = <SecurityPage overview={overview} modules={modules} />;
+  else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} />;
+  else if (route === "projects") page = <ProjectsPage />;
+  else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
+  else if (route === "settings") page = <SettingsPage preferences={preferences} update={update} />;
+  else page = <HomePage overview={overview} modules={modules} />;
+
+  return (
+    <div className={`dm-app${preferences.sidebarCollapsed ? " is-collapsed" : ""}`}>
+      <a className="dm-skip" href="#dm-main" onClick={(e) => { e.preventDefault(); document.getElementById("dm-main")?.focus(); }}>{t("app.skip")}</a>
+      <Header connection={overview.connection} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
+      <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
+      <main id="dm-main" className="dm-main" tabIndex={-1}>{page}</main>
+      <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />
+      {palette !== null ? <CommandPalette commands={commands} initialQuery={palette} onClose={() => setPalette(null)} /> : null}
+    </div>
+  );
+}
+
+export function App() {
+  const { preferences, update } = usePreferences();
+  return (
+    <I18nProvider locale={preferences.locale}>
+      <Shell preferences={preferences} update={update} />
+    </I18nProvider>
+  );
+}
