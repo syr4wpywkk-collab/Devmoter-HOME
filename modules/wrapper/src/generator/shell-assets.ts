@@ -108,7 +108,9 @@ function render(data) {
   const table = el("table");
   const head = el("tr");
   for (const c of cols) head.append(el("th", { scope: "col" }, c));
-  table.append(el("thead")).append(head);
+  const thead = el("thead");
+  thead.append(head);
+  table.append(thead);
   const body = el("tbody");
   for (const r of rows.slice(0, 200)) {
     const tr = el("tr");
