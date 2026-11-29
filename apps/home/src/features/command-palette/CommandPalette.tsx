@@ -29,6 +29,7 @@ export function CommandPalette({ commands, initialQuery, onClose }: { commands: 
   };
 
   const onKeyDown = (event: React.KeyboardEvent) => {
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "ArrowDown") {
       event.preventDefault();
       setActive((i) => Math.min(i + 1, Math.max(enabled.length - 1, 0)));
