@@ -128,7 +128,8 @@ async function readCapped(response: Response): Promise<string | null> {
 
 /** The agent's owner-only API token (`devmoter-security serve` creates it). Never sent to the UI. */
 async function readToken(env: NodeJS.ProcessEnv): Promise<string | null> {
-  const file = env[SECURITY_TOKEN_FILE_ENV] || path.join(env.HOME || homedir(), ".devmoter", "security", "api-token");
+  const stateDir = env.DEVMOTER_SECURITY_DIR || path.join(env.HOME || homedir(), ".devmoter", "security");
+  const file = env[SECURITY_TOKEN_FILE_ENV] || path.join(stateDir, "api-token");
   try {
     const token = (await readFile(file, "utf8")).trim();
     return /^[0-9a-f]{32,128}$/.test(token) ? token : null;

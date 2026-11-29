@@ -81,6 +81,12 @@ test("agent URL must be loopback; failures are unreachable, never ok", async () 
   });
   assert.equal(String(seen), "http://127.0.0.1:8795/v1/posture");
   assert.equal(auth, `Bearer ${TOKEN}`);
+  auth = "";
+  await fetchAgentReport({ DEVMOTER_HOME_SECURITY_URL: "http://127.0.0.1:8795", DEVMOTER_SECURITY_DIR: tokenDir }, async (_url, init) => {
+    auth = init.headers.authorization ?? "";
+    return new Response("{}", { status: 200 });
+  });
+  assert.equal(auth, `Bearer ${TOKEN}`, "token follows DEVMOTER_SECURITY_DIR like the agent");
   assert.ok(ok.agent === "connected" && !JSON.stringify(ok).includes(TOKEN), "token never leaves the server");
   assert.equal(ok.agent, "connected");
 });
