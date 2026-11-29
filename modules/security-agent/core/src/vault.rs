@@ -132,6 +132,15 @@ fn entry_aad(id: &str, category: SecretCategory, generation: u32) -> Vec<u8> {
     format!("dsa-vault/v1/entry/{id}/{category:?}/{generation}").into_bytes()
 }
 
+/// At least 12 characters, counted as characters, not UTF-8 bytes.
+fn check_passphrase(p: &[u8]) -> Result<(), VaultError> {
+    let chars = std::str::from_utf8(p).map(|s| s.chars().count()).unwrap_or(p.len());
+    if chars < 12 {
+        return Err(VaultError::Crypto("passphrase must be at least 12 characters".into()));
+    }
+    Ok(())
+}
+
 const WRAP_AAD: &[u8] = b"dsa-vault/v1/data-key";
 
 fn to_key(bytes: &[u8]) -> Result<Key, VaultError> {
@@ -181,9 +190,7 @@ impl VaultFile {
     }
 
     pub fn create_with(passphrase: &[u8], m_kib: u32, t: u32) -> Result<Self, VaultError> {
-        if passphrase.len() < 12 {
-            return Err(VaultError::Crypto("passphrase must be at least 12 characters".into()));
-        }
+        check_passphrase(passphrase)?;
         let salt = crypto::random_bytes::<16>().map_err(|e| VaultError::Crypto(e.to_string()))?;
         let kdf = KdfParams {
             salt: b64e(&salt),
@@ -326,9 +333,7 @@ impl VaultFile {
     }
 
     pub fn change_passphrase(&mut self, old: &[u8], new: &[u8]) -> Result<(), VaultError> {
-        if new.len() < 12 {
-            return Err(VaultError::Crypto("passphrase must be at least 12 characters".into()));
-        }
+        check_passphrase(new)?;
         let raw = open(&*kek(old, &self.kdf)?, &self.wrapped_key, WRAP_AAD).map_err(|_| VaultError::WrongPassphrase)?;
         let salt = crypto::random_bytes::<16>().map_err(|e| VaultError::Crypto(e.to_string()))?;
         let kdf = KdfParams {
@@ -357,7 +362,10 @@ impl VaultFile {
             f.write_all(serde_json::to_string_pretty(self).map_err(std::io::Error::other)?.as_bytes())?;
             f.sync_all()?;
         }
-        std::fs::rename(tmp, path)
+        std::fs::rename(tmp, path)?;
+        #[cfg(unix)]
+        std::fs::File::open(dir)?.sync_all()?;
+        Ok(())
     }
 
     pub fn load(path: &std::path::Path) -> Result<Self, VaultError> {

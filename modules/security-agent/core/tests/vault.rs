@@ -72,6 +72,8 @@ fn wrong_passphrase_is_rejected() {
 #[test]
 fn short_passphrase_is_rejected() {
     assert!(VaultFile::create_with(b"short", 256, 1).is_err());
+    assert!(VaultFile::create_with("短いパスです".as_bytes(), 256, 1).is_err(), "6 chars, 18 bytes");
+    assert!(VaultFile::create_with("十二文字の長いパスフレーズ".as_bytes(), 256, 1).is_ok());
 }
 
 #[test]
