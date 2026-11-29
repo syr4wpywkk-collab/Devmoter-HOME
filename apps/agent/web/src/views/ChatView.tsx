@@ -1,0 +1,373 @@
+import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent } from 'react';
+import { Icon } from '../App';
+import { Markdown } from '../components/Markdown';
+import { api, ApiError, subscribeRun, type AgentEvent, type ChatMessage, type Mode, type ModeId, type ModelInventory, type SessionSummary, type Status } from '../lib/api';
+import { useI18n, type TKey } from '../lib/i18n';
+
+interface ToolItem { kind: 'tool'; id: string; tool: string; preview?: string; state: 'running' | 'ok' | 'failed'; durationMs?: number; progress?: string }
+interface SubagentItem { kind: 'subagent'; id: string; goal: string; state: 'running' | 'ok' | 'failed'; summary?: string }
+interface ApprovalItem { kind: 'approval'; requestId: string; tool: string; description: string; command?: string; choices: string[]; resolved?: { choice: string; by: 'user' | 'policy' } }
+interface NoteItem { kind: 'note'; tone: 'warn' | 'error' | 'info'; text: string }
+interface ReasoningItem { kind: 'reasoning'; text: string }
+type LiveItem = ToolItem | SubagentItem | ApprovalItem | NoteItem | ReasoningItem;
+
+interface LiveRun { runId: string; status: 'running' | 'waiting' | 'stopping' | 'completed' | 'failed' | 'cancelled'; text: string; items: LiveItem[]; inputTokens: number; outputTokens: number }
+
+const ACTIVE = new Set(['running', 'waiting', 'stopping']);
+
+/** Folds one engine event into the live run view (table-driven). */
+const REDUCERS: { [K in AgentEvent['type']]?: (r: LiveRun, e: Extract<AgentEvent, { type: K }>) => LiveRun } = {
+  'message.delta': (r, e) => ({ ...r, text: r.text + e.delta }),
+  'reasoning.summary': (r, e) => ({ ...r, items: [...r.items, { kind: 'reasoning', text: e.text }] }),
+  'tool.started': (r, e) => ({ ...r, items: [...r.items, { kind: 'tool', id: e.toolCallId, tool: e.tool, preview: e.preview, state: 'running' }] }),
+  'tool.progress': (r, e) => ({ ...r, items: r.items.map((i) => (i.kind === 'tool' && i.id === e.toolCallId ? { ...i, progress: e.text } : i)) }),
+  'tool.completed': (r, e) => ({ ...r, items: r.items.map((i) => (i.kind === 'tool' && i.id === e.toolCallId ? { ...i, state: e.ok ? 'ok' : 'failed', durationMs: e.durationMs } : i)) }),
+  'subagent.start': (r, e) => ({ ...r, items: [...r.items, { kind: 'subagent', id: e.id, goal: e.goal, state: 'running' }] }),
+  'subagent.complete': (r, e) => ({ ...r, items: r.items.map((i) => (i.kind === 'subagent' && i.id === e.id ? { ...i, state: e.ok ? 'ok' : 'failed', summary: e.summary } : i)) }),
+  'approval.request': (r, e) => ({ ...r, status: 'waiting', items: [...r.items, { kind: 'approval', requestId: e.requestId, tool: e.tool, description: e.description, command: e.command, choices: e.choices }] }),
+  'approval.resolved': (r, e) => ({
+    ...r,
+    status: r.status === 'waiting' ? 'running' : r.status,
+    items: r.items.map((i) => (i.kind === 'approval' && i.requestId === e.requestId ? { ...i, resolved: { choice: e.choice, by: e.by } } : i)),
+  }),
+  usage: (r, e) => ({ ...r, inputTokens: e.inputTokens, outputTokens: e.outputTokens }),
+  'policy.violation': (r, e) => ({ ...r, items: [...r.items, { kind: 'note', tone: 'warn', text: `${e.code}: ${e.message}` }] }),
+  'run.completed': (r, e) => ({ ...r, status: 'completed', text: r.text || e.output || '' }),
+  'run.failed': (r, e) => ({ ...r, status: 'failed', items: [...r.items, { kind: 'note', tone: 'error', text: e.error }] }),
+  'run.cancelled': (r) => ({ ...r, status: 'cancelled' }),
+};
+
+function reduce(run: LiveRun, e: AgentEvent): LiveRun {
+  const fn = REDUCERS[e.type] as ((r: LiveRun, ev: AgentEvent) => LiveRun) | undefined;
+  return fn ? fn(run, e) : run;
+}
+
+function fmtCost(inv: ModelInventory | null, model: string, provider: string, input: number, output: number): string | null {
+  const m = inv?.models.find((x) => x.model === model && x.provider === provider);
+  if (!m || m.inputPrice === null || m.outputPrice === null) return null;
+  return `$${((input * m.inputPrice + output * m.outputPrice) / 1_000_000).toFixed(4)}`;
+}
+
+export function ChatView({ status }: { status: Status | null }) {
+  const { t } = useI18n();
+  const caps = status?.engine.capabilities;
+  const [sessions, setSessions] = useState<SessionSummary[]>([]);
+  const [query, setQuery] = useState('');
+  const [activeId, setActiveId] = useState<string | null>(() => location.hash.split('/')[2] ?? null);
+  const [messages, setMessages] = useState<ChatMessage[]>([]);
+  const [modes, setModes] = useState<Mode[]>([]);
+  const [mode, setMode] = useState<ModeId>(status?.settings.defaultMode ?? 'chat');
+  const [inventory, setInventory] = useState<ModelInventory | null>(null);
+  const [modelKey, setModelKey] = useState('');
+  const [effort, setEffort] = useState('');
+  const [draft, setDraft] = useState('');
+  const [live, setLive] = useState<LiveRun | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [listOpen, setListOpen] = useState(false);
+  const unsub = useRef<(() => void) | null>(null);
+  const searchRef = useRef<HTMLInputElement>(null);
+  const inputRef = useRef<HTMLTextAreaElement>(null);
+  const endRef = useRef<HTMLDivElement>(null);
+  const activeRef = useRef(activeId);
+  activeRef.current = activeId;
+
+  const loadSessions = useCallback((q = query) => {
+    api.sessions(q || undefined).then(setSessions).catch((e: Error) => setError(e.message));
+  }, [query]);
+
+  useEffect(() => {
+    api.modes().then(setModes).catch(() => {});
+    api.models().then((inv) => {
+      setInventory(inv);
+      if (inv.current.model) setModelKey(`${inv.current.provider}::${inv.current.model}`);
+    }).catch(() => {});
+  }, []);
+  useEffect(() => {
+    const id = setTimeout(() => loadSessions(query), 200);
+    return () => clearTimeout(id);
+  }, [query, loadSessions]);
+
+  const openSession = useCallback(async (id: string | null) => {
+    unsub.current?.();
+    setLive(null);
+    setActiveId(id);
+    setListOpen(false);
+    history.replaceState(null, '', id ? `#/chat/${encodeURIComponent(id)}` : '#/chat');
+    if (!id) return setMessages([]);
+    try {
+      setMessages(await api.messages(id));
+      const running = (await api.runs()).find((r) => r.sessionId === id && ['running', 'waiting_for_approval', 'stopping'].includes(r.status));
+      if (running) attach(running.runId, id);
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    if (activeId) void openSession(activeId);
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+  useEffect(() => () => unsub.current?.(), []);
+  useEffect(() => {
+    endRef.current?.scrollIntoView({ block: 'end' });
+  }, [messages, live?.text, live?.items.length]);
+
+  const attach = (runId: string, sessionId: string) => {
+    unsub.current?.();
+    setLive({ runId, status: 'running', text: '', items: [], inputTokens: 0, outputTokens: 0 });
+    unsub.current = subscribeRun(
+      runId,
+      (e) => setLive((r) => (r && r.runId === runId ? reduce(r, e) : r)),
+      () => {
+        if (activeRef.current !== sessionId) return;
+        api.messages(sessionId).then((m) => {
+          if (activeRef.current !== sessionId) return;
+          setMessages(m);
+          setLive((r) => (r && r.runId === runId && (r.items.length > 0 || r.status !== 'completed') ? { ...r, text: '' } : null));
+        }).catch(() => {});
+        loadSessions();
+      },
+    );
+  };
+
+  const [provider, model] = modelKey ? modelKey.split('::') : ['', ''];
+  const selectedModel = inventory?.models.find((m) => m.provider === provider && m.model === model);
+  const externalBlocked = !!selectedModel?.external && !status?.settings.allowExternalAi;
+  const busy = !!live && ACTIVE.has(live.status);
+
+  const send = async (text = draft) => {
+    const input = text.trim();
+    if (!input || busy) return;
+    setError(null);
+    try {
+      let sessionId = activeId;
+      if (!sessionId) {
+        const s = await api.createSession();
+        sessionId = s.id;
+        setActiveId(s.id);
+        history.replaceState(null, '', `#/chat/${encodeURIComponent(s.id)}`);
+      }
+      setMessages((m) => [...m, { id: `local-${Date.now()}`, role: 'user', content: input, createdAt: Date.now() }]);
+      setDraft('');
+      const run = await api.startRun({
+        sessionId, input, mode,
+        ...(model ? { model, provider } : {}),
+        ...(effort && selectedModel?.reasoning ? { reasoningEffort: effort } : {}),
+      });
+      attach(run.runId, sessionId);
+      loadSessions();
+    } catch (e) {
+      setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+    }
+  };
+
+  const stop = () => {
+    if (live && busy) void api.stop(live.runId).then(() => setLive((r) => (r ? { ...r, status: 'stopping' } : r)));
+  };
+
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const mod = e.metaKey || e.ctrlKey;
+      if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
+        e.preventDefault();
+        void openSession(null);
+        inputRef.current?.focus();
+      } else if (mod && e.key.toLowerCase() === 'k') {
+        e.preventDefault();
+        setListOpen(true);
+        searchRef.current?.focus();
+      } else if (e.key === 'Escape' && busy) {
+        stop();
+      }
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  });
+
+  const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+      e.preventDefault();
+      void send();
+    }
+  };
+
+  const lastUser = useMemo(() => [...messages].reverse().find((m) => m.role === 'user'), [messages]);
+  const active = sessions.find((s) => s.id === activeId);
+
+  const rename = async () => {
+    if (!active) return;
+    const title = prompt(t('chat.rename'), active.title ?? '');
+    if (title?.trim()) {
+      await api.rename(active.id, title.trim());
+      loadSessions();
+    }
+  };
+  const remove = async () => {
+    if (!active || !confirm(t('chat.deleteConfirm'))) return;
+    await api.remove(active.id);
+    await openSession(null);
+    loadSessions();
+  };
+  const fork = async () => {
+    if (!activeId) return;
+    const s = await api.fork(activeId);
+    loadSessions();
+    await openSession(s.id);
+  };
+
+  const statusKey = live ? ({ running: 'run.running', waiting: 'run.waiting', stopping: 'run.stopping', completed: 'run.completed', failed: 'run.failed', cancelled: 'run.cancelled' } as const)[live.status] : null;
+  const cost = live ? fmtCost(inventory, model, provider, live.inputTokens, live.outputTokens) : null;
+
+  return (
+    <div className={`chat ${listOpen ? 'list-open' : ''}`}>
+      <section className="session-list" aria-label={t('chat.search')}>
+        <div className="session-tools">
+          <button className="btn primary block" onClick={() => void openSession(null)} title="Ctrl+Shift+O">
+            <Icon d="M12 5v14M5 12h14" /> {t('chat.new')}
+          </button>
+          <input ref={searchRef} type="search" placeholder={t('chat.search')} aria-label={t('chat.search')} value={query} onChange={(e) => setQuery(e.target.value)} />
+        </div>
+        <ul>
+          {sessions.length === 0 && <li className="muted pad">{t('chat.noSessions')}</li>}
+          {sessions.map((s) => (
+            <li key={s.id}>
+              <button className={s.id === activeId ? 'session active' : 'session'} onClick={() => void openSession(s.id)} aria-current={s.id === activeId}>
+                <span className="title">{s.parentId && '↳ '}{s.title || s.id}</span>
+                <span className="meta">{s.updatedAt ? new Date(s.updatedAt).toLocaleString() : ''}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </section>
+      <section className="conversation">
+        <div className="conv-head">
+          <button className="icon-btn list-toggle" onClick={() => setListOpen((v) => !v)} aria-label={t('chat.search')}><Icon d="M4 6h16M4 12h10M4 18h7" /></button>
+          <span className="conv-title">{active?.title || (activeId ? activeId : t('chat.new'))}</span>
+          <div className="spacer" />
+          {statusKey && <span className={`pill run-${live!.status}`} role="status">{t(statusKey)}</span>}
+          {activeId && caps?.fork && <button className="btn ghost sm" onClick={() => void fork()}>{t('chat.fork')}</button>}
+          {active && <button className="btn ghost sm" onClick={() => void rename()}>{t('chat.rename')}</button>}
+          {active && <button className="btn ghost sm danger" onClick={() => void remove()}>{t('chat.delete')}</button>}
+        </div>
+        <div className="messages" aria-live="polite">
+          {messages.length === 0 && !live && <p className="empty">{t('chat.empty')}</p>}
+          {messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => (
+            <article key={m.id} className={`msg ${m.role}`}>
+              {m.role === 'assistant' ? <Markdown text={m.content} /> : <p className="plain">{m.content}</p>}
+              <div className="msg-actions">
+                <button className="link" onClick={() => void navigator.clipboard?.writeText(m.content)}>{t('chat.copy')}</button>
+                {m.role === 'user' && m === lastUser && !busy && <button className="link" onClick={() => { setDraft(m.content); inputRef.current?.focus(); }}>{t('chat.edit')}</button>}
+                {m.role === 'user' && m === lastUser && !busy && <button className="link" onClick={() => void send(m.content)}>{t('chat.regenerate')}</button>}
+              </div>
+            </article>
+          ))}
+          {live && (
+            <article className="msg assistant live">
+              {live.items.map((it, i) => <LiveItemView key={i} item={it} runId={live.runId} />)}
+              {live.text && <Markdown text={live.text} />}
+              {busy && !live.text && <span className="typing" aria-label={t('run.running')}><i /><i /><i /></span>}
+            </article>
+          )}
+          <div ref={endRef} />
+        </div>
+        {error && <div className="banner error" role="alert">{error}<button className="link" onClick={() => setError(null)}>{t('common.close')}</button></div>}
+        {externalBlocked && <div className="banner warn" role="status">{t('chat.externalBlocked')}</div>}
+        <div className="composer">
+          <div className="composer-opts">
+            <label>
+              <span className="sr-only">{t('chat.mode')}</span>
+              <select aria-label={t('chat.mode')} value={mode} onChange={(e) => setMode(e.target.value as ModeId)}>
+                {modes.map((m) => <option key={m.id} value={m.id} disabled={!m.available}>{t(`mode.${m.id}` as TKey)}{m.available ? '' : ` — ${t('status.notConnected')}`}</option>)}
+              </select>
+            </label>
+            <label>
+              <span className="sr-only">{t('chat.model')}</span>
+              <select aria-label={t('chat.model')} value={modelKey} onChange={(e) => setModelKey(e.target.value)} disabled={!caps?.modelSelection}>
+                {inventory?.models.map((m) => (
+                  <option key={`${m.provider}::${m.model}`} value={`${m.provider}::${m.model}`}>
+                    {m.model} · {m.providerLabel}{m.external ? ` · ${t('chat.external')}` : ''}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label title={selectedModel?.reasoning ? '' : t('chat.reasoningUnsupported')}>
+              <span className="sr-only">{t('chat.reasoning')}</span>
+              <select aria-label={t('chat.reasoning')} value={effort} onChange={(e) => setEffort(e.target.value)} disabled={!selectedModel?.reasoning || !caps?.reasoningOptions}>
+                <option value="">{t('chat.reasoning')}: {t('chat.reasoningDefault')}</option>
+                <option value="low">low</option><option value="medium">medium</option><option value="high">high</option>
+              </select>
+            </label>
+            <div className="spacer" />
+            <span className="usage" title={t('chat.tokens')}>
+              {t('chat.tokens')}: {live ? `${live.inputTokens.toLocaleString()} / ${live.outputTokens.toLocaleString()}` : '—'}
+              {' · '}{t('chat.cost')}: {cost ?? t('chat.costUnknown')}
+              {' · '}{t('chat.context')}: {selectedModel?.contextWindow ? selectedModel.contextWindow.toLocaleString() : t('chat.contextUnknown')}
+            </span>
+          </div>
+          <div className="composer-row">
+            <button className="icon-btn" disabled title={t('chat.attach')} aria-label={t('chat.attach')}><Icon d="M16 8l-7 7a3 3 0 0 1-4-4l8-8a5 5 0 0 1 7 7l-8 8" /></button>
+            <textarea ref={inputRef} rows={1} value={draft} placeholder={t('chat.placeholder')} aria-label={t('chat.placeholder')} onChange={(e) => setDraft(e.target.value)} onKeyDown={onComposerKey} />
+            {busy ? (
+              <>
+                <button className="icon-btn" disabled title={t('chat.pause')} aria-label={t('chat.pause')}><Icon d="M9 5v14M15 5v14" /></button>
+                <button className="btn danger" onClick={stop} title="Esc">{t('chat.stop')}</button>
+              </>
+            ) : (
+              <button className="btn primary" onClick={() => void send()} disabled={!draft.trim() || externalBlocked}>{t('chat.send')}</button>
+            )}
+          </div>
+        </div>
+      </section>
+    </div>
+  );
+}
+
+function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
+  const { t } = useI18n();
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  if (item.kind === 'tool') {
+    return (
+      <div className={`event tool ${item.state}`}>
+        <Icon d="M14 6a4 4 0 0 0-5 5l-6 6 3 3 6-6a4 4 0 0 0 5-5l-2 2-3-3z" size={14} />
+        <code>{item.tool}</code>
+        {item.preview && <span className="preview">{item.preview}</span>}
+        <span className="state">{t(`tool.${item.state}` as TKey)}{item.durationMs !== undefined ? ` · ${item.durationMs}ms` : ''}</span>
+      </div>
+    );
+  }
+  if (item.kind === 'subagent') {
+    return <div className={`event tool ${item.state}`}><strong>{t('subagent')}</strong> <span className="preview">{item.goal}</span> <span className="state">{t(`tool.${item.state}` as TKey)}</span></div>;
+  }
+  if (item.kind === 'reasoning') return <details className="event reasoning"><summary>{t('reasoning.summary')}</summary><p>{item.text}</p></details>;
+  if (item.kind === 'note') return <div className={`event note ${item.tone}`} role={item.tone === 'error' ? 'alert' : 'status'}>{item.tone === 'warn' ? `${t('policy.violation')} — ` : ''}{item.text}</div>;
+  const respond = async (choice: string) => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.approve(runId, item.requestId, choice);
+    } catch (e) {
+      setErr(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <div className="event approval" role="group" aria-label={t('approval.title')}>
+      <strong>{t('approval.title')}</strong> <code>{item.tool}</code>
+      <p>{item.description}</p>
+      {item.command && <pre><code>{item.command}</code></pre>}
+      {item.resolved ? (
+        <p className="muted">{item.resolved.by === 'policy' ? t('approval.byPolicy') : t(`approval.${item.resolved.choice}` as TKey) ?? item.resolved.choice}</p>
+      ) : (
+        <div className="row">
+          {item.choices.map((c) => (
+            <button key={c} className={`btn sm ${c === 'deny' ? 'danger' : 'primary'}`} disabled={busy} onClick={() => void respond(c)}>{t(`approval.${c}` as TKey) ?? c}</button>
+          ))}
+        </div>
+      )}
+      {err && <p className="error" role="alert">{err}</p>}
+    </div>
+  );
+}

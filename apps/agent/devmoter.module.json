@@ -1,0 +1,110 @@
+{
+  "$comment": "HOME Module Registry entry for DevMoter Agent. HOME reads this to link, embed status and show notices; it grants HOME no control over runs.",
+  "id": "agent",
+  "name": {
+    "ja": "DevMoter Agent",
+    "en": "DevMoter Agent"
+  },
+  "description": {
+    "ja": "Hermes Agent を実行エンジンとする DevMoter の自律型AIエージェント",
+    "en": "DevMoter's autonomous AI agent, running on the Hermes Agent engine"
+  },
+  "version": "0.1.0",
+  "path": "apps/agent",
+  "entry": {
+    "ui": "http://127.0.0.1:8650/",
+    "health": "http://127.0.0.1:8650/healthz"
+  },
+  "home": {
+    "nav": {
+      "label": {
+        "ja": "エージェント",
+        "en": "Agent"
+      },
+      "icon": "agent",
+      "href": "http://127.0.0.1:8650/#/chat"
+    },
+    "summary": {
+      "endpoint": "/api/home/summary",
+      "auth": "agent-session",
+      "fields": [
+        "state",
+        "engine",
+        "security",
+        "runs",
+        "notices"
+      ]
+    },
+    "theme": {
+      "storageKey": "devmoter.theme",
+      "values": [
+        "system",
+        "light",
+        "dark"
+      ]
+    },
+    "language": {
+      "storageKey": "devmoter.lang",
+      "values": [
+        "ja",
+        "en"
+      ]
+    }
+  },
+  "boundary": {
+    "process": "separate",
+    "auth": "own access token",
+    "network": "loopback only by default",
+    "telemetry": false
+  },
+  "upstream": {
+    "module": "modules/devagent",
+    "license": "MIT",
+    "copyright": "Nous Research"
+  },
+  "registry": {
+    "$comment": "Fields for packages/module-registry ModuleDefinition (feat/home-dashboard); the devagent entry should point here once HOME lands on main.",
+    "id": "devagent",
+    "name": "DevMoter Agent",
+    "nav": "agent",
+    "icon": "agent",
+    "directory": "apps/agent",
+    "kind": "service",
+    "versionSource": {
+      "type": "package-json",
+      "file": "package.json"
+    },
+    "health": {
+      "urlEnv": "DEVMOTER_HOME_AGENT_URL",
+      "path": "/healthz",
+      "versionField": "version",
+      "openPath": "/"
+    },
+    "startHint": {
+      "cwd": "apps/agent",
+      "command": "npm ci && npm run build && npm start"
+    },
+    "capabilities": [
+      {
+        "id": "agent-runs",
+        "status": "available"
+      },
+      {
+        "id": "sessions",
+        "status": "available"
+      },
+      {
+        "id": "approvals",
+        "status": "available"
+      },
+      {
+        "id": "automations",
+        "status": "planned"
+      },
+      {
+        "id": "decide",
+        "status": "planned"
+      }
+    ]
+  }
+}
