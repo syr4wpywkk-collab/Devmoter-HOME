@@ -1,5 +1,6 @@
 import http from "node:http";
 import net from "node:net";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 import { spawn, type ChildProcess } from "node:child_process";
@@ -74,9 +75,14 @@ export class LocalDeployer {
     return [...this.instances.keys()].map((id) => this.get(id)).filter((r): r is RunningApp => r !== null);
   }
 
-  private async allocatePort(): Promise<number> {
+  /** Each app starts probing at a port derived from its id, so an installed PWA keeps its origin across restarts. */
+  private async allocatePort(appId: string): Promise<number> {
     const used = new Set([...this.instances.values()].map((i) => i.port));
-    for (let port = this.options.portRange[0]; port <= this.options.portRange[1]; port++) {
+    const [low, high] = this.options.portRange;
+    const size = high - low + 1;
+    const offset = createHash("sha256").update(appId).digest().readUInt32BE(0) % size;
+    for (let i = 0; i < size; i++) {
+      const port = low + ((offset + i) % size);
       if (!used.has(port) && (await portFree(port))) return port;
     }
     throw new DeployRefusedError("no free local port in the configured range");
@@ -85,7 +91,7 @@ export class LocalDeployer {
   async start(manifest: ApplicationManifest, sourceDir: string, dataDir: string, logFile: string, secretEnv: Record<string, string>): Promise<RunningApp> {
     if (this.get(manifest.id)) throw new DeployRefusedError("already running");
     if (manifest.deploy.host !== "127.0.0.1" || manifest.network.exposure !== "loopback") throw new DeployRefusedError("only loopback deployment is supported; external publication is not available");
-    const port = await this.allocatePort();
+    const port = await this.allocatePort(manifest.id);
     const instance = manifest.backend.framework === "none"
       ? await this.startStatic(manifest.id, port, sourceDir, logFile)
       : await this.startSandboxed(manifest.id, port, sourceDir, dataDir, logFile, secretEnv);
