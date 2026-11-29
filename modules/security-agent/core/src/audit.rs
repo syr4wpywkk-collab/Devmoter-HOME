@@ -164,10 +164,39 @@ impl AuditLog {
             last_hash: GENESIS.into(),
             next_seq: 0,
         };
-        let report = log.verify()?;
-        log.last_hash = report.last_hash;
-        log.next_seq = log.last_seq()?.map(|s| s + 1).unwrap_or(0);
+        log.verify()?;
+        log.refresh_tail()?;
         Ok(log)
+    }
+
+    /// Exclusive lock shared by every process appending to this log.
+    fn lock(&self) -> Result<File, AuditError> {
+        let p = self.dir.join("audit.lock");
+        let f = OpenOptions::new().create(true).truncate(false).write(true).open(&p)?;
+        restrict_file(&p)?;
+        f.lock()?;
+        Ok(f)
+    }
+
+    /// Re-read the chain head from disk; another process may have appended.
+    fn refresh_tail(&mut self) -> Result<(), AuditError> {
+        let anchor = self.anchor()?;
+        let mut head = anchor
+            .last_pruned_seq
+            .map(|s| (s, anchor.last_pruned_hash.clone().unwrap_or_else(|| GENESIS.into())));
+        for seg in self.segments()?.iter().rev() {
+            if let Some(ev) = read_segment(seg)?.pop() {
+                if head.as_ref().is_none_or(|(s, _)| ev.seq > *s) {
+                    head = Some((ev.seq, ev.hash));
+                }
+                break;
+            }
+        }
+        (self.next_seq, self.last_hash) = match head {
+            Some((s, h)) => (s + 1, h),
+            None => (0, GENESIS.into()),
+        };
+        Ok(())
     }
 
     fn anchor_path(&self) -> PathBuf {
@@ -199,22 +228,9 @@ impl AuditLog {
         Ok(segs)
     }
 
-    fn last_seq(&self) -> Result<Option<u64>, AuditError> {
-        let mut last = self.anchor()?.last_pruned_seq;
-        for seg in self.segments()? {
-            for line in BufReader::new(File::open(&seg)?).lines() {
-                let ev: AuditEvent = serde_json::from_str(&line?).map_err(|e| AuditError::Corrupt {
-                    segment: seg.display().to_string(),
-                    line: 0,
-                    reason: e.to_string(),
-                })?;
-                last = Some(ev.seq);
-            }
-        }
-        Ok(last)
-    }
-
     pub fn append(&mut self, mut record: AuditRecord, now: u64) -> Result<AuditEvent, AuditError> {
+        let _lock = self.lock()?;
+        self.refresh_tail()?;
         let redacted = redact_record(&mut record);
         let mut ev = AuditEvent {
             event_id: crypto::random_id("evt").map_err(|_| AuditError::Random)?,
@@ -295,6 +311,14 @@ impl AuditLog {
                     reason: reason.into(),
                 };
                 let ev: AuditEvent = serde_json::from_str(&line).map_err(|e| corrupt(&e.to_string()))?;
+                // Left over from a prune interrupted between the anchor
+                // update and the segment removal; the anchor covers it.
+                if anchor.last_pruned_seq.is_some_and(|s| ev.seq <= s) {
+                    if Some(ev.seq) == anchor.last_pruned_seq && anchor.last_pruned_hash.as_deref() != Some(ev.hash.as_str()) {
+                        return Err(corrupt("does not match anchor"));
+                    }
+                    continue;
+                }
                 if ev.prev_hash != prev {
                     return Err(corrupt("prev_hash does not link"));
                 }

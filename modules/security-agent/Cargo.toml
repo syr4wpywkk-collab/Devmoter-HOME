@@ -4,7 +4,7 @@ members = ["core", "recovery-cli"]
 
 [workspace.package]
 edition = "2021"
-rust-version = "1.82"
+rust-version = "1.89"
 publish = false
 
 [workspace.dependencies]

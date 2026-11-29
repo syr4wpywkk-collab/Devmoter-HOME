@@ -956,3 +956,46 @@ fn awaiting_human_before_confirmation_does_not_unlock_countermeasures() {
     }
     assert!(countermeasures::authorize(Countermeasure::RevokeSession, &inc, &sec, None, false).is_ok());
 }
+
+#[test]
+fn audit_survives_concurrent_writers_and_interrupted_prune() {
+    let dir = std::env::temp_dir().join(format!("dsa-audit-{}", dsa_core::crypto::random_id("t").unwrap()));
+    let mut a = AuditLog::open(&dir, None, Limits::default()).unwrap();
+    let mut b = AuditLog::open(&dir, None, Limits::default()).unwrap();
+    for i in 0..4 {
+        a.append(record("a", &format!("{i}")), T0 + i).unwrap();
+        b.append(record("b", &format!("{i}")), T0 + i).unwrap();
+    }
+    assert_eq!(a.verify().unwrap().events, 8);
+    std::fs::remove_dir_all(&dir).unwrap();
+
+    let dir = std::env::temp_dir().join(format!("dsa-audit-{}", dsa_core::crypto::random_id("t").unwrap()));
+    let limits = Limits {
+        segment_bytes: 600,
+        max_segments: 100,
+        retention_ms: u64::MAX,
+    };
+    let mut log = AuditLog::open(&dir, None, limits).unwrap();
+    for i in 0..10 {
+        log.append(record("read", &format!("n{i}")), T0 + i).unwrap();
+    }
+    let mut segs: Vec<_> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .filter(|p| p.extension().is_some_and(|x| x == "jsonl"))
+        .collect();
+    segs.sort();
+    assert!(segs.len() >= 2);
+    let first = std::fs::read_to_string(&segs[0]).unwrap();
+    let last: serde_json::Value = serde_json::from_str(first.lines().last().unwrap()).unwrap();
+    std::fs::write(
+        dir.join("anchor.json"),
+        serde_json::json!({"last_pruned_hash": last["hash"], "last_pruned_seq": last["seq"]}).to_string(),
+    )
+    .unwrap();
+    drop(log);
+    let mut log = AuditLog::open(&dir, None, limits).expect("reopens after interrupted prune");
+    log.append(record("read", "after"), T0 + 50).unwrap();
+    assert!(log.verify().is_ok());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
