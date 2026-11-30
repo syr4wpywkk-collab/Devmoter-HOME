@@ -9,7 +9,7 @@
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
+use devmoter_security::{defense_cli, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -42,7 +42,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
         adapters::crowdsec(&System, &root),
     ];
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
-    scans.extend(supply::scan(&root, &state_dir()));
+    scans.extend(supply::scan(&root, &state_dir(), now_ms()));
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),
@@ -106,9 +106,36 @@ fn save_audited(path: &std::path::Path, bytes: &[u8], resource: String, operatio
     Ok(())
 }
 
-const SUPPLY_USAGE: &str = "supply (list | sbom [--out FILE] | diff | approve) [--root DIR]";
+const SUPPLY_USAGE: &str = "supply (list | sbom [--out FILE] | diff | approve) [--root DIR] | supply osv (import PATH | status)";
 
 fn supply_cli(args: &[String]) -> Result<(), String> {
+    if args.get(1).map(String::as_str) == Some("osv") {
+        let state = state_dir();
+        return match (args.get(2).map(String::as_str), args.get(3)) {
+            (Some("import"), Some(src)) => {
+                std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+                let (kept, ignored) = osv::import(std::path::Path::new(src), &state, now_ms(), |kept, ignored| {
+                    audit_append("supply:osv".into(), "supply_osv_import", format!("{kept} records imported, {ignored} ignored"))
+                })?;
+                println!("imported {kept} OSV records ({ignored} ignored: not npm/crates.io or not OSV)");
+                Ok(())
+            }
+            (Some("status"), _) => match osv::load_meta(&state)? {
+                Some(m) => {
+                    let stale = now_ms().saturating_sub(m.imported_at_ms) > osv::STALE_AFTER_MS;
+                    println!(
+                        "{} records, imported {}{}",
+                        m.records,
+                        supply::rfc3339(m.imported_at_ms),
+                        if stale { " (stale)" } else { "" }
+                    );
+                    Ok(())
+                }
+                None => Err("no local OSV database; run `supply osv import PATH`".into()),
+            },
+            _ => Err(format!("usage: {SUPPLY_USAGE}")),
+        };
+    }
     let root = flag(args, "--root").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
     let inv = supply::inventory(&root);

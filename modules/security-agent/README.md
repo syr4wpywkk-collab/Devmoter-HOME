@@ -221,7 +221,13 @@ passkeys off (503) without affecting passwords.
 - `supply.dependencies`: every `ecosystem:name@version` not in the approved set (medium).
   `not_scanned` until `devmoter-security supply approve` records the set (audited).
 
-An unreadable lockfile or policy makes the scan `failed`, never clean. `supply list` prints
+- `supply.vulnerabilities`: components matched against a local OSV database (versions and
+  `SEMVER`/`ECOSYSTEM` ranges; severity from the GHSA rating, `MAL-` records are critical).
+  The Agent never downloads it: fetch e.g. `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip`
+  and `crates.io/all.zip` yourself, extract them, and run `supply osv import DIR` (replaces the
+  database, audited). `not_scanned` without a database, `stale` once it is older than 30 days.
+
+An unreadable lockfile, policy or OSV record makes the scan `failed`, never clean. `supply list` prints
 the inventory, `supply sbom [--out FILE]` writes a CycloneDX 1.5 SBOM (purl, SHA-512/SHA-256
 from the lockfile, license expression) and `supply diff` shows what was added or removed
 since the last approval. Nothing is fetched or sent.
