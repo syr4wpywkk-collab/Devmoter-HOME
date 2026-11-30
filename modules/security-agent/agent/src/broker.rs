@@ -116,6 +116,48 @@ fn audit(dir: Option<&Path>, actor: &Principal, operation: &str, resource: &str,
 /// Every occurrence of every value (overlapping ones too) is found in the original text and
 /// each covered run becomes one `[REDACTED]`, so no part of a value survives and an inserted
 /// marker is never matched again.
+/// The shapes a destination might echo a value back in: as sent, JSON-escaped, percent-encoded,
+/// hex, and base64 (standard and URL-safe, at each of the three byte alignments, so a value
+/// encoded inside a longer string such as `Bearer <value>` is still found). Shorter shapes than
+/// the value itself are dropped so that ordinary text is not mistaken for one.
+fn echo_forms(value: &str) -> Vec<String> {
+    use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
+    use base64::Engine;
+    let b = value.as_bytes();
+    let mut forms = vec![value.to_string()];
+    let json = serde_json::to_string(value).unwrap_or_default();
+    let json = json[1..json.len().saturating_sub(1).max(1)].to_string();
+    forms.push(json.replace('/', "\\/"));
+    forms.push(json);
+    for upper in [false, true] {
+        let hex = |x: u8| if upper { format!("{x:02X}") } else { format!("{x:02x}") };
+        forms.push(b.iter().map(|&x| hex(x)).collect());
+        forms.push(b.iter().map(|&x| format!("%{}", hex(x))).collect());
+        forms.push(b.iter().map(|&x| format!("\\u00{}", hex(x))).collect());
+        forms.push(
+            b.iter()
+                .map(|&x| if x.is_ascii_alphanumeric() || b"-._~".contains(&x) { (x as char).to_string() } else { format!("%{}", hex(x)) })
+                .collect(),
+        );
+    }
+    for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
+        for lead in 0..3 {
+            let mut shifted = vec![0u8; lead];
+            shifted.extend_from_slice(b);
+            let enc = engine.encode(&shifted);
+            let start = [0, 2, 3][lead];
+            let end = (lead + b.len()) * 8 / 6;
+            if end > start {
+                forms.push(enc[start..end].to_string());
+            }
+        }
+    }
+    forms.retain(|f| f.len() >= value.len().min(8) && !f.is_empty());
+    forms.sort();
+    forms.dedup();
+    forms
+}
+
 fn redact_values(text: &str, values: &[&str]) -> String {
     let mut covered = vec![false; text.len()];
     for v in values.iter().filter(|v| !v.is_empty()) {
@@ -409,6 +451,10 @@ pub fn send(o: &Outbound) -> SendResult {
         Ok(r) | Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => return Err(t.kind().to_string()),
     };
+    // A compressed answer cannot be checked for the value, so none is relayed.
+    if resp.header("content-encoding").is_some_and(|e| !e.trim().eq_ignore_ascii_case("identity")) {
+        return Err("compressed response".into());
+    }
     let (status, ct) = (resp.status(), resp.header("content-type").unwrap_or("application/octet-stream").to_string());
     let mut body = Vec::new();
     std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), MAX_FORWARD_BODY as u64 + 1), &mut body).map_err(|e| e.to_string())?;
@@ -536,6 +582,7 @@ pub fn forward(
         .filter(|(k, _)| FORWARD_HEADERS.iter().any(|f| k.eq_ignore_ascii_case(f)))
         .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
         .collect();
+    out.push(("accept-encoding".into(), "identity".into()));
     out.push((inject.header().into(), inject.header_value(text)));
     let o = Outbound {
         method,
@@ -550,11 +597,18 @@ pub fn forward(
         Ok(r) => r,
         Err(e) => return deny(502, "upstream-unreachable", &format!("{method} {route} to {dest}: {e}")),
     };
+    let forms = echo_forms(text);
+    let forms: Vec<&str> = forms.iter().map(String::as_str).collect();
+    let carries = |hay: &[u8]| forms.iter().any(|f| hay.windows(f.len()).any(|w| w.eq_ignore_ascii_case(f.as_bytes())));
     let body = match std::str::from_utf8(&body) {
-        Ok(t) => redact_values(t, &[text]).into_bytes(),
-        Err(_) if body.windows(text.len().max(1)).any(|w| w == text.as_bytes()) => {
-            return deny(502, "upstream-echoed-secret", "binary response carried the value")
+        Ok(t) => {
+            let scrubbed = redact_values(t, &forms);
+            if carries(scrubbed.as_bytes()) {
+                return deny(502, "upstream-echoed-secret", "response carried the value in a shape that could not be scrubbed");
+            }
+            scrubbed.into_bytes()
         }
+        Err(_) if carries(&body) => return deny(502, "upstream-echoed-secret", "binary response carried the value"),
         Err(_) => body,
     };
     audit(
@@ -567,7 +621,7 @@ pub fn forward(
     );
     Forwarded {
         status,
-        content_type: if ct.contains(text) { "application/octet-stream".into() } else { ct },
+        content_type: if carries(ct.as_bytes()) { "application/octet-stream".into() } else { ct },
         body,
     }
 }
@@ -684,7 +738,34 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
 
 #[cfg(test)]
 mod tests {
-    use super::redact_values;
+    use super::{echo_forms, redact_values};
+
+    #[test]
+    fn escaped_and_encoded_echoes_are_found() {
+        use base64::engine::general_purpose::{STANDARD, URL_SAFE};
+        use base64::Engine;
+        let v = "sk-test/ABC+def=123\"q";
+        let forms = echo_forms(v);
+        let refs: Vec<&str> = forms.iter().map(String::as_str).collect();
+        let hex: String = v.bytes().map(|b| format!("{b:02x}")).collect();
+        let pct: String = v.bytes().map(|b| format!("%{b:02X}")).collect();
+        let json = serde_json::to_string(v).unwrap();
+        for echoed in [
+            json.clone(),
+            json.replace('/', "\\/"),
+            format!("x{pct}y"),
+            hex.to_uppercase(),
+            STANDARD.encode(format!("Bearer {v}")),
+            URL_SAFE.encode(format!("a{v}")),
+            STANDARD.encode(format!("ab{v}")),
+            STANDARD.encode(v),
+        ] {
+            let out = redact_values(&echoed, &refs);
+            assert!(out.contains("[REDACTED]"), "{echoed} -> {out}");
+            assert!(!forms.iter().any(|f| out.contains(f.as_str())), "{echoed} -> {out}");
+        }
+        assert_eq!(redact_values("an ordinary answer", &refs), "an ordinary answer");
+    }
 
     #[test]
     fn values_are_replaced_once_and_overlaps_fully() {
