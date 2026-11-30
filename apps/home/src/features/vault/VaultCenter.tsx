@@ -227,7 +227,7 @@ export function VaultCenter() {
                     }}>
                       <input type="number" min={Math.max(1, l.uses)} max={1000} value={budgets[l.id] ?? ""} placeholder={String(l.maxUses)} aria-label={t("vault.budget")} onChange={(e) => setBudgets((b) => ({ ...b, [l.id]: e.target.value }))} />
                       <button type="submit" className="dm-button" disabled={!budgets[l.id]}>{t("vault.budgetButton")}</button>
-                      {l.state === "active" ? <button type="button" className="dm-button" onClick={() => run(() => revokeLease(l.id))}>{t("vault.revoke")}</button> : null}
+                      <button type="button" className="dm-button" onClick={() => run(() => revokeLease(l.id))}>{t("vault.revoke")}</button>
                     </form>
                   ) : null}
                 </li>
