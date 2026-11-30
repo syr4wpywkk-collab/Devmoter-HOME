@@ -398,6 +398,33 @@ fn stage_databases(stage: &Path, sqlite: &[String], postgres: &[String]) -> Resu
     Ok(())
 }
 
+/// One backup at a time shares the staging directory; a lock left by a
+/// process that no longer runs is taken over.
+fn backup_lock(staging: &Path) -> Result<PathBuf, String> {
+    use std::io::Write;
+    std::fs::create_dir_all(staging).map_err(|e| e.to_string())?;
+    set_mode(staging, 0o700);
+    let lock = staging.join("backup.lock");
+    for _ in 0..2 {
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
+            Ok(mut f) => {
+                f.write_all(std::process::id().to_string().as_bytes()).map_err(|e| e.to_string())?;
+                return Ok(lock);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                let pid = std::fs::read_to_string(&lock).unwrap_or_default();
+                let pid = pid.trim();
+                if !pid.is_empty() && Path::new("/proc").join(pid).exists() {
+                    return Err(format!("another backup is running (pid {pid})"));
+                }
+                let _ = std::fs::remove_file(&lock);
+            }
+            Err(e) => return Err(e.to_string()),
+        }
+    }
+    Err("could not take the backup lock".into())
+}
+
 /// Escapes glob metacharacters so a path matches only itself.
 fn glob_literal(path: &str) -> String {
     path.chars()
@@ -428,6 +455,7 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
     paths.dedup();
     // A fixed path keeps every snapshot's path set the same, so retention groups them together.
     let stage = ctx.dir.join("staging").join("databases");
+    let lock = backup_lock(&ctx.dir.join("staging"))?;
     let _ = std::fs::remove_dir_all(&stage);
     let outcome = (|| {
         if !sqlite.is_empty() || !postgres.is_empty() {
@@ -465,6 +493,7 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
     })();
     // The staged dumps are our own copies; the originals are untouched.
     let _ = std::fs::remove_dir_all(&stage);
+    let _ = std::fs::remove_file(lock);
     let record = serde_json::json!({
         "at": at,
         "repo": repo,

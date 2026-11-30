@@ -412,6 +412,21 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
         .status
         .success());
     assert!(logged().contains("app[[]1[]].db --glob"), "glob characters in a path are literal: {}", logged());
+    let lock = dir.join("staging").join("backup.lock");
+    std::fs::write(&lock, std::process::id().to_string()).unwrap();
+    std::fs::create_dir_all(dir.join("staging").join("databases")).unwrap();
+    std::fs::write(dir.join("staging").join("databases").join("running.dump"), "x").unwrap();
+    assert!(err(&cli(&["backup", "create", "--repo", "/repo"], Some(&good))).contains("another backup is running"));
+    assert!(
+        dir.join("staging").join("databases").join("running.dump").exists(),
+        "a running backup's dumps are kept"
+    );
+    std::fs::write(&lock, "999999999").unwrap();
+    assert!(
+        cli(&["backup", "create", "--repo", "/repo"], Some(&good)).status.success(),
+        "a stale lock is taken over"
+    );
+    assert!(!lock.exists());
     let doc = stdout(&cli(&["doctor"], None));
     assert!(doc.contains("last backup: ok") && doc.contains("backup schedule: none"), "{doc}");
 
@@ -426,7 +441,9 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     let preview = cli(&["backup", "forget", "--repo", "/repo", "--keep-daily", "3"], None);
     assert!(preview.status.success(), "{}", err(&preview));
     assert!(stdout(&preview).contains("preview only"));
-    assert!(logged().contains("--keep-daily 3") && logged().contains("--group-by host,paths") && logged().contains("--dry-run") && !logged().contains("--prune"));
+    assert!(
+        logged().contains("--keep-daily 3") && logged().contains("--group-by host,paths") && logged().contains("--dry-run") && !logged().contains("--prune")
+    );
     assert!(!cli(&["backup", "forget", "--repo", "/repo", "--apply"], None).status.success());
     assert!(!logged().contains("--prune"), "pruning needs the recovery key");
     assert!(cli(&["backup", "forget", "--repo", "/repo", "--apply"], Some(&good)).status.success());
