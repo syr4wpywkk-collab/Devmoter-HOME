@@ -197,6 +197,48 @@ export interface HomeAuthStatus {
 }
 
 /** A passkey of the signed-in user (no key material). */
+/** `kind:id`, e.g. `agent:fast/coder-1`. */
+export type HomePrincipal = string;
+
+export interface HomePermissionGrant {
+  id: string;
+  subject: HomePrincipal;
+  effect: "allow" | "deny";
+  actions: string[];
+  /** `kind:id`, with ` in module` / ` in project` scopes appended. */
+  resource: string;
+  grantedBy: HomePrincipal;
+  /** The grant this one was delegated from. */
+  parent: string;
+  state: "active" | "expired" | "revoked";
+  delegable: boolean;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string;
+}
+
+export interface HomePermissionFinding {
+  kind: string;
+  severity: string;
+  grantId: string;
+  subject: HomePrincipal;
+}
+
+export interface HomePermissionChange {
+  at: string;
+  actor: HomePrincipal;
+  kind: string;
+  grantId: string;
+  /** Whose grant changed; empty when the Agent did not say. */
+  subject: HomePrincipal;
+}
+
+export interface HomePermissions {
+  grants: HomePermissionGrant[];
+  findings: HomePermissionFinding[];
+  history: HomePermissionChange[];
+}
+
 export interface HomePasskey {
   id: string;
   name: string;

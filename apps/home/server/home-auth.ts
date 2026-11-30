@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomeTrustedDevice } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
@@ -40,6 +40,39 @@ export function parseCookies(header: string | undefined): Map<string, string> {
 
 const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : "");
 const str = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
+const KIND = /^[a-z_]{1,32}$/;
+const PRINCIPAL_ID = /^[A-Za-z0-9._@/*:-]{1,128}$/;
+const rec = (v: unknown): Record<string, unknown> => (v && typeof v === "object" ? (v as Record<string, unknown>) : {});
+const principal = (v: unknown) => {
+  const r = rec(v);
+  return typeof r.kind === "string" && typeof r.id === "string" ? `${str(r.kind, 32)}:${str(r.id, 128)}` : "";
+};
+/** Browser `{kind,id}` → agent `{kind,id}`, or undefined when malformed. */
+const principalInput = (v: unknown) => {
+  const r = rec(v);
+  return typeof r.kind === "string" && KIND.test(r.kind) && typeof r.id === "string" && PRINCIPAL_ID.test(r.id) ? { kind: r.kind, id: r.id } : undefined;
+};
+const STATES = new Set(["active", "expired", "revoked"]);
+function parseGrant(v: unknown): HomePermissionGrant | null {
+  const r = rec(v);
+  if (typeof r.id !== "string") return null;
+  const res = rec(r.resource);
+  const scope = `${typeof res.module === "string" ? ` in module ${str(res.module, 64)}` : ""}${typeof res.project === "string" ? ` in project ${str(res.project, 64)}` : ""}`;
+  return {
+    id: str(r.id, 80),
+    subject: principal(r.subject),
+    effect: r.effect === "deny" ? "deny" : "allow",
+    actions: (Array.isArray(r.actions) ? r.actions : []).filter((a): a is string => typeof a === "string").slice(0, 16),
+    resource: `${str(res.kind, 32)}:${str(res.id, 128)}${scope}`,
+    grantedBy: principal(r.granted_by),
+    parent: str(r.parent, 80),
+    state: typeof r.state === "string" && STATES.has(r.state) ? (r.state as HomePermissionGrant["state"]) : "revoked",
+    delegable: r.delegable === true,
+    createdAt: iso(r.created_at),
+    expiresAt: iso(rec(r.conditions).expires_at),
+    revokedAt: iso(r.revoked_at)
+  };
+}
 
 function parseSession(v: unknown, device: string | null): HomeAuthSession | null {
   if (!v || typeof v !== "object") return null;
@@ -361,6 +394,52 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         removed: Number(b.removed) || 0,
         revoked: Number(b.revoked) || 0
       }));
+    }
+    if (route === "GET /permissions") {
+      return relay(res, await agent("GET", "/v1/permissions", token, undefined, false, device), (b): HomePermissions => ({
+        grants: (Array.isArray(b.grants) ? b.grants : []).map(parseGrant).filter((g): g is HomePermissionGrant => g !== null),
+        findings: (Array.isArray(b.findings) ? b.findings : []).map((f): HomePermissionFinding => {
+          const r = rec(f);
+          return { kind: str(r.kind, 48), severity: str(r.severity, 16), grantId: str(r.grant_id, 80), subject: principal(r.subject) };
+        }),
+        history: (Array.isArray(b.history) ? b.history : []).slice(0, 200).map((h): HomePermissionChange => {
+          const r = rec(h);
+          return { at: iso(r.at), actor: principal(r.actor), kind: str(r.kind, 32), grantId: str(r.grant_id, 80), subject: r.subject ? principal(r.subject) : "" };
+        })
+      }));
+    }
+    if (route === "POST /permissions/grant") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const subject = principalInput(input.subject);
+      const resource = principalInput(input.resource);
+      const actions = Array.isArray(input.actions) && input.actions.length > 0 && input.actions.length <= 11 && input.actions.every((a) => typeof a === "string" && /^[a-z]{1,16}$/.test(a)) ? input.actions : undefined;
+      const ttl = input.ttlMs === undefined || input.ttlMs === null ? undefined : typeof input.ttlMs === "number" && Number.isInteger(input.ttlMs) && input.ttlMs > 0 ? input.ttlMs : null;
+      if (!subject || !resource || !actions || ttl === null) return sendJson(res, 400, { error: "invalid-request" });
+      const body = JSON.stringify({ subject, actions, resource, effect: input.effect === "deny" ? "deny" : "allow", ...(ttl ? { ttl_ms: ttl } : {}) });
+      return relay(res, await agent("POST", "/v1/permissions/grant", token, body, false, device), (b) => ({ grant: parseGrant(b.grant) }));
+    }
+    if (route === "POST /permissions/revoke") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const subject = principalInput(input.subject);
+      const body = typeof input.id === "string" && /^[A-Za-z0-9_-]{1,80}$/.test(input.id) ? { id: input.id } : subject ? { subject } : null;
+      if (!body) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/permissions/revoke", token, JSON.stringify(body), false, device), (b) => ({
+        revoked: Array.isArray(b.revoked) ? b.revoked.length : 0
+      }));
+    }
+    if (route === "POST /permissions/check") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const subject = principalInput(input.subject);
+      const resource = principalInput(input.resource);
+      const action = typeof input.action === "string" && /^[a-z]{1,16}$/.test(input.action) ? input.action : undefined;
+      if (!subject || !resource || !action) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/permissions/check", token, JSON.stringify({ subject, action, resource, mfa: input.mfa === true }), false, device), (b) => {
+        const d = rec(b.decision);
+        return { allowed: d.allowed === true, reason: str(d.reason, 48) };
+      });
     }
     if (route === "POST /revoke") {
       const raw = await readBody(req);

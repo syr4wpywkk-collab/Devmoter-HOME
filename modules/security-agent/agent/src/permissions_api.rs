@@ -65,9 +65,35 @@ fn ctx(me: &Session, now: u64) -> RequestContext {
     }
 }
 
+/// Revoked and expired grants stay listed this long, then drop out of the view
+/// (they remain in the store and in history), so the response stays bounded.
+const ENDED_VISIBLE_MS: u64 = 7 * 24 * 3_600_000;
+
+fn mentions(v: &Value, ids: &BTreeSet<&str>) -> bool {
+    match v {
+        Value::String(s) => ids.contains(s.as_str()),
+        Value::Array(a) => a.iter().any(|x| mentions(x, ids)),
+        Value::Object(o) => o.values().any(|x| mentions(x, ids)),
+        _ => false,
+    }
+}
+
 fn view(e: &PermissionEngine, now: u64) -> Value {
+    let ended = |g: &dsa_core::permissions::Grant| g.revoked_at.or(g.conditions.expires_at.filter(|&x| now >= x));
+    let hidden: BTreeSet<&str> = e
+        .grants()
+        .filter(|g| ended(g).is_some_and(|t| now.saturating_sub(t) >= ENDED_VISIBLE_MS))
+        .map(|g| g.id.as_str())
+        .collect();
+    let mut graph = serde_json::to_value(e.graph()).unwrap_or(Value::Null);
+    for k in ["nodes", "edges"] {
+        if let Some(a) = graph[k].as_array_mut() {
+            a.retain(|x| !mentions(x, &hidden));
+        }
+    }
     let grants: Vec<Value> = e
         .grants()
+        .filter(|g| !hidden.contains(g.id.as_str()))
         .map(|g| {
             let state = if g.revoked_at.is_some() {
                 "revoked"
@@ -85,8 +111,21 @@ fn view(e: &PermissionEngine, now: u64) -> Value {
             v
         })
         .collect();
-    let history: Vec<&dsa_core::permissions::PermissionChange> = e.history().iter().rev().take(HISTORY).collect();
-    json!({ "grants": grants, "findings": e.analyze(now), "graph": e.graph(), "history": history })
+    // Each change names its subject so history stays readable after the grant drops out of the view.
+    let history: Vec<Value> = e
+        .history()
+        .iter()
+        .rev()
+        .take(HISTORY)
+        .map(|h| {
+            let mut v = serde_json::to_value(h).unwrap_or(Value::Null);
+            if let (Some(o), Some(g)) = (v.as_object_mut(), e.grant_by_id(&h.grant_id)) {
+                o.insert("subject".into(), serde_json::to_value(&g.subject).unwrap_or(Value::Null));
+            }
+            v
+        })
+        .collect();
+    json!({ "grants": grants, "findings": e.analyze(now), "graph": graph, "history": history })
 }
 
 fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {

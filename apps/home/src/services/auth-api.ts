@@ -1,5 +1,5 @@
 import { createPasskey, getPasskey } from "./passkey.ts";
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomeTrustedDevice } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -69,3 +69,12 @@ export async function addPasskey(name: string) {
   return call<{ ok: true }>("POST", "/passkeys/register", { ...(await createPasskey(options)), name });
 }
 export const removePasskey = (id: string) => call<{ removed: number; revoked: number }>("POST", "/passkeys/remove", { id });
+
+export type PrincipalInput = { kind: string; id: string };
+export const listPermissions = () => call<HomePermissions>("GET", "/permissions");
+export const grantPermission = (input: { subject: PrincipalInput; actions: string[]; resource: PrincipalInput; effect: "allow" | "deny"; ttlMs?: number }) =>
+  call<{ grant: unknown }>("POST", "/permissions/grant", input);
+export const revokeGrant = (id: string) => call<{ revoked: number }>("POST", "/permissions/revoke", { id });
+export const revokeSubject = (subject: PrincipalInput) => call<{ revoked: number }>("POST", "/permissions/revoke", { subject });
+export const checkPermission = (input: { subject: PrincipalInput; action: string; resource: PrincipalInput; mfa?: boolean }) =>
+  call<{ allowed: boolean; reason: string }>("POST", "/permissions/check", input);

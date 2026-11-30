@@ -6,6 +6,7 @@ import { filterCommands, type Command } from "../src/features/command-palette/co
 import { QUICK_ACTIONS } from "../src/features/quick-actions/actions.ts";
 import { deriveNotices } from "../src/features/notifications/notifications.ts";
 import { messages } from "../src/i18n/messages.ts";
+import { collapseHistory, depthOf, groupBySubject, splitPrincipal } from "../src/features/permissions/model.ts";
 
 test("preferences keep only known non-sensitive fields", () => {
   const prefs = parsePreferences(JSON.stringify({ theme: "dark", locale: "en", sidebarCollapsed: true, token: "abc" }), "ja");
@@ -69,4 +70,24 @@ test("passkey payloads round-trip through base64url", async () => {
   assert.ok(hostMatchesRpId("home.devmoter.lan", "devmoter.lan"));
   assert.ok(!hostMatchesRpId("127.0.0.1", "localhost"));
   assert.ok(!hostMatchesRpId("evildevmoter.lan", "devmoter.lan"));
+});
+
+test("permission groups put risky subjects first and the owner last, with delegation depth", () => {
+  const g = (id: string, subject: string, extra: Partial<import("@devmoter/contracts").HomePermissionGrant> = {}) => ({
+    id, subject, effect: "allow" as const, actions: ["read"], resource: "project:*", grantedBy: "user:owner", parent: "", state: "active" as const,
+    delegable: false, createdAt: "", expiresAt: "", revokedAt: "", ...extra
+  });
+  const grants = [g("o1", "user:owner", { grantedBy: "service:security-agent/core" }), g("a1", "agent:a"), g("b1", "agent:b"), g("b2", "subagent:b/1", { parent: "b1" }), g("x", "agent:c", { state: "revoked" })];
+  const groups = groupBySubject(grants, [{ kind: "ai_admin", severity: "high", grantId: "b1", subject: "agent:b" }]);
+  assert.deepEqual(groups.map((x) => x.subject), ["agent:b", "agent:a", "subagent:b/1", "user:owner"]);
+  assert.equal(groups.at(-1)!.owner, true);
+  const byId = new Map(grants.map((x) => [x.id, x]));
+  assert.equal(depthOf(byId.get("b2")!, byId), 1);
+  assert.deepEqual(splitPrincipal("mcp_server:git:local"), { kind: "mcp_server", id: "git:local" });
+});
+
+test("permission history folds the owner bootstrap into one row", () => {
+  const h = (grantId: string, kind = "bootstrap", at = "t1") => ({ at, actor: "service:security-agent/core", kind, grantId, subject: "" });
+  const rows = collapseHistory([h("o1"), h("o2"), h("o3"), h("a1", "grant"), h("o4", "bootstrap", "t2"), { ...h("gone", "revoke", "t3"), subject: "agent:old" }], (id) => (id.startsWith("o") ? "user:owner" : "agent:a"));
+  assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.count]), [["bootstrap", "user:owner", 3], ["grant", "agent:a", 1], ["bootstrap", "user:owner", 1], ["revoke", "agent:old", 1]]);
 });
