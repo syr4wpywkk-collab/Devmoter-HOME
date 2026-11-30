@@ -177,7 +177,9 @@ async function exportSource(repo: string, pin: EnginePin, paths: EnginePaths): P
   if ((await readFile(stamp, 'utf8').catch(() => '')) === pin.tree) return;
   await rm(paths.src, { recursive: true, force: true });
   await mkdir(paths.src, { recursive: true });
-  const archive = spawn('git', ['archive', '--format=tar', pin.tree], { cwd: repo, stdio: ['ignore', 'pipe', 'inherit'] });
+  // git archive run in a subdirectory exports only that subdirectory of the tree, so run it from the top.
+  const top = (await run('git', ['rev-parse', '--show-toplevel'], { cwd: repo })).output.trim() || repo;
+  const archive = spawn('git', ['archive', '--format=tar', pin.tree], { cwd: top, stdio: ['ignore', 'pipe', 'inherit'] });
   const archiveExit = new Promise<number>((resolve) => archive.on('close', (code) => resolve(code ?? 1)));
   const extract = await run('tar', ['-x', '-C', paths.src], { input: archive.stdout });
   if ((await archiveExit) !== 0 || extract.code !== 0) throw new Error(`could not export ${pin.name} tree ${pin.tree}: ${extract.output}`);
@@ -200,7 +202,7 @@ async function buildEngine(repo: string, buildRoot: string, pin: EnginePin, opti
   const started = Date.now();
   const say = (message: string) => console.log(`[${pin.name}] ${message}`);
 
-  const vendored = await run('git', ['rev-parse', '--verify', `HEAD:${pin.directory}`], { cwd: repo });
+  const vendored = await run('git', ['rev-parse', '--verify', `HEAD:./${pin.directory}`], { cwd: repo });
   if (vendored.code !== 0 || vendored.output.trim() !== pin.tree) {
     say(`FAIL ${pin.directory} does not match the pinned tree ${pin.tree}; run npm run upstream:verify`);
     return false;

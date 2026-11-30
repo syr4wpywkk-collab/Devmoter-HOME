@@ -1,0 +1,19 @@
+[Unit]
+Description=DevMoter BASE (modules/base)
+After=network-online.target devmoter-security.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@/modules/base
+Environment=DEVMOTER_BASE_CONFIG=@BASE_CONFIG@
+Environment=DEVMOTER_SECURITY_AGENT_URL=http://127.0.0.1:@SECURITY_PORT@
+Environment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=@SECURITY_TOKEN@
+ExecStart=@NODE@ @WORKDIR@/modules/base/src/main.ts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

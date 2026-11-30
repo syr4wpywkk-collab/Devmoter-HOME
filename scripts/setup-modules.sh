@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# Install and build the DevMoter modules `devmoter` runs next to HOME, each only
+# when its lockfile or sources changed:
+#   fast   modules/fast   (npm ci + build, which also builds the Office engines)
+#   base   modules/base   (npm ci + SQLite engine; config in ~/.config/devmoter-home/base.config.json)
+#   agent  apps/agent     (npm ci + build) and its Hermes engine in modules/devagent
+#          (setup-hermes.sh --runtime-only, about 2.3 GB; needs 3 GB free)
+# Usage: bash scripts/setup-modules.sh MODULE...   Prints the modules that are ready
+# on stdout (one per line); progress and failures go to stderr. Exits 0 even when a
+# module fails, so HOME still starts without it.
+set -Euo pipefail
+
+REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/devmoter-home"
+DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home"
+BASE_PORT="${DEVMOTER_BASE_PORT:-8796}"
+
+log() { printf '%s\n' "$*" >&2; }
+
+free_mb() {
+  df -Pm "$1" | awk 'NR == 2 { print $4 }'
+}
+
+# Git's tree id of a directory plus a hash of its uncommitted changes.
+fingerprint() {
+  local tree dirty
+  tree="$(git -C "$REPO" rev-parse "HEAD:$1" 2>/dev/null || echo untracked)"
+  dirty="$(git -C "$REPO" status --porcelain -- "$1" 2>/dev/null || true)"
+  if [ -n "$dirty" ]; then tree="$tree+$(git -C "$REPO" diff HEAD -- "$1" | sha256sum | cut -d ' ' -f 1)"; fi
+  printf '%s %s %s\n' "$tree" "$(uname -m)" "$(node --version 2>/dev/null)"
+}
+
+npm_ci() {
+  local dir="$REPO/$1" hash stamp="$REPO/$1/node_modules/.devmoter-lock-sha256"
+  hash="$(sha256sum "$dir/package-lock.json" | cut -d ' ' -f 1)"
+  if [ -d "$dir/node_modules" ] && [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$hash" ]; then return 0; fi
+  (cd "$dir" && npm ci --no-audit --no-fund >&2) || return 1
+  printf '%s\n' "$hash" > "$stamp"
+}
+
+# build DIR STAMP_FILE COMMAND...: runs COMMAND in DIR unless DIR's fingerprint matches STAMP_FILE.
+build() {
+  local dir="$1" stamp="$REPO/$2" print
+  shift 2
+  print="$(fingerprint "$dir")"
+  if [ -f "$stamp" ] && [ "$(cat "$stamp")" = "$print" ]; then return 0; fi
+  (cd "$REPO/$dir" && "$@" >&2) || return 1
+  mkdir -p "$(dirname "$stamp")"
+  printf '%s\n' "$print" > "$stamp"
+}
+
+secret() {
+  node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))'
+}
+
+setup_fast() {
+  local tool dir found
+  for tool in opencode codex; do
+    found=""
+    local var="${tool^^}_BIN"
+    for dir in ${!var:+"${!var%/*}"} ${PATH//:/ } "$HOME/.local/bin" "$HOME/.opencode/bin" "$HOME/.bun/bin" "$HOME/.npm-global/bin" "$HOME/bin"; do
+      if [ -x "$dir/$tool" ]; then found=1; break; fi
+    done
+    if [ -z "$found" ]; then
+      log "FAST には $tool が必要です (npm i -g --prefix ~/.npm-global opencode-ai @openai/codex、または $var=/path/to/$tool)。"
+      return 1
+    fi
+  done
+  npm_ci modules/fast && build modules/fast modules/fast/dist/.devmoter-source-fingerprint npm run build
+}
+
+setup_base() {
+  npm_ci modules/base || return 1
+  build modules/base/engines/sqlite "modules/base/build/$(uname -m)/.devmoter-sqlite-fingerprint" \
+    npm run build:engines -- sqlite || return 1
+  local config="$CONFIG_DIR/base.config.json" data="$DATA_DIR/base"
+  if [ ! -e "$config" ]; then
+    mkdir -p "$CONFIG_DIR" "$data"
+    chmod 700 "$CONFIG_DIR" "$data"
+    (
+      umask 077
+      cat > "$config" <<JSON
+{
+  "server": { "host": "127.0.0.1", "port": $BASE_PORT },
+  "databases": [
+    { "name": "app", "engine": "sqlite", "file": "$data/app.sqlite" }
+  ],
+  "auth": { "keysFile": "$data/api-keys.json" },
+  "audit": { "file": "$data/audit.log" }
+}
+JSON
+    )
+    log "created: $config"
+  fi
+}
+
+setup_agent() {
+  npm_ci apps/agent && build apps/agent apps/agent/web/dist/.devmoter-source-fingerprint npm run build || return 1
+  local hermes="$REPO/modules/devagent/.hermes/bin/hermes"
+  local lock_stamp="$REPO/modules/devagent/.hermes/.devmoter-lock-sha256" lock_hash
+  lock_hash="$(cat "$REPO/modules/devagent/pm/lock.json" "$REPO/modules/devagent/uv.lock" | sha256sum | cut -d ' ' -f 1)"
+  if ! [ -x "$hermes" ] || ! [ -f "$lock_stamp" ] || [ "$(cat "$lock_stamp")" != "$lock_hash" ]; then
+    if ! [ -x "$hermes" ] && [ "$(free_mb "$REPO")" -lt "${DEVMOTER_HERMES_MIN_FREE_MB:-3000}" ]; then
+      log "Hermes の導入には約 3 GB の空きが必要です (いま $(free_mb "$REPO") MB)。Agent は起動しません。"
+      return 1
+    fi
+    (cd "$REPO/modules/devagent" && bash setup-hermes.sh --runtime-only </dev/null >&2) || return 1
+    printf '%s\n' "$lock_hash" > "$lock_stamp"
+  fi
+  # One random key shared by the Hermes API server and the Agent control plane.
+  if [ ! -e "$CONFIG_DIR/hermes.env" ] || [ ! -e "$CONFIG_DIR/agent.env" ]; then
+    local key
+    key="$(secret)"
+    mkdir -p "$CONFIG_DIR"
+    chmod 700 "$CONFIG_DIR"
+    (umask 077; printf 'API_SERVER_KEY=%s\n' "$key" > "$CONFIG_DIR/hermes.env"; printf 'HERMES_API_KEY=%s\n' "$key" > "$CONFIG_DIR/agent.env")
+    log "created: $CONFIG_DIR/hermes.env, $CONFIG_DIR/agent.env"
+  fi
+}
+
+for module in "$@"; do
+  case "$module" in
+    fast|base|agent) ;;
+    *) log "unknown module: $module (fast, base, agent)"; continue ;;
+  esac
+  log "-- $module"
+  if "setup_$module"; then
+    echo "$module"
+  else
+    log "$module の準備に失敗しました。HOME はこのモジュールなしで起動します。"
+  fi
+done
