@@ -135,6 +135,14 @@ button { font: inherit; color: inherit; }
 .dm-security__list li { display: flex; align-items: center; gap: 8px; font-size: 13px; min-width: 0; }
 .dm-security__list li > span:not(.dm-badge) { flex: 1; overflow-wrap: anywhere; }
 .dm-security__list code { font-size: 12px; }
+.dm-security__sandbox { display: grid; gap: 8px; border-top: 1px solid var(--border); padding-top: 12px; }
+.dm-security__sandbox h3 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 14px; }
+.dm-security__sandbox h4 { margin: 0 0 4px; font-size: 13px; }
+.dm-security__sandbox p { margin: 0 0 4px; font-size: 13px; }
+.dm-security__isolated { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.dm-security__sandbox .dm-security__report { grid-template-columns: repeat(auto-fit, minmax(340px, 1fr)); }
+.dm-security__isolated .dm-code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.dm-security__isolated li { display: grid; gap: 4px; padding: 8px 10px; border-radius: var(--radius-sm); background: var(--danger-soft); }
 .dm-security__recovery { display: grid; gap: 6px; justify-items: start; border-top: 1px solid var(--border); padding-top: 12px; }
 
 /* Module page, settings */

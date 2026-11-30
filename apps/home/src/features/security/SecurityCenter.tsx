@@ -4,6 +4,7 @@ import { Icon, StatusBadge, type IconName } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import { routeHref } from "../../hooks/route.ts";
+import { SandboxPanel } from "./SandboxPanel.tsx";
 
 const AREA_ICONS: Record<string, IconName> = {
   permissions: "users",
@@ -40,6 +41,7 @@ export function SecurityCenter({ data, module, compact = false }: { data: HomeOv
           </div>
         </div>
         {!compact && report ? <AgentReportView report={report} /> : null}
+        {!compact ? <SandboxPanel /> : null}
         {module ? (
           <ul className="dm-security__areas" aria-label={t("securityCenter.capabilities")}>
             {module.capabilities.map((capability) => (
