@@ -96,11 +96,15 @@ fn grant_body(subject: &str, actions: &[&str], ttl: Option<u64>) -> String {
 #[test]
 fn permission_center_needs_a_session_and_bootstraps_the_owner() {
     let e = Env::new("perm-boot");
-    let now = 1_700_000_000_000;
+    let now = 1_234_567_890_000;
     assert_eq!(e.call("GET", "/v1/permissions", None, "", now).0, 401);
     let (_, login) = e.login(PW, now);
-    let token = login["token"].as_str().unwrap().to_string();
-    let (status, view) = e.call("GET", "/v1/permissions", Some(&token), "", now);
+    let pw_only = login["token"].as_str().unwrap().to_string();
+    let (status, view) = e.call("GET", "/v1/permissions", Some(&pw_only), "", now);
+    assert_eq!(status, 200, "{view}");
+    assert!(view["grants"].as_array().unwrap().is_empty(), "no owner without a second factor");
+    let token = mfa_session(&e, now + 1);
+    let (status, view) = e.call("GET", "/v1/permissions", Some(&token), "", now + 2);
     assert_eq!(status, 200, "{view}");
     let grants = view["grants"].as_array().unwrap();
     assert!(!grants.is_empty());
@@ -209,4 +213,113 @@ fn the_owner_cannot_revoke_their_own_owner_grant_or_send_bad_input() {
     let self_grant = serde_json::json!({ "subject": { "kind": "user", "id": "owner" }, "actions": ["read"], "resource": { "kind": "project", "id": "home" } });
     let r = e.call("POST", "/v1/permissions/grant", Some(&token), &self_grant.to_string(), now + 1);
     assert_eq!(r.1["error"], "self-escalation");
+}
+
+#[test]
+fn revokes_need_a_second_factor_and_bad_flags_are_refused() {
+    let e = Env::new("perm-mfa");
+    let now = 1_234_567_890_000;
+    let token = mfa_session(&e, now);
+    let (_, out) = e.call(
+        "POST",
+        "/v1/permissions/grant",
+        Some(&token),
+        &grant_body("fast/coder-1", &["read"], Some(60_000)),
+        now + 1,
+    );
+    let id = out["grant"]["id"].as_str().unwrap().to_string();
+    let (_, login) = e.call(
+        "POST",
+        "/v1/auth/login",
+        None,
+        &serde_json::json!({ "user": "owner", "password": PW, "device": "dev-abcdef12", "code": "000000" }).to_string(),
+        now + 2,
+    );
+    assert!(login.get("token").is_none());
+    for (k, v) in [
+        ("effect", serde_json::json!("permit")),
+        ("require_mfa", serde_json::json!("yes")),
+        ("delegable", serde_json::json!(1)),
+    ] {
+        let mut b: Value = serde_json::from_str(&grant_body("fast/coder-2", &["read"], None)).unwrap();
+        b[k] = v;
+        assert_eq!(
+            e.call("POST", "/v1/permissions/grant", Some(&token), &b.to_string(), now + 3).1["error"],
+            "invalid-request",
+            "{k}"
+        );
+    }
+    let check = |mfa: bool| {
+        let body =
+            serde_json::json!({ "subject": { "kind": "user", "id": "owner" }, "action": "admin", "resource": { "kind": "project", "id": "x" }, "mfa": mfa });
+        e.call("POST", "/v1/permissions/check", Some(&token), &body.to_string(), now + 4).1["decision"]["allowed"].clone()
+    };
+    assert_eq!(check(true), true);
+    let r = e.call(
+        "POST",
+        "/v1/permissions/revoke",
+        Some(&token),
+        &serde_json::json!({ "id": id }).to_string(),
+        now + 5,
+    );
+    assert_eq!(r.0, 200, "{}", r.1);
+}
+
+#[test]
+fn a_password_only_session_cannot_revoke_and_countermeasures_block_changes() {
+    use dsa_core::countermeasures::Countermeasure;
+    use dsa_core::defense::{ActiveMeasure, DefenseState};
+    let e = Env::new("perm-block");
+    let now = 1_234_567_890_000;
+    let token = mfa_session(&e, now);
+    let (_, out) = e.call(
+        "POST",
+        "/v1/permissions/grant",
+        Some(&token),
+        &grant_body("fast/coder-1", &["admin"], Some(60_000)),
+        now + 1,
+    );
+    let id = out["grant"]["id"].as_str().unwrap().to_string();
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().totp = None;
+    s.save(&e.store, 2).unwrap();
+    let (_, login) = e.login(PW, now + 2);
+    let pw_only = login["token"].as_str().unwrap().to_string();
+    let r = e.call(
+        "POST",
+        "/v1/permissions/revoke",
+        Some(&pw_only),
+        &serde_json::json!({ "id": id }).to_string(),
+        now + 3,
+    );
+    assert_eq!((r.0, r.1["error"].as_str()), (403, Some("mfa-required")));
+
+    let (_, view) = e.call("GET", "/v1/permissions", Some(&token), "", now + 60_002);
+    assert!(
+        view["findings"].as_array().unwrap().is_empty(),
+        "expired grants raise no findings: {}",
+        view["findings"]
+    );
+
+    let mut d = DefenseState::default();
+    d.active.push(ActiveMeasure {
+        id: "cm-1".into(),
+        measure: Countermeasure::DenyOperation,
+        target: None,
+        incident_id: "inc-1".into(),
+        requested_by: dsa_core::model::Principal::user("admin"),
+        approved_by: None,
+        emergency: false,
+        applied_at: 1,
+        reason: "test".into(),
+    });
+    std::fs::write(&e.defense, serde_json::to_vec(&d).unwrap()).unwrap();
+    let r = e.call(
+        "POST",
+        "/v1/permissions/grant",
+        Some(&token),
+        &grant_body("fast/coder-3", &["read"], None),
+        now + 4,
+    );
+    assert_eq!((r.0, r.1["error"].as_str()), (403, Some("blocked-by-countermeasure")), "{}", r.1);
 }
