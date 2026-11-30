@@ -113,38 +113,41 @@ fn audit(dir: Option<&Path>, actor: &Principal, operation: &str, resource: &str,
     }
 }
 
-/// Every occurrence of every value (overlapping ones too) is found in the original text and
-/// each covered run becomes one `[REDACTED]`, so no part of a value survives and an inserted
-/// marker is never matched again.
-/// The shapes a destination might echo a value back in: as sent, JSON-escaped, percent-encoded,
-/// hex, and base64 (standard and URL-safe, at each of the three byte alignments, so a value
-/// encoded inside a longer string such as `Bearer <value>` is still found). Shorter shapes than
-/// the value itself are dropped so that ordinary text is not mistaken for one.
-fn echo_forms(value: &str) -> Vec<String> {
+/// The shapes a destination might echo a value back in. `exact`: as sent, JSON-escaped, and
+/// base64 (standard and URL-safe, at each of the three byte alignments, so a value encoded inside
+/// a longer string such as `Bearer <value>` is still found). `folded` (lowercase, matched without
+/// regard to ASCII case, since hex digits may come back in any mix of cases): hex, `%XX`,
+/// `\u00XX`, and URL encoding of only the reserved bytes. Shapes shorter than the value are
+/// dropped so that ordinary text is not mistaken for one.
+fn echo_forms(value: &str) -> (Vec<String>, Vec<String>) {
     use base64::engine::general_purpose::{STANDARD_NO_PAD, URL_SAFE_NO_PAD};
     use base64::Engine;
     let b = value.as_bytes();
-    let mut forms = vec![value.to_string()];
+    let mut exact = vec![value.to_string()];
     let json = serde_json::to_string(value).unwrap_or_default();
     let json = json[1..json.len().saturating_sub(1).max(1)].to_string();
-    forms.push(json.replace('/', "\\/"));
-    forms.push(json);
-    for upper in [false, true] {
-        let hex = |x: u8| if upper { format!("{x:02X}") } else { format!("{x:02x}") };
-        forms.push(b.iter().map(|&x| hex(x)).collect());
-        forms.push(b.iter().map(|&x| format!("%{}", hex(x))).collect());
-        forms.push(b.iter().map(|&x| format!("\\u00{}", hex(x))).collect());
-        forms.push(
-            b.iter()
-                .map(|&x| {
-                    if x.is_ascii_alphanumeric() || b"-._~".contains(&x) {
-                        (x as char).to_string()
-                    } else {
-                        format!("%{}", hex(x))
-                    }
-                })
-                .collect(),
-        );
+    exact.push(json.replace('/', "\\/"));
+    exact.push(json);
+    let hex = |x: u8| format!("{x:02x}");
+    let mut folded: Vec<String> = vec![
+        b.iter().map(|&x| hex(x)).collect(),
+        b.iter().map(|&x| format!("%{}", hex(x))).collect(),
+        b.iter().map(|&x| format!("\\u00{}", hex(x))).collect(),
+    ];
+    let reserved: String = b
+        .iter()
+        .map(|&x| {
+            if x.is_ascii_alphanumeric() || b"-._~".contains(&x) {
+                (x as char).to_string()
+            } else {
+                format!("%{}", hex(x))
+            }
+        })
+        .collect();
+    if reserved == value {
+        exact.push(reserved);
+    } else {
+        folded.push(reserved.to_ascii_lowercase());
     }
     for engine in [&STANDARD_NO_PAD, &URL_SAFE_NO_PAD] {
         for lead in 0..3 {
@@ -154,20 +157,36 @@ fn echo_forms(value: &str) -> Vec<String> {
             let start = [0, 2, 3][lead];
             let end = (lead + b.len()) * 8 / 6;
             if end > start {
-                forms.push(enc[start..end].to_string());
+                exact.push(enc[start..end].to_string());
             }
         }
     }
-    forms.retain(|f| f.len() >= value.len().min(8) && !f.is_empty());
-    forms.sort();
-    forms.dedup();
-    forms
+    for forms in [&mut exact, &mut folded] {
+        forms.retain(|f| f.len() >= value.len().min(8) && !f.is_empty());
+        forms.sort();
+        forms.dedup();
+    }
+    (exact, folded)
 }
 
+/// Every occurrence of every value (overlapping ones too) is found in the original text and
+/// each covered run becomes one `[REDACTED]`, so no part of a value survives and an inserted
+/// marker is never matched again.
 fn redact_values(text: &str, values: &[&str]) -> String {
+    redact_echoes(text, values, &[])
+}
+
+/// As `redact_values`, plus `folded` (lowercase) values found regardless of ASCII case.
+fn redact_echoes(text: &str, exact: &[&str], folded: &[&str]) -> String {
     let mut covered = vec![false; text.len()];
-    for v in values.iter().filter(|v| !v.is_empty()) {
+    for v in exact.iter().filter(|v| !v.is_empty()) {
         mark_occurrences(text.as_bytes(), v.as_bytes(), &mut covered);
+    }
+    if !folded.is_empty() {
+        let lower = text.to_ascii_lowercase();
+        for v in folded.iter().filter(|v| !v.is_empty()) {
+            mark_occurrences(lower.as_bytes(), v.as_bytes(), &mut covered);
+        }
     }
     let mut out = String::with_capacity(text.len());
     let mut in_run = false;
@@ -603,12 +622,16 @@ pub fn forward(
         Ok(r) => r,
         Err(e) => return deny(502, "upstream-unreachable", &format!("{method} {route} to {dest}: {e}")),
     };
-    let forms = echo_forms(text);
-    let forms: Vec<&str> = forms.iter().map(String::as_str).collect();
-    let carries = |hay: &[u8]| forms.iter().any(|f| hay.windows(f.len()).any(|w| w == f.as_bytes()));
+    let (exact, folded) = echo_forms(text);
+    let exact: Vec<&str> = exact.iter().map(String::as_str).collect();
+    let folded: Vec<&str> = folded.iter().map(String::as_str).collect();
+    let carries = |hay: &[u8]| {
+        exact.iter().any(|f| hay.windows(f.len()).any(|w| w == f.as_bytes()))
+            || folded.iter().any(|f| hay.windows(f.len()).any(|w| w.eq_ignore_ascii_case(f.as_bytes())))
+    };
     let body = match std::str::from_utf8(&body) {
         Ok(t) => {
-            let scrubbed = redact_values(t, &forms);
+            let scrubbed = redact_echoes(t, &exact, &folded);
             if carries(scrubbed.as_bytes()) {
                 return deny(
                     502,
@@ -748,16 +771,22 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
 
 #[cfg(test)]
 mod tests {
-    use super::{echo_forms, redact_values};
+    use super::{echo_forms, redact_echoes, redact_values};
 
     #[test]
     fn escaped_and_encoded_echoes_are_found() {
         use base64::engine::general_purpose::{STANDARD, URL_SAFE};
         use base64::Engine;
         let v = "sk-test/ABC+def=123\"q";
-        let forms = echo_forms(v);
-        let refs: Vec<&str> = forms.iter().map(String::as_str).collect();
+        let (exact, folded) = echo_forms(v);
+        let exact: Vec<&str> = exact.iter().map(String::as_str).collect();
+        let folded: Vec<&str> = folded.iter().map(String::as_str).collect();
         let hex: String = v.bytes().map(|b| format!("{b:02x}")).collect();
+        let mixed: String = hex
+            .chars()
+            .enumerate()
+            .map(|(i, c)| if i % 2 == 0 { c.to_ascii_uppercase() } else { c })
+            .collect();
         let pct: String = v.bytes().map(|b| format!("%{b:02X}")).collect();
         let json = serde_json::to_string(v).unwrap();
         for echoed in [
@@ -765,16 +794,29 @@ mod tests {
             json.replace('/', "\\/"),
             format!("x{pct}y"),
             hex.to_uppercase(),
+            mixed.clone(),
+            format!(
+                "%{}",
+                mixed
+                    .as_bytes()
+                    .chunks(2)
+                    .map(|c| std::str::from_utf8(c).unwrap())
+                    .collect::<Vec<_>>()
+                    .join("%")
+            ),
+            "sk-test%2fABC%2Bdef%3D123%22q".to_string(),
             STANDARD.encode(format!("Bearer {v}")),
             URL_SAFE.encode(format!("a{v}")),
             STANDARD.encode(format!("ab{v}")),
             STANDARD.encode(v),
         ] {
-            let out = redact_values(&echoed, &refs);
+            let out = redact_echoes(&echoed, &exact, &folded);
             assert!(out.contains("[REDACTED]"), "{echoed} -> {out}");
-            assert!(!forms.iter().any(|f| out.contains(f.as_str())), "{echoed} -> {out}");
+            assert!(!exact.iter().any(|f| out.contains(f)), "{echoed} -> {out}");
+            assert!(!folded.iter().any(|f| out.to_ascii_lowercase().contains(f)), "{echoed} -> {out}");
         }
-        assert_eq!(redact_values("an ordinary answer", &refs), "an ordinary answer");
+        assert_eq!(redact_echoes("an ordinary answer", &exact, &folded), "an ordinary answer");
+        assert_eq!(redact_echoes("SK-TEST/abc+DEF=123\"Q", &exact, &folded), "SK-TEST/abc+DEF=123\"Q");
     }
 
     #[test]
