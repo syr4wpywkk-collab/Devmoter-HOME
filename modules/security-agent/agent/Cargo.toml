@@ -16,6 +16,7 @@ dsa-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 rpassword = "7"
+semver = "1"
 ureq = { version = "2.12", default-features = false, features = ["tls"] }
 zeroize.workspace = true
 

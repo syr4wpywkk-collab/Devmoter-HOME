@@ -276,6 +276,7 @@ dependencies = [
  "dsa-core",
  "p256",
  "rpassword",
+ "semver",
  "serde",
  "serde_json",
  "sha2",

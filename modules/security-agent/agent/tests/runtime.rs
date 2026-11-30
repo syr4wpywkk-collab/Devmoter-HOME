@@ -172,6 +172,13 @@ fn fingerprints_are_stable_across_rescans() {
     let a = runtime::detect(&evs, NOW, &t);
     let b = runtime::detect(&evs, NOW + MIN, &t);
     assert_eq!(a[0].fingerprint, b[0].fingerprint);
+    // An unrelated old failure ageing out of the lookback leaves it unchanged.
+    let mut aged = failures("alice", 1, NOW - 24 * 60 * MIN + MIN, MIN, 100);
+    aged.extend(evs);
+    let before = runtime::detect(&aged, NOW, &t);
+    let after = runtime::detect(&aged, NOW + 2 * MIN, &t);
+    assert_eq!(before.len(), 1);
+    assert_eq!(before[0].fingerprint, after[0].fingerprint);
 }
 
 #[test]

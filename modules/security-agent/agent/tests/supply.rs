@@ -130,7 +130,7 @@ fn dependencies_added_after_approval_are_findings() {
 fn scan_is_never_clean_without_lockfiles_or_an_approved_set() {
     let root = tmp("root");
     let state = tmp("state");
-    let empty = supply::scan(&root, &state);
+    let empty = supply::scan(&root, &state, 1);
     assert!(empty.iter().all(|r| r.coverage == Coverage::NotScanned));
 
     std::fs::create_dir_all(root.join("node_modules/x")).unwrap();
@@ -138,7 +138,7 @@ fn scan_is_never_clean_without_lockfiles_or_an_approved_set() {
     std::fs::write(root.join("package-lock.json"), NPM_LOCK).unwrap();
     std::fs::create_dir_all(root.join("crates")).unwrap();
     std::fs::write(root.join("crates/Cargo.lock"), CARGO_LOCK).unwrap();
-    let r = supply::scan(&root, &state);
+    let r = supply::scan(&root, &state, 1);
     assert_eq!(r[0].source, "supply.licenses");
     assert_eq!(r[0].coverage, Coverage::Scanned, "node_modules is skipped");
     assert_eq!(r[0].findings.len(), 2);
@@ -150,25 +150,25 @@ fn scan_is_never_clean_without_lockfiles_or_an_approved_set() {
         components: all.into_iter().filter(|k| !k.contains("serde")).collect(),
     };
     std::fs::write(supply::baseline_path(&state), serde_json::to_vec(&b).unwrap()).unwrap();
-    let r = supply::scan(&root, &state);
+    let r = supply::scan(&root, &state, 1);
     assert_eq!(r[1].coverage, Coverage::Scanned);
     assert_eq!(r[1].findings.len(), 1);
     assert_eq!(r[1].findings[0].target, "crates/Cargo.lock");
 
     std::fs::write(root.join("crates/package-lock.json"), "not json").unwrap();
     assert!(
-        supply::scan(&root, &state).iter().all(|r| r.coverage == Coverage::Failed),
+        supply::scan(&root, &state, 1).iter().take(2).all(|r| r.coverage == Coverage::Failed),
         "an unreadable lockfile is not skipped"
     );
     std::fs::write(state.join("supply-policy.json"), "{").unwrap();
-    assert_eq!(supply::scan(&root, &state)[0].coverage, Coverage::Failed);
+    assert_eq!(supply::scan(&root, &state, 1)[0].coverage, Coverage::Failed);
 
     std::fs::remove_file(state.join("supply-policy.json")).unwrap();
     std::fs::remove_file(root.join("crates/package-lock.json")).unwrap();
-    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Scanned);
+    assert_eq!(supply::scan(&root, &state, 1)[1].coverage, Coverage::Scanned);
     let conflicted = CARGO_LOCK.replace("[[package]]\nname = \"serde\"", "<<<<<<< HEAD\n[[package]]\nname = \"serde\"") + "=======\n>>>>>>> other\n";
     std::fs::write(root.join("crates/Cargo.lock"), conflicted).unwrap();
-    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Failed, "conflict markers are not ignored");
+    assert_eq!(supply::scan(&root, &state, 1)[1].coverage, Coverage::Failed, "conflict markers are not ignored");
 }
 
 #[cfg(unix)]
@@ -188,7 +188,7 @@ fn an_unsearchable_directory_or_too_many_lockfiles_is_not_clean() {
     std::fs::create_dir_all(&locked).unwrap();
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
     let readable = std::fs::read_dir(&locked).is_ok();
-    let r = supply::scan(&root, &state);
+    let r = supply::scan(&root, &state, 1);
     std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
     if !readable {
         assert_eq!(r[1].coverage, Coverage::Failed);
@@ -203,5 +203,5 @@ fn an_unsearchable_directory_or_too_many_lockfiles_is_not_clean() {
     let (found, errors) = supply::discover(&root);
     assert_eq!(found.len(), 200);
     assert!(errors[0].1.contains("more than 200"));
-    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Failed);
+    assert_eq!(supply::scan(&root, &state, 1)[1].coverage, Coverage::Failed);
 }

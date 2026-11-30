@@ -173,6 +173,86 @@ export interface SecurityPosture {
   report?: SecurityAgentReport;
 }
 
+export const SANDBOX_BACKENDS = ["bubblewrap", "gvisor", "rootless_docker"] as const;
+export type SandboxBackend = (typeof SANDBOX_BACKENDS)[number];
+/** What a backend can confine; anything not listed is not confined by it. */
+export const SANDBOX_ENFORCEMENTS = ["network", "filesystem", "processes", "memory", "cpu", "files"] as const;
+export type SandboxEnforcement = (typeof SANDBOX_ENFORCEMENTS)[number];
+export const SANDBOX_OUTCOMES = ["ok", "failed", "timeout", "refused"] as const;
+export type SandboxOutcome = (typeof SANDBOX_OUTCOMES)[number];
+export const SANDBOX_STAGING = ["staged", "committed", "rolled_back", "none"] as const;
+export type SandboxStaging = (typeof SANDBOX_STAGING)[number];
+export const SANDBOX_NETWORK = ["none", "loopback", "allowlist"] as const;
+export type SandboxNetwork = (typeof SANDBOX_NETWORK)[number];
+/** Countermeasures that isolate or stop an agent. */
+export const ISOLATING_MEASURES = ["isolate_process", "stop_agent", "halt_tool_execution", "restrict_network"] as const;
+export type IsolatingMeasure = (typeof ISOLATING_MEASURES)[number];
+
+export interface SandboxBackendStatus {
+  backend: SandboxBackend;
+  available: boolean;
+  version: string | null;
+  enforces: SandboxEnforcement[];
+  note: string | null;
+}
+
+export interface SandboxCheck {
+  name: string;
+  passed: boolean;
+  detail: string | null;
+}
+
+/** The last isolation self-test. */
+export interface SandboxVerification {
+  checkedAt: string;
+  backend: SandboxBackend;
+  passed: boolean;
+  checks: SandboxCheck[];
+}
+
+export interface SandboxRun {
+  id: string;
+  agent: string | null;
+  /** Null when the run was refused before a backend was chosen. */
+  backend: SandboxBackend | null;
+  command: string[];
+  startedAt: string;
+  finishedAt: string | null;
+  network: SandboxNetwork;
+  outcome: SandboxOutcome;
+  exitCode: number | null;
+  staging: SandboxStaging;
+  detail: string | null;
+}
+
+export interface IsolatedAgent {
+  /** Countermeasure id, for `devmoter-security counter release --id CM --confirm CM`. */
+  id: string;
+  measure: IsolatingMeasure;
+  /** `kind:id`; null when the measure applies to every agent. */
+  target: string | null;
+  reason: string;
+  appliedAt: string;
+}
+
+export interface SandboxStatus {
+  /** When backends were last probed; null when never. */
+  checkedAt: string | null;
+  backends: SandboxBackendStatus[];
+  /** null: never verified, which is never read as safe. */
+  verification: SandboxVerification | null;
+  /** Newest first. */
+  runs: SandboxRun[];
+  isolated: IsolatedAgent[];
+}
+
+/** `unreadable`: the agent answered but could not read its sandbox or defense state (fail closed). */
+export type HomeSandbox =
+  | { agent: "not-connected" }
+  | { agent: "unreachable" }
+  | { agent: "unreadable" }
+  | { agent: "connected"; sandbox: SandboxStatus };
+
 export type SystemEventCode =
   | "home.started"
   | "module.state-changed"
