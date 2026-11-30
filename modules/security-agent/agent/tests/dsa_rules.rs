@@ -73,6 +73,37 @@ fn grants_rules() {
     assert!(r.contains(&("devmoter.mcp_permission_boundary".into(), Severity::High)), "{r:?}");
     assert!(f.iter().all(|f| f.source == "dsa_rule" && !f.fingerprint.is_empty()));
 
+    // Services name agents `fast-codex`.
+    let dash = engine(vec![
+        grant(
+            "g-all",
+            ("agent", "fast-codex"),
+            ("user", "owner"),
+            &["read"],
+            json!({ "kind": "file", "id": "*" }),
+            None,
+        ),
+        grant(
+            "g-base",
+            ("agent", "fast-codex"),
+            ("user", "owner"),
+            &["read"],
+            json!({ "kind": "database", "id": "app", "module": "base" }),
+            None,
+        ),
+        grant(
+            "g-own",
+            ("agent", "fast-codex"),
+            ("user", "owner"),
+            &["read"],
+            json!({ "kind": "file", "id": "src/*", "module": "fast" }),
+            None,
+        ),
+    ]);
+    let r = dsa_rules::check_grants(&dash, 10);
+    assert_eq!(r.len(), 2, "{r:?}");
+    assert!(r.iter().all(|f| f.rule_id == "devmoter.cross_module_access"));
+
     let clean = engine(vec![
         grant(
             "g-owner",
@@ -121,12 +152,15 @@ fn audit_rules() {
         ev(2, agent.clone(), "counter.release", "m-2", Outcome::Allow, None),
         ev(3, agent.clone(), "permission.grant", "g", Outcome::Deny, None),
         ev(4, mcp.clone(), "files.write", "/etc", Outcome::Deny, None),
-        ev(5, user.clone(), "counter.apply", "m-3", Outcome::Allow, Some("apr-1")),
-        ev(6, user.clone(), "counter.apply", "m-4", Outcome::Allow, Some("apr-1")),
-        ev(7, user.clone(), "counter.apply", "m-5", Outcome::Allow, Some("apr-2")),
-        ev(8, user.clone(), "counter.apply", "m-5", Outcome::Allow, Some("apr-2")),
-        ev(9, user.clone(), "counter.apply", "m-6", Outcome::Allow, Some("apr-3")),
-        ev(10, user, "counter.release", "m-6", Outcome::Allow, None),
+        ev(5, user.clone(), "counter.apply", "m-3", Outcome::Allow, Some("apr_1")),
+        ev(6, user.clone(), "counter.apply", "m-4", Outcome::Allow, Some("apr_1")),
+        ev(7, user.clone(), "counter.apply", "m-5", Outcome::Allow, Some("apr_2")),
+        ev(8, user.clone(), "counter.apply", "m-5", Outcome::Allow, Some("apr_2")),
+        ev(9, user.clone(), "counter.apply", "m-6", Outcome::Allow, Some("apr_3")),
+        ev(10, user.clone(), "counter.release", "m-6", Outcome::Allow, None),
+        // The recovery key id is recorded on both apply and release.
+        ev(11, user.clone(), "counter.apply", "m-7", Outcome::Allow, Some("rk_1")),
+        ev(12, user, "counter.release", "m-7", Outcome::Allow, Some("rk_1")),
     ];
     let f = dsa_rules::check_audit(&events);
     let r = rules(&f);

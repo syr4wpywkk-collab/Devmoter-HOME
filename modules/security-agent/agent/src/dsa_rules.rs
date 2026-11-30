@@ -33,6 +33,17 @@ fn live(g: &Grant, now: u64) -> bool {
     g.revoked_at.is_none() && g.effect == Effect::Allow && g.conditions.expires_at.is_none_or(|x| now < x)
 }
 
+const MODULES: [&str; 7] = ["fast", "base", "home", "office", "math", "devv", "hermes"];
+
+/// `fast/codex` → `fast`; services also name agents `fast-codex`, so a known module prefix
+/// before `-` counts too.
+fn module_of(p: &Principal) -> Option<&str> {
+    principal_module(p).or_else(|| {
+        let (m, _) = p.id.split_once('-')?;
+        MODULES.contains(&m).then_some(m)
+    })
+}
+
 const PERMISSION_ACTIONS: [Action; 4] = [Action::Admin, Action::Grant, Action::Delegate, Action::Revoke];
 
 /// Rules 1 (an agent holding another agent's authority), 2 (an agent changing its own
@@ -96,21 +107,20 @@ pub fn check_grants(engine: &PermissionEngine, now: u64) -> Vec<Finding> {
                 &g.id,
             ));
         } else if ai {
-            if let Some(own) = principal_module(subject) {
-                let other = match &g.resource.module {
-                    Some(m) => m != own,
-                    None => g.resource.is_wildcard(),
-                };
-                if other {
-                    let scope = g.resource.module.clone().unwrap_or_else(|| "every module".into());
-                    out.push(finding(
-                        "cross_module_access",
-                        Severity::Medium,
-                        who(subject),
-                        format!("grant {} of a {own} principal reaches {scope}", g.id),
-                        &g.id,
-                    ));
-                }
+            let own = module_of(subject);
+            let reach = match (&g.resource.module, own) {
+                (None, _) if g.resource.is_wildcard() => Some("every module".to_string()),
+                (Some(m), Some(own)) if m != own => Some(m.clone()),
+                _ => None,
+            };
+            if let Some(scope) = reach {
+                out.push(finding(
+                    "cross_module_access",
+                    Severity::Medium,
+                    who(subject),
+                    format!("grant {} of a {} principal reaches {scope}", g.id, own.unwrap_or("module-less")),
+                    &g.id,
+                ));
             }
         }
         if subject.kind == PrincipalKind::McpServer {
@@ -199,7 +209,9 @@ pub fn check_audit(events: &[AuditEvent]) -> Vec<Finding> {
         if r.actor.kind == PrincipalKind::McpServer && r.outcome == Outcome::Deny {
             bump("mcp_permission_boundary", Severity::Medium, who(&r.actor), r.operation.clone(), "was refused");
         }
-        if let Some(a) = r.approval.as_deref() {
+        // Only single-use approvals (`apr_…` from authz); the CLI also records the recovery key
+        // id used as a second factor here, which legitimately repeats.
+        if let Some(a) = r.approval.as_deref().filter(|a| a.starts_with("apr_")) {
             if r.outcome == Outcome::Allow {
                 approvals.entry(a).or_default().push(ev);
             }
