@@ -64,9 +64,10 @@ export function planModuleEndpoint(
 
   const headers: Record<string, string> = { accept: "application/json" };
   if (endpoint.auth.scheme === "service-token") {
-    const principal = endpoint.auth.authorization?.principal;
-    if (principal && (principal.kind !== "service" || principal.id !== "home")) {
-      return planError(endpoint, apiVersion, apiSurface, integrationError("unsupported_authorization", "Endpoint requires a principal other than service:home"));
+    const authorization = endpoint.auth.authorization;
+    const principal = authorization?.principal;
+    if (!authorization || !principal || principal.kind !== "service" || principal.id !== "home" || authorization.action !== "read") {
+      return planError(endpoint, apiVersion, apiSurface, integrationError("unsupported_authorization", "Endpoint does not declare read authorization for service:home"));
     }
     if (!serviceToken) return planError(endpoint, apiVersion, apiSurface, integrationError("auth_unavailable", "DEVMOTER_HOME_SERVICE_TOKEN_FILE is not configured or readable", { retryable: true }));
     headers.authorization = `Bearer ${serviceToken}`;
