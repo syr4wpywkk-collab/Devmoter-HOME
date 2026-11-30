@@ -2187,6 +2187,7 @@ export const ja = {
   "apiChat.credentialBrokerOption": "DevMoter Secret Broker",
   "apiChat.brokerLeaseLabel": "Secret Broker の貸出 ID",
   "apiChat.brokerLeaseHint": "キーは Security Agent が付けて、貸出の通信先にだけ送ります。FAST はキーを持ちません。",
+  "apiChat.brokerLeaseRequired": "Secret Broker の貸出 ID を入力してください。",
   "apiChat.providerMetaBroker": "{source} · {count} モデル · Secret Broker",
   "apiChat.apiKeyLabel": "APIキー",
   "apiChat.advancedSummary": "詳細設定",

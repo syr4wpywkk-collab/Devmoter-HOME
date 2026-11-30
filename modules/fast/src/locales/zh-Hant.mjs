@@ -2187,6 +2187,7 @@ export const zhHant = {
   "apiChat.credentialBrokerOption": "DevMoter Secret Broker",
   "apiChat.brokerLeaseLabel": "Secret Broker 租約 ID",
   "apiChat.brokerLeaseHint": "由 Security Agent 加上金鑰，且只傳送到租約的目標位址；FAST 不持有金鑰。",
+  "apiChat.brokerLeaseRequired": "請輸入 Secret Broker 租約 ID。",
   "apiChat.providerMetaBroker": "{source} · {count} 個模型 · Secret Broker",
   "apiChat.apiKeyLabel": "API 金鑰",
   "apiChat.advancedSummary": "進階設定",

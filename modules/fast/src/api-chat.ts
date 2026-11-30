@@ -1148,9 +1148,18 @@ export function mountApiChat(
       event.preventDefault();
       const enteredKey = apiKeyInput.value.trim();
       const usesVault = credentialModeSelect.value === "vault";
+      const usesBroker = credentialModeSelect.value === "broker";
+      const enteredLease = brokerLeaseInput.value.trim();
       const selectedSecretRef = secretRefSelect.value;
 
-      if (!usesVault && !provider && !enteredKey) {
+      if (usesBroker && !enteredLease) {
+        formMessage.textContent = t("apiChat.brokerLeaseRequired");
+        formMessage.dataset.state = "error";
+        brokerLeaseInput.focus();
+        return;
+      }
+
+      if (!usesVault && !usesBroker && !provider && !enteredKey) {
         formMessage.textContent = t("apiChat.pasteApiKeyError");
         formMessage.dataset.state = "error";
         apiKeyInput.focus();
@@ -1171,7 +1180,7 @@ export function mountApiChat(
           .map(item => item.trim())
           .filter(Boolean);
 
-        if (enteredKey || usesVault) {
+        if (enteredKey || usesVault || usesBroker) {
           formMessage.textContent = t("apiChat.testingConnection");
           const tested = await apiJson<{ ok?: boolean; models?: string[] }>("/api/llm/test", {
             method: "POST",

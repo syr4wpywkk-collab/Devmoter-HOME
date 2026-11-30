@@ -2187,6 +2187,7 @@ export const en = {
   "apiChat.credentialBrokerOption": "DevMoter Secret Broker",
   "apiChat.brokerLeaseLabel": "Secret Broker lease ID",
   "apiChat.brokerLeaseHint": "The Security Agent adds the key and sends requests only to the lease's destination; FAST never holds it.",
+  "apiChat.brokerLeaseRequired": "Enter the Secret Broker lease id.",
   "apiChat.providerMetaBroker": "{source} · {count} models · Secret Broker",
   "apiChat.apiKeyLabel": "API Key",
   "apiChat.advancedSummary": "Advanced settings",
