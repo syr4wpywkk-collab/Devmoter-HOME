@@ -266,7 +266,7 @@ No store or log yet → `not_scanned`; an unreadable store or an audit chain tha
   files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `.cursorrules`, `.cursor/rules/`,
   `.github/copilot-instructions.md` in the repository; `~/.claude`, `~/.codex`, `~/.gemini`; Hermes
   `SOUL.md` and `memories/*.md` under `$HERMES_HOME` or `~/.hermes`, every profile). Security Agent
-  tokens, recovery keys and private keys are critical, provider API keys high. Placeholders such as
+  tokens (and the owner API token, matched by value), recovery keys and private keys are critical, provider API keys high. Placeholders such as
   `sk-xxxx…` are ignored. An unreadable file fails the scan, keeping the other findings.
 - `dsa_rule.base_credentials` (`devmoter.base_admin_credential_exposure`, rule 4): BASE's
   configuration (`$DEVMOTER_BASE_CONFIG`, else `modules/base/devmoter-base.config.json`). A full

@@ -61,7 +61,7 @@ fn ai_context_reports_secrets_in_agent_files_and_hermes_memories_without_values(
     std::fs::create_dir_all(hermes.join("memories")).unwrap();
     std::fs::write(hermes.join("memories/USER.md"), "likes tea\n").unwrap();
 
-    let r = secret_rules::ai_context(&NoGit, &home.0, &home.0, &hermes);
+    let r = secret_rules::ai_context(&NoGit, &home.0, &home.0, &hermes, None);
     assert_eq!(r.coverage, Coverage::Failed, "repository files were not checked: {:?}", r.note);
     let mut got: Vec<_> = r.findings.iter().map(|f| (f.rule_id.as_str(), f.severity, f.line)).collect();
     got.sort();
@@ -98,7 +98,7 @@ fn ai_context_reads_repository_agent_files_through_git() {
     std::fs::write(repo.0.join("AGENTS.md"), "no secrets\n").unwrap();
     std::fs::write(repo.0.join("sub/.cursor/rules/x.mdc"), format!("a\nb\ndsacap_{}\n", hex64())).unwrap();
     std::fs::write(repo.0.join("notes.md"), format!("dsacap_{}\n", hex64())).unwrap();
-    let r = secret_rules::ai_context(&devmoter_security::adapters::System, &repo.0, &home.0, &home.0.join(".hermes"));
+    let r = secret_rules::ai_context(&devmoter_security::adapters::System, &repo.0, &home.0, &home.0.join(".hermes"), None);
     assert_eq!(r.coverage, Coverage::Scanned, "{:?}", r.note);
     assert_eq!(r.findings.len(), 1, "only agent context files are read");
     assert_eq!(r.findings[0].severity, Severity::Critical);
@@ -182,4 +182,32 @@ fn base_key_store_tracked_by_git_is_exposure() {
     assert_eq!(r.coverage, Coverage::Scanned);
     assert_eq!(r.findings.len(), 1);
     assert!(r.findings[0].message.contains("tracked by git"));
+}
+
+#[test]
+fn every_kind_on_a_line_is_reported() {
+    let text = format!("{{\"openai\":\"sk-proj-Ab3dEf9hIjK2mNoPqR7tUvWx\",\"base\":\"{BASE_KEY}\"}}\n");
+    assert_eq!(secret_rules::credentials(&text), vec![(1, "API key"), (1, "BASE API key")]);
+}
+
+#[test]
+fn owner_api_token_and_profile_hermes_home_are_checked() {
+    let home = tmp("owner");
+    let root = home.0.join(".hermes");
+    std::fs::create_dir_all(root.join("memories")).unwrap();
+    std::fs::create_dir_all(root.join("profiles/work")).unwrap();
+    std::fs::create_dir_all(root.join("profiles/other/memories")).unwrap();
+    let owner = hex64();
+    std::fs::write(root.join("memories/MEMORY.md"), format!("api token {owner}\n")).unwrap();
+    std::fs::write(root.join("profiles/other/memories/m.md"), "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6\n").unwrap();
+    // HERMES_HOME names the `work` profile: the default home and the other profiles are still read.
+    let r = secret_rules::ai_context(&NoGit, &home.0, &home.0, &root.join("profiles/work"), Some(&owner));
+    let mut got: Vec<_> = r
+        .findings
+        .iter()
+        .map(|f| (f.severity, f.target.rsplit('/').next().unwrap().to_string()))
+        .collect();
+    got.sort();
+    assert_eq!(got, vec![(Severity::High, "m.md".into()), (Severity::Critical, "MEMORY.md".into())]);
+    assert!(r.findings.iter().all(|f| !f.message.contains(&owner)));
 }

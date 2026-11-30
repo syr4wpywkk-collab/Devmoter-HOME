@@ -95,15 +95,20 @@ pub fn credentials(text: &str) -> Vec<(u32, &'static str)> {
     let mut out = Vec::new();
     for (i, line) in text.lines().enumerate() {
         let n = i as u32 + 1;
+        let mut kinds: Vec<&'static str> = line.split(|c: char| !is_token_char(c)).filter_map(token_kind).collect();
         if line.contains("-----BEGIN") && line.contains("PRIVATE KEY-----") {
-            out.push((n, "private key"));
-            continue;
+            kinds.push("private key");
         }
-        if let Some(kind) = line.split(|c: char| !is_token_char(c)).find_map(token_kind) {
-            out.push((n, kind));
-        }
+        kinds.sort_unstable();
+        kinds.dedup();
+        out.extend(kinds.into_iter().map(|k| (n, k)));
     }
     out
+}
+
+/// The directory holding `p`; `.` for a bare file name.
+fn parent_dir(p: &Path) -> &Path {
+    p.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."))
 }
 
 fn read_bounded(p: &Path) -> Result<Option<String>, String> {
@@ -141,14 +146,24 @@ fn result(source: &str, target: &str, mut findings: Vec<Finding>, errors: Vec<St
     r
 }
 
-fn context_findings(path: &Path, text: &str) -> Vec<Finding> {
+fn context_findings(path: &Path, text: &str, owner_token: Option<&str>) -> Vec<Finding> {
     let target = path.display().to_string();
-    credentials(text)
+    let mut found = credentials(text);
+    // The owner API token has no prefix, so it is matched by value.
+    if let Some(tok) = owner_token.filter(|t| t.len() >= 32) {
+        found.extend(
+            text.lines()
+                .enumerate()
+                .filter(|(_, l)| l.contains(tok))
+                .map(|(i, _)| (i as u32 + 1, "Security Agent owner API token")),
+        );
+    }
+    found
         .into_iter()
         .map(|(line, kind)| {
             let (rule, severity) = match kind {
                 "BASE API key" => ("base_admin_credential_exposure", Severity::Critical),
-                "Security Agent token" | "recovery key" | "private key" => ("secret_in_ai_context", Severity::Critical),
+                "Security Agent token" | "Security Agent owner API token" | "recovery key" | "private key" => ("secret_in_ai_context", Severity::Critical),
                 _ => ("secret_in_ai_context", Severity::High),
             };
             let message = format!("line {line} holds a {kind} in a file AI agents load as context; rotate it and remove it");
@@ -159,6 +174,11 @@ fn context_findings(path: &Path, text: &str) -> Vec<Finding> {
 
 /// Hermes memory and persona files, for the default home and every profile.
 fn hermes_files(hermes: &Path) -> Result<Vec<PathBuf>, String> {
+    // HERMES_HOME may name a profile (`<root>/profiles/<name>`); every profile under the root is checked.
+    let hermes = match hermes.parent() {
+        Some(p) if p.file_name().is_some_and(|n| n == "profiles") => p.parent().unwrap_or(p),
+        _ => hermes,
+    };
     let mut homes = vec![hermes.to_path_buf()];
     match std::fs::read_dir(hermes.join("profiles")) {
         Ok(rd) => {
@@ -191,7 +211,8 @@ fn hermes_files(hermes: &Path) -> Result<Vec<PathBuf>, String> {
 /// `dsa_rule.ai_context`: agent instruction and memory files in the repository (tracked and
 /// untracked, not ignored), the user's agent files and Hermes memories. An unreadable file
 /// fails the scan; the findings from the files that were read are kept.
-pub fn ai_context(runner: &dyn Runner, root: &Path, home: &Path, hermes: &Path) -> ScanResult {
+/// `owner_token` is the agent's owner API token (`<state>/api-token`), matched by value.
+pub fn ai_context(runner: &dyn Runner, root: &Path, home: &Path, hermes: &Path, owner_token: Option<&str>) -> ScanResult {
     let mut files: Vec<PathBuf> = HOME_CONTEXT.iter().map(|p| home.join(p)).collect();
     let mut errors = Vec::new();
     match hermes_files(hermes) {
@@ -223,7 +244,7 @@ pub fn ai_context(runner: &dyn Runner, root: &Path, home: &Path, hermes: &Path) 
     let mut findings = Vec::new();
     for f in &files {
         match read_bounded(f) {
-            Ok(Some(text)) => findings.extend(context_findings(f, &text)),
+            Ok(Some(text)) => findings.extend(context_findings(f, &text, owner_token)),
             Ok(None) => {}
             Err(e) => errors.push(e),
         }
@@ -246,7 +267,7 @@ pub fn base_credentials(runner: &dyn Runner, config: &Path) -> ScanResult {
         Ok(v) => v,
         Err(e) => return ScanResult::failed(SOURCE, &target, &format!("not valid JSON: {e}")),
     };
-    let dir = config.parent().unwrap_or(Path::new("."));
+    let dir = parent_dir(config);
     let file = |section: &str, key: &str| cfg[section][key].as_str().map(|f| dir.join(f));
     let keys = file("auth", "keysFile");
     let mut findings = Vec::new();
@@ -293,15 +314,17 @@ pub fn base_credentials(runner: &dyn Runner, config: &Path) -> ScanResult {
                 }
                 #[cfg(not(unix))]
                 let _ = m;
-                let kd = k.parent().unwrap_or(Path::new("."));
+                let kd = parent_dir(&k);
                 if let Some(git) = runner.find("git") {
                     let name = k.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-                    if runner
-                        .run(&git, &["ls-files", "--error-unmatch", "--", &name], kd)
-                        .is_ok_and(|o| o.status.success())
-                    {
-                        let message = "the API key store is tracked by git; remove it from the index (git rm --cached) and revoke its keys".to_string();
-                        findings.push(finding("base_admin_credential_exposure", SOURCE, Severity::High, &t, None, message, "git"));
+                    match runner.run(&git, &["ls-files", "--error-unmatch", "--", &name], kd) {
+                        Ok(o) if o.status.success() => {
+                            let message = "the API key store is tracked by git; remove it from the index (git rm --cached) and revoke its keys".to_string();
+                            findings.push(finding("base_admin_credential_exposure", SOURCE, Severity::High, &t, None, message, "git"));
+                        }
+                        // Not tracked, or not in a repository.
+                        Ok(_) => {}
+                        Err(e) => errors.push(format!("git ls-files for the key store: {e}")),
                     }
                 } else {
                     errors.push("git not installed: could not check whether the key store is tracked".into());
