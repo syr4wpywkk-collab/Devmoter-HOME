@@ -476,6 +476,11 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
     }
 }
 
+/// A code or a passkey in this session; a trusted browser skipped the code, so it does not count.
+fn passed_second_factor(me: &Session) -> bool {
+    me.mfa && me.method != AuthMethod::TrustedDevice
+}
+
 fn passkey_view(p: &Passkey) -> Value {
     json!({ "id": p.id, "name": p.name, "created_at": p.created_at, "last_used_at": p.last_used_at, "synced": p.backup_eligible })
 }
@@ -484,8 +489,8 @@ fn register_options(store: &mut IdentityStore, me: &Session, now: u64) -> (Respo
     let Some(u) = store.users.get_mut(&me.principal.id) else {
         return (err(401, "session-invalid"), false);
     };
-    // With a second factor on, only a session that passed it may add a way around the password.
-    if u.totp.is_some() && !me.mfa {
+    // With a second factor on, only a session that entered it may add a way around the password.
+    if u.totp.is_some() && !passed_second_factor(me) {
         return (err(403, "mfa-required"), false);
     }
     if u.passkeys.len() >= MAX_PASSKEYS {
@@ -547,7 +552,7 @@ fn register_passkey(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, 
     let Some(u) = store.users.get_mut(&me.principal.id) else {
         return (err(401, "session-invalid"), false);
     };
-    if u.totp.is_some() && !me.mfa {
+    if u.totp.is_some() && !passed_second_factor(me) {
         return (err(403, "mfa-required"), false);
     }
     if u.passkeys.len() >= MAX_PASSKEYS {

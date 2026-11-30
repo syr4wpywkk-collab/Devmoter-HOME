@@ -135,6 +135,11 @@ impl RelyingParty {
             if host != id && !host.ends_with(&format!(".{id}")) {
                 return Err(format!("origin {o:?} is not on RP ID {id:?}"));
             }
+            // Browsers serialize the origin without its scheme's default port.
+            let o = match (scheme, o.rsplit_once(':')) {
+                ("https", Some((h, "443"))) | ("http", Some((h, "80"))) => h.to_string(),
+                _ => o,
+            };
             out.push(o);
         }
         Ok(Self { id, origins: out })

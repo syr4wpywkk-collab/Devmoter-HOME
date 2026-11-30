@@ -93,6 +93,12 @@ fn relying_party_matches_where_browsers_offer_webauthn() {
     assert!(RelyingParty::new("devmoter.lan", &["https://evil.example".into()]).is_err(), "not on the RP ID");
     assert!(RelyingParty::new("localhost", &["http://localhost:8790/path".into()]).is_err());
     assert!(RelyingParty::new("localhost", &[]).is_err());
+    let rp = RelyingParty::new("devmoter.lan", &["https://home.devmoter.lan:443/".into(), "https://x.devmoter.lan:8443".into()]).unwrap();
+    assert_eq!(
+        rp.origins,
+        ["https://home.devmoter.lan", "https://x.devmoter.lan:8443"],
+        "default port as browsers send it"
+    );
 }
 
 #[test]
