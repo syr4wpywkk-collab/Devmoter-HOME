@@ -1,0 +1,54 @@
+id: devmoter-unvalidated-input-js
+language: JavaScript
+severity: warning
+message: Request input used without validation (RegExp construction, object merge or dynamic key); validate it against a schema first.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: new_expression
+        - has:
+            field: constructor
+            regex: '^RegExp$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+              - regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+              - has:
+                  stopBy: end
+                  kind: member_expression
+                  regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '^(Object\.assign|_\.merge|_\.defaultsDeep|lodash\.merge|merge|deepMerge)$'
+        - has:
+            field: arguments
+            has:
+              regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)$'
+    - all:
+        - kind: spread_element
+        - has:
+            regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)$'
+        - inside:
+            kind: object
+    - all:
+        - kind: subscript_expression
+        - has:
+            field: index
+            any:
+            - regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+            - has:
+                stopBy: end
+                kind: member_expression
+                regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+        - inside:
+            kind: assignment_expression
+            field: left

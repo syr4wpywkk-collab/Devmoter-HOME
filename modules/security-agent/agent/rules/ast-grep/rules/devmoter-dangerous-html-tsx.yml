@@ -1,0 +1,47 @@
+id: devmoter-dangerous-html-tsx
+language: Tsx
+severity: warning
+message: Raw HTML rendering; render text through React or escape it instead of using innerHTML-style sinks.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: property_identifier
+        - regex: '^dangerouslySetInnerHTML$'
+    - all:
+        - any:
+            - kind: assignment_expression
+            - kind: augmented_assignment_expression
+        - has:
+            field: left
+            kind: member_expression
+            has:
+              field: property
+              regex: '^(innerHTML|outerHTML)$'
+        - not:
+            has:
+              field: right
+              any:
+                - regex: '^(""|''''|``|"[^"]*"|''[^'']*'')$'
+                - regex: '^[A-Z][A-Z0-9_]*(\.[A-Za-z0-9_]+)*$'
+                - all:
+                    - kind: template_string
+                    - not:
+                        has:
+                          kind: template_substitution
+                          not:
+                            has:
+                              any:
+                                - all:
+                                    - kind: call_expression
+                                    - regex: '^(esc|escape\w*|sanitize\w*|DOMPurify\.sanitize)\('
+                                - regex: '^[A-Z][A-Z0-9_]*(\.[A-Za-z0-9_]+)*$'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(\.insertAdjacentHTML|^document\.(write|writeln)|\.createContextualFragment)$'

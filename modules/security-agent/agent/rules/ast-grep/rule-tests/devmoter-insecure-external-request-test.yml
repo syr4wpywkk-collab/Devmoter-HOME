@@ -1,0 +1,12 @@
+id: devmoter-insecure-external-request
+valid:
+  - "fetch('https://api.example.com/v1')"
+  - "fetch('http://127.0.0.1:8795/v1/health')"
+  - "fetch(`http://localhost:${port}/api`)"
+  - "https.request({ rejectUnauthorized: true })"
+invalid:
+  - "fetch('http://api.example.com/v1')"
+  - "axios.post(`http://${host}/hook`, body)"
+  - "https.request({ host, rejectUnauthorized: false })"
+  - "process.env.NODE_TLS_REJECT_UNAUTHORIZED = '0'"
+  - "spawn(bin, args, { env: { NODE_TLS_REJECT_UNAUTHORIZED: '0' } })"

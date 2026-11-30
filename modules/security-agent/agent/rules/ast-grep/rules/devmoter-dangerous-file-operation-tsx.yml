@@ -1,0 +1,36 @@
+id: devmoter-dangerous-file-operation-tsx
+language: Tsx
+severity: error
+message: File operation on a path taken from request input, or world-writable permissions; resolve the path inside an allowed root first.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)(readFile|readFileSync|writeFile|writeFileSync|appendFile|appendFileSync|createReadStream|createWriteStream|rm|rmSync|rmdir|rmdirSync|unlink|unlinkSync|rename|renameSync|copyFile|copyFileSync|cp|cpSync|mkdir|mkdirSync|readdir|readdirSync|open|openSync|sendFile|download)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              any:
+              - regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+              - has:
+                  stopBy: end
+                  kind: member_expression
+                  regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)(chmod|chmodSync|fchmod|fchmodSync|lchmod|lchmodSync)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 2
+              regex: '^(0o?0?(777|666)|511|438|["''`]0?(777|666)["''`])$'

@@ -1,0 +1,10 @@
+id: devmoter-unsafe-process-exec
+valid:
+  - "spawn('git', ['status'])"
+  - "execFile('node', ['-c', file])"
+  - "spawn('sh', ['-c', cmd], { shell: true })"
+invalid:
+  - "spawn(req.body.cmd, args)"
+  - "execFile('/bin/sh', ['-c', script])"
+  - "spawnSync('bash', ['-c', `tar ${args}`])"
+  - "execa(req.query.tool)"

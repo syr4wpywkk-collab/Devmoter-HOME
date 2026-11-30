@@ -1,0 +1,11 @@
+id: devmoter-unvalidated-input
+valid:
+  - "new RegExp('^v(\\\\d+)$')"
+  - "Object.assign({}, defaults, parsed)"
+  - "const o = { ...defaults }"
+  - "map[key] = value"
+invalid:
+  - "new RegExp(req.query.pattern)"
+  - "Object.assign(user, req.body)"
+  - "const u = { ...req.body, id }"
+  - "settings[req.params.key] = value"

@@ -1,0 +1,66 @@
+id: devmoter-missing-authorization
+language: TypeScript
+severity: warning
+message: API route handler with no authorization check; call the permission gate before handling /api, /v1 or /admin requests.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)createServer$'
+        - has:
+            field: arguments
+            has:
+              any:
+                - kind: arrow_function
+                - kind: function_expression
+              all:
+                - has:
+                    stopBy: end
+                    any:
+                      - kind: string
+                      - kind: template_string
+                    regex: '^["''`]/(api|v1|admin)(/|["''`])'
+                - not:
+                    has:
+                      stopBy: end
+                      any:
+                        - kind: identifier
+                        - kind: property_identifier
+                      regex: '(?i)(auth|guard|token|session|permission|verify|allowed|principal)'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            kind: member_expression
+            has:
+              field: property
+              regex: '^(get|post|put|patch|delete|all)$'
+        - has:
+            field: arguments
+            all:
+              - has:
+                  nthChild: 1
+                  regex: '^["''`]/(api|v1|admin)(/|["''`])'
+              - has:
+                  nthChild: 2
+                  any:
+                    - kind: arrow_function
+                    - kind: function_expression
+                  not:
+                    has:
+                      stopBy: end
+                      any:
+                        - kind: identifier
+                        - kind: property_identifier
+                      regex: '(?i)(auth|guard|token|session|permission|verify|allowed|principal)'
+              - not:
+                  has:
+                    nthChild: 3
+                    regex: '.'

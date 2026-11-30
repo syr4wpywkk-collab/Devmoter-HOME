@@ -1,0 +1,70 @@
+id: devmoter-privilege-inheritance
+language: TypeScript
+severity: error
+message: Privileges raised or inherited wholesale (root uid/gid, sudo, setuid bits, wildcard or copied permissions); delegate only the narrowed permissions needed.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '^process\.(setuid|setgid|seteuid|setegid|initgroups)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              regex: '^(0|["''`]root["''`])$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?(uid|gid)["'']?$'
+        - has:
+            field: value
+            regex: '^0$'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)(spawn|spawnSync|execFile|execFileSync|exec|execSync|execa|execaSync)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              regex: '^["''`](sudo|doas|pkexec|su|runas)[\s"''`]'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)(chmod|chmodSync|fchmod|fchmodSync)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 2
+              regex: '^(0o?[2467][0-7]{3}|["''`][2467][0-7]{3}["''`])$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?(scopes?|permissions?|roles?|capabilities|grants?|allow(ed)?)["'']?$'
+        - has:
+            field: value
+            any:
+              - regex: '^["''`]\*["''`]$'
+              - all:
+                  - kind: array
+                  - has:
+                      regex: '^["''`]\*["''`]$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?(permissions|scopes|grants|capabilities)["'']?$'
+        - has:
+            field: value
+            regex: '(?i)^(parent|owner|delegator|issuer|caller|session|user)\.(permissions|scopes|grants|capabilities)$'

@@ -1,0 +1,15 @@
+id: devmoter-dangerous-html
+valid:
+  - "el.textContent = value"
+  - "el.innerHTML = ''"
+  - "el.innerHTML = '<b>static</b>'"
+  - "el.innerHTML = `<b>${escapeHtml(name)}</b>${ICONS.close}`"
+  - "btn.innerHTML = CLOSE_ICON"
+invalid:
+  - "el.innerHTML = `<b>${name}</b>`"
+  - "el.innerHTML = html"
+  - "node.outerHTML += `<p>${name}</p>`"
+  - "el.insertAdjacentHTML('beforeend', row)"
+  - "document.write(markup)"
+  - "createElement('div', { dangerouslySetInnerHTML: { __html: html } })"
+  - "range.createContextualFragment(html)"

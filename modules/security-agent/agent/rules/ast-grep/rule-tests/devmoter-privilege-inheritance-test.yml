@@ -1,0 +1,15 @@
+id: devmoter-privilege-inheritance
+valid:
+  - "process.setuid(1000)"
+  - "spawn('git', ['log'], { uid: 1000 })"
+  - "grant({ scopes: ['vault:read'] })"
+  - "fs.chmodSync(file, 0o755)"
+  - "delegate({ permissions: narrow(parent.permissions, wanted) })"
+invalid:
+  - "process.setuid(0)"
+  - "spawn('node', [main], { uid: 0, gid: 0 })"
+  - "execSync('sudo systemctl restart devmoter')"
+  - "spawn('pkexec', ['tee', path])"
+  - "fs.chmodSync(bin, 0o4755)"
+  - "grant({ scopes: ['*'] })"
+  - "delegate({ permissions: parent.permissions })"

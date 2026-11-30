@@ -1,0 +1,12 @@
+app.post("/api/items", (req, res) => { items.push(req.body); res.end(); });
+fs.writeFileSync(tokenPath, apiKey);
+console.log("token", token);
+res.sendFile(req.params.name);
+fetch("http://api.example.com/v1");
+el.innerHTML = `<b>${name}</b>`;
+Object.assign(user, req.body);
+spawn(req.body.cmd, args);
+res.setHeader("Access-Control-Allow-Origin", "*");
+puppeteer.launch({ args: ["--no-sandbox"] });
+process.setuid(0);
+const token = Math.random().toString(36);

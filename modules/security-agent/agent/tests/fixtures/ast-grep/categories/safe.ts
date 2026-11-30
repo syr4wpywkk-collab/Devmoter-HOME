@@ -1,0 +1,12 @@
+app.post("/api/items", requireAuth, (req, res) => { items.push(req.body); res.end(); });
+fs.writeFileSync(tokenPath, sealed);
+console.log("loaded", user.name);
+res.sendFile(path.join(root, "index.html"));
+fetch("https://api.example.com/v1");
+el.innerHTML = `<b>${escapeHtml(name)}</b>`;
+Object.assign({}, defaults, parsed);
+spawn("git", ["status"]);
+res.setHeader("Access-Control-Allow-Origin", "https://home.local");
+puppeteer.launch({ args: ["--headless"] });
+process.setuid(1000);
+const token = randomBytes(32).toString("hex");
