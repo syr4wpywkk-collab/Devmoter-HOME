@@ -398,31 +398,21 @@ fn stage_databases(stage: &Path, sqlite: &[String], postgres: &[String]) -> Resu
     Ok(())
 }
 
-/// One backup at a time shares the staging directory; a lock left by a
-/// process that no longer runs is taken over.
-fn backup_lock(staging: &Path) -> Result<PathBuf, String> {
-    use std::io::Write;
-    std::fs::create_dir_all(staging).map_err(|e| e.to_string())?;
-    set_mode(staging, 0o700);
-    let lock = staging.join("backup.lock");
-    for _ in 0..2 {
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&lock) {
-            Ok(mut f) => {
-                f.write_all(std::process::id().to_string().as_bytes()).map_err(|e| e.to_string())?;
-                return Ok(lock);
-            }
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
-                let pid = std::fs::read_to_string(&lock).unwrap_or_default();
-                let pid = pid.trim();
-                if !pid.is_empty() && Path::new("/proc").join(pid).exists() {
-                    return Err(format!("another backup is running (pid {pid})"));
-                }
-                let _ = std::fs::remove_file(&lock);
-            }
-            Err(e) => return Err(e.to_string()),
-        }
+/// One backup at a time shares the staging directory. The OS lock goes away
+/// with the process, so a crashed run or a reused PID never blocks the next one.
+fn backup_lock(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("backup.lock"))
+        .map_err(|e| e.to_string())?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err("another backup is running".into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
     }
-    Err("could not take the backup lock".into())
 }
 
 /// Escapes glob metacharacters so a path matches only itself.
@@ -455,7 +445,7 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
     paths.dedup();
     // A fixed path keeps every snapshot's path set the same, so retention groups them together.
     let stage = ctx.dir.join("staging").join("databases");
-    let lock = backup_lock(&ctx.dir.join("staging"))?;
+    let _lock = backup_lock(&ctx.dir)?;
     let _ = std::fs::remove_dir_all(&stage);
     let outcome = (|| {
         if !sqlite.is_empty() || !postgres.is_empty() {
@@ -493,7 +483,6 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
     })();
     // The staged dumps are our own copies; the originals are untouched.
     let _ = std::fs::remove_dir_all(&stage);
-    let _ = std::fs::remove_file(lock);
     let record = serde_json::json!({
         "at": at,
         "repo": repo,
@@ -795,6 +784,8 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let repo = flag(&args, "--repo").ok_or("--repo required")?;
             let snap = flag(&args, "--snapshot").ok_or("--snapshot required")?;
             let live = flag(&args, "--path").ok_or("--path required (the live directory to compare against)")?;
+            // Backups store sources as absolute paths.
+            let live = std::path::absolute(&live).map(|p| p.to_string_lossy().into_owned()).unwrap_or(live);
             rustic(&["diff", &format!("{snap}:{live}"), &live], &repo)?;
             println!("(preview only; nothing was restored or changed)");
         }

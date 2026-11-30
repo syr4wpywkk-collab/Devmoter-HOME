@@ -412,8 +412,13 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
         .status
         .success());
     assert!(logged().contains("app[[]1[]].db --glob"), "glob characters in a path are literal: {}", logged());
-    let lock = dir.join("staging").join("backup.lock");
-    std::fs::write(&lock, std::process::id().to_string()).unwrap();
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("backup.lock"))
+        .unwrap();
+    held.lock().unwrap();
     std::fs::create_dir_all(dir.join("staging").join("databases")).unwrap();
     std::fs::write(dir.join("staging").join("databases").join("running.dump"), "x").unwrap();
     assert!(err(&cli(&["backup", "create", "--repo", "/repo"], Some(&good))).contains("another backup is running"));
@@ -421,12 +426,11 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
         dir.join("staging").join("databases").join("running.dump").exists(),
         "a running backup's dumps are kept"
     );
-    std::fs::write(&lock, "999999999").unwrap();
+    drop(held);
     assert!(
         cli(&["backup", "create", "--repo", "/repo"], Some(&good)).status.success(),
-        "a stale lock is taken over"
+        "the lock goes away with its holder"
     );
-    assert!(!lock.exists());
     let doc = stdout(&cli(&["doctor"], None));
     assert!(doc.contains("last backup: ok") && doc.contains("backup schedule: none"), "{doc}");
 
@@ -482,6 +486,15 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     let p = cli(&["restore", "preview", "--repo", "/repo", "--snapshot", "abc", "--path", "/live"], None);
     assert!(stdout(&p).contains("preview only"), "{}", err(&p));
     assert!(logged().contains("diff abc:/live /live"));
+    assert!(cli(&["restore", "preview", "--repo", "/repo", "--snapshot", "abc", "--path", "projects"], None)
+        .status
+        .success());
+    let abs = std::env::current_dir().unwrap().join("projects");
+    assert!(
+        logged().contains(&format!("diff abc:{} {}", abs.display(), abs.display())),
+        "relative paths match the absolute source: {}",
+        logged()
+    );
     assert!(cli(&["backup", "diff", "--repo", "/repo", "--from", "a", "--to", "b"], None).status.success());
     assert!(logged().contains("diff a b"));
     std::fs::remove_dir_all(dir).unwrap();
