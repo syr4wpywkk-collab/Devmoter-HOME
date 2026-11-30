@@ -54,6 +54,7 @@
 | 28 | SQL実行権限の分離 |  | 未着手 |  |
 | 29 | バックアップ暗号化 |  | 未着手 |  |
 | 30 | セキュリティ診断のCI統合 |  | 未着手 |  |
+| 30a | DevMoter Security Agent の対処との連携 |  | 実装済み | `src/security/defense.ts`、`test/security/defense.test.ts`、`test/api/server.test.ts`。opt-in、Agent 不在時は読み取り以外を拒否 |
 
 ## Phase 4：Web管理画面
 

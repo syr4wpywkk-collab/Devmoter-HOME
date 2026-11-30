@@ -1,0 +1,70 @@
+// Asks the DevMoter Security Agent (`devmoter-security serve`) whether an
+// operation is blocked by an active countermeasure.
+//
+// Opt-in: without DEVMOTER_SECURITY_AGENT_URL, Base behaves as before. Once
+// configured, an agent that cannot be reached or answers unexpectedly denies
+// everything except reads (fail closed).
+
+import { readFile } from 'node:fs/promises';
+
+export type DefendedOp = 'read' | 'mutation';
+
+export interface DefenseDecision {
+  allowed: boolean;
+  reason: string;
+}
+
+export interface DefenseGate {
+  check(principal: string, op: DefendedOp): Promise<DefenseDecision>;
+}
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const MAX_RESPONSE_CHARS = 64 * 1024;
+
+export function createDefenseGate(options: { url: string; token: string; timeoutMs?: number; fetchImpl?: typeof fetch }): DefenseGate {
+  const timeoutMs = options.timeoutMs ?? 1500;
+  const fetchImpl = options.fetchImpl ?? fetch;
+  return {
+    async check(principal, op) {
+      const closed = (why: string): DefenseDecision => ({ allowed: op === 'read', reason: `the security agent is unavailable (${why})` });
+      let url: URL;
+      try {
+        url = new URL('/v1/check', options.url);
+      } catch {
+        return closed('invalid url');
+      }
+      if (url.protocol !== 'http:' || !LOOPBACK.has(url.hostname)) return closed('the agent url must be loopback http');
+      if (options.token === '') return closed('no token');
+      url.searchParams.set('principal', principal);
+      url.searchParams.set('op', op);
+      try {
+        const response = await fetchImpl(url, {
+          headers: { authorization: `Bearer ${options.token}` },
+          redirect: 'error',
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        if (response.status !== 200 && response.status !== 403) return closed(`HTTP ${response.status}`);
+        const text = await response.text();
+        if (text.length > MAX_RESPONSE_CHARS) return closed('oversized response');
+        const body: unknown = JSON.parse(text);
+        const allowed = (body as { allowed?: unknown } | null)?.allowed;
+        if (typeof allowed !== 'boolean' || allowed !== (response.status === 200)) return closed('malformed decision');
+        const reason = (body as { reason?: unknown }).reason;
+        return { allowed, reason: typeof reason === 'string' ? reason : '' };
+      } catch (error) {
+        return closed(error instanceof Error && error.name === 'TimeoutError' ? 'timeout' : 'unreachable');
+      }
+    },
+  };
+}
+
+/** Reads DEVMOTER_SECURITY_AGENT_URL and DEVMOTER_SECURITY_AGENT_TOKEN(_FILE); undefined when the URL is unset. */
+export async function defenseGateFromEnv(env: NodeJS.ProcessEnv): Promise<DefenseGate | undefined> {
+  const url = env.DEVMOTER_SECURITY_AGENT_URL?.trim();
+  if (!url) return undefined;
+  let token = env.DEVMOTER_SECURITY_AGENT_TOKEN?.trim() ?? '';
+  if (token === '' && env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) {
+    token = (await readFile(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, 'utf8').catch(() => '')).trim();
+  }
+  return createDefenseGate({ url, token });
+}

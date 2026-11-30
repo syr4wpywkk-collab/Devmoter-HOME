@@ -20,6 +20,7 @@ import http from 'node:http';
 import { commandOperation, sqlOperation, type AuditEvent, type AuditLog } from '../audit/log.ts';
 import type { KeyStore } from '../auth/keys.ts';
 import type { Logger } from '../logging/logger.ts';
+import type { DefenseGate } from '../security/defense.ts';
 import { EngineError, type Adapter, type CommandArg, type EngineErrorCode, type EngineName, type QueryParam } from '../engines/types.ts';
 
 export interface Database {
@@ -39,7 +40,15 @@ export interface ApiOptions {
   auth?: Pick<KeyStore, 'verify'>;
   /** When set, every request except /v1/health is recorded. */
   audit?: AuditLog;
+  /**
+   * When set, queries and commands are refused while a Security Agent countermeasure blocks them.
+   * Read-only databases are checked as reads, writable ones as mutations.
+   */
+  defense?: DefenseGate;
 }
+
+/** The principal Base presents to the Security Agent. */
+export const DEFENSE_PRINCIPAL = 'service:base';
 
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_CONCURRENT_QUERIES = 8;
@@ -230,6 +239,13 @@ export function createApiServer(options: ApiOptions): http.Server {
       if ((adapter.kind === 'sql') !== (operation === 'query')) {
         const instead = adapter.kind === 'sql' ? 'query' : 'command';
         throw new HttpError(400, 'unsupported_operation', `${database.engine} databases do not support /${operation}; use /v1/databases/${database.name}/${instead}`);
+      }
+      if (options.defense) {
+        const decision = await options.defense.check(DEFENSE_PRINCIPAL, database.readOnly ? 'read' : 'mutation');
+        if (!decision.allowed) {
+          log.defense = 'denied';
+          throw new HttpError(403, 'blocked_by_security_agent', `the DevMoter Security Agent blocked this operation: ${decision.reason}`);
+        }
       }
       if (runningQueries >= maxConcurrentQueries) {
         throw new HttpError(429, 'too_many_requests', 'too many queries are running; try again shortly', { 'Retry-After': '1' });

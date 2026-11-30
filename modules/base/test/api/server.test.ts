@@ -6,10 +6,11 @@ import os from 'node:os';
 import path from 'node:path';
 import { after, before, describe, test } from 'node:test';
 
-import { createApiServer, isLocalHostHeader, stopApiServer, type Database } from '../../src/api/server.ts';
+import { createApiServer, DEFENSE_PRINCIPAL, isLocalHostHeader, stopApiServer, type Database } from '../../src/api/server.ts';
 import { createSqliteAdapter } from '../../src/engines/sqlite.ts';
 import { EngineError, type CommandArg, type KeyValueAdapter, type QueryOptions, type QueryParam, type SqlAdapter } from '../../src/engines/types.ts';
 import { createLogger } from '../../src/logging/logger.ts';
+import type { DefenseGate } from '../../src/security/defense.ts';
 import { builtEngine } from '../engines/helpers.ts';
 
 interface Reply {
@@ -375,4 +376,48 @@ test('stopping the server cancels the queries still running after the grace peri
   assert.equal(cancelled, true);
   assert.ok(performance.now() - begun >= 90, 'running requests get the grace period');
   assert.equal(server.listening, false);
+});
+
+test('Security Agent countermeasures gate queries and commands before they reach the engine', async () => {
+  const asked: { principal: string; op: string }[] = [];
+  let blockMutations = true;
+  const defense: DefenseGate = {
+    async check(principal, op) {
+      asked.push({ principal, op });
+      return op === 'mutation' && blockMutations ? { allowed: false, reason: 'enter_safe_mode is active' } : { allowed: true, reason: 'ok' };
+    },
+  };
+  const ran: string[] = [];
+  const adapter = fakeAdapter(async (sql) => {
+    ran.push(sql);
+    return [{ ok: 1 }];
+  });
+  const server = createApiServer({
+    databases: [
+      { name: 'app', engine: 'sqlite', readOnly: false, adapter },
+      { name: 'reports', engine: 'sqlite', readOnly: true, adapter },
+    ],
+    logger: createLogger({ level: 'silent' }),
+    defense,
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    const denied = await call(port, 'POST', '/v1/databases/app/query', json({ sql: 'DELETE FROM t' }));
+    assert.equal(denied.status, 403);
+    assert.equal(denied.body.error.code, 'blocked_by_security_agent');
+    assert.match(denied.body.error.message, /enter_safe_mode/);
+    assert.deepEqual(ran, []);
+    const read = await call(port, 'POST', '/v1/databases/reports/query', json({ sql: 'SELECT 1' }));
+    assert.equal(read.status, 200);
+    assert.deepEqual(asked, [
+      { principal: DEFENSE_PRINCIPAL, op: 'mutation' },
+      { principal: DEFENSE_PRINCIPAL, op: 'read' },
+    ]);
+    blockMutations = false;
+    assert.equal((await call(port, 'POST', '/v1/databases/app/query', json({ sql: 'SELECT 1' }))).status, 200);
+    assert.deepEqual(ran, ['SELECT 1', 'SELECT 1']);
+  } finally {
+    await stopApiServer(server, 100);
+  }
 });
