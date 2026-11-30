@@ -359,7 +359,7 @@ test("Vault data is filtered, values only come back from reveal, and inputs are 
   await call("POST", `${P}/auth/vault/leases`, { cookie, body: JSON.stringify({ ...lease, paths: [] }) });
   assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/leases" && x.body)!.body!).paths, null, "no paths means any path");
   const before = seen.length;
-  for (const bad of [{ holder: "user:me" }, { holder: "service:" }, { purpose: " " }, { destinations: [] }, { destinations: ["ftp://x"] }, { operations: ["a b"] }, { paths: ["v1"] }, { paths: ["/a?b"] }, { ttlMinutes: 0 }, { ttlMinutes: 1441 }, { maxUses: 1001 }, { maxUses: 1.5 }, { inject: "cookie" }, { secretId: "../x" }]) {
+  for (const bad of [{ holder: "user:me" }, { holder: "service:" }, { purpose: " " }, { destinations: [] }, { destinations: ["ftp://x"] }, { destinations: ["https://api.openai.com/v1"] }, { destinations: ["https://a.com?x=1"] }, { destinations: ["https://u@a.com"] }, { operations: ["a b"] }, { paths: ["v1"] }, { paths: ["/a?b"] }, { ttlMinutes: 0 }, { ttlMinutes: 1441 }, { maxUses: 1001 }, { maxUses: 1.5 }, { inject: "cookie" }, { secretId: "../x" }]) {
     assert.equal((await call("POST", `${P}/auth/vault/leases`, { cookie, body: JSON.stringify({ ...lease, ...bad }) })).status, 400, JSON.stringify(bad));
   }
   assert.equal(seen.length, before, "rejected before the agent");

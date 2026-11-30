@@ -527,7 +527,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const input = await readInput(req, res);
       if (!input) return;
       const purpose = typeof input.purpose === "string" ? input.purpose.trim() : "";
-      const destinations = textList(input.destinations, 1, 8, (u) => u.length <= 256 && /^https?:\/\/[^\s]+$/.test(u));
+      // The Agent keeps only the origin of a destination, so a path here would silently widen the lease.
+      const destinations = textList(input.destinations, 1, 8, (u) => u.length <= 256 && /^https?:\/\/[^\s/?#@]+\/?$/.test(u));
       const operations = textList(input.operations, 1, 8, (o) => OPERATION.test(o));
       const paths = input.paths === undefined || (Array.isArray(input.paths) && input.paths.length === 0) ? null : textList(input.paths, 1, 16, (q) => q.length <= 256 && q.startsWith("/") && !q.startsWith("//") && !/[?#\s\\]/.test(q));
       const ttl = intIn(input.ttlMinutes, 1, 1440);
