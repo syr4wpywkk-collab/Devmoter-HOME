@@ -239,7 +239,16 @@ fn service_sign_in_request(
     body: &str,
     device: Option<&str>,
 ) -> Result<(String, Option<String>), &'static str> {
-    let ns = |d: &str| format!("svc-{}-{d}", &dsa_core::crypto::sha256_hex(caller.to_string().as_bytes())[..12]);
+    // `svc-` + 12 + `-` leaves 47 of the 64 characters a device name may have; a longer
+    // name is replaced by its digest, which every later call maps the same way.
+    let ns = |d: &str| {
+        let d = if d.len() > 47 {
+            dsa_core::crypto::sha256_hex(d.as_bytes())[..47].to_string()
+        } else {
+            d.to_string()
+        };
+        format!("svc-{}-{d}", &dsa_core::crypto::sha256_hex(caller.to_string().as_bytes())[..12])
+    };
     match (method, path) {
         ("GET", "/v1/auth/status") => Ok((body.to_string(), None)),
         ("POST", "/v1/auth/login") => {

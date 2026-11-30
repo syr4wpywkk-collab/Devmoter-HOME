@@ -49,6 +49,8 @@ fn service_tokens_only_check_their_own_principal() {
         status: 200,
         body: serde_json::json!({ "body": r.body, "device": r.device, "service": r.service }).to_string(),
     };
+    let long = "d".repeat(64);
+    let long_body = format!(r#"{{"user":"a","password":"b","device":"{long}"}}"#);
     let call = |bearer: &str, method, path, body, device| {
         let auth = format!("Bearer {bearer}");
         let r = devmoter_security::identity::AuthRequest {
@@ -73,6 +75,16 @@ fn service_tokens_only_check_their_own_principal() {
         "{ns}"
     );
     assert_eq!(call(&fast, "POST", "/v1/auth/login", r#"{"user":"a","password":"b"}"#, None).0, 403);
+    let (_, seen) = call(&fast, "POST", "/v1/auth/login", &long_body, None);
+    let long_ns = serde_json::from_str::<serde_json::Value>(seen["body"].as_str().unwrap()).unwrap()["device"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    assert!(dsa_core::accounts::valid_device(&long_ns), "a 64-character name still fits: {long_ns}");
+    assert_eq!(
+        call(&fast, "GET", "/v1/auth/session", "", Some(&long)).1["device"].as_str(),
+        Some(long_ns.as_str())
+    );
     let (status, seen) = call(&fast, "GET", "/v1/auth/session", "", Some("fast-1"));
     assert_eq!((status, seen["device"].as_str()), (200, Some(ns.as_str())), "same namespace on every call");
     assert_eq!(call(&fast, "POST", "/v1/auth/logout", "{}", Some("fast-1")).0, 200);
