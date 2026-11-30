@@ -137,17 +137,20 @@ main() {
   git fetch --quiet --prune "$remote" "$branch"
   local target
   target="$(git rev-parse "refs/remotes/$remote/$branch")"
-  # Ignored local files at paths the target tracks would be overwritten by the switch; keep them in the backup.
-  # A local file where the target has a directory is overwritten too, so trees are checked as well.
-  local clobbered=() path entry
-  while IFS= read -r -d '' path; do clobbered+=("$path"); done < <(
-    git ls-tree -r -t -z "$target" | while IFS= read -r -d '' entry; do
-      path="${entry#*$'\t'}"
-      case "$entry" in
-        *" tree "*) if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then printf '%s\0' "$path"; fi ;;
-        *) if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi ;;
-      esac
-    done | git check-ignore -z --stdin || true)
+  # Ignored local files at paths the target tracks would be overwritten by the switch; keep them in the
+  # backup. --directory keeps big ignored trees (node_modules) as one entry, so this stays fast.
+  local clobbered=() path tracked
+  while IFS= read -r -d '' path; do
+    path="${path%/}"
+    while IFS= read -r -d '' tracked; do
+      if [ -L "$path" ] || [ ! -d "$path" ]; then
+        clobbered+=("$path")
+        break
+      elif [ -e "$tracked" ] || [ -L "$tracked" ]; then
+        clobbered+=("$tracked")
+      fi
+    done < <(GIT_LITERAL_PATHSPECS=1 git ls-tree -r -z --name-only "$target" -- "$path")
+  done < <(git ls-files -z --others --ignored --exclude-standard --directory)
 
   say "1/6 未コミットの変更を退避"
   if [ -n "$(git status --porcelain)" ] || [ "${#clobbered[@]}" -gt 0 ]; then
