@@ -203,7 +203,11 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
 
     const token = sessionToken(req);
     if (route === "POST /logout") {
-      if (token) await agent("POST", "/v1/auth/logout", token, "{}");
+      const reply = token ? await agent("POST", "/v1/auth/logout", token, "{}") : null;
+      // Keep the cookie unless the agent ended the session (or it was already invalid), so the user can retry.
+      if (reply && (reply === "not-connected" || reply.status === "unreachable" || (reply.status !== 200 && reply.status !== 401))) {
+        return sendJson(res, 503, { error: "logout-failed" });
+      }
       res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, "", 0));
       return sendJson(res, 200, { ok: true });
     }
