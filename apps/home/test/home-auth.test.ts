@@ -147,7 +147,11 @@ test("auth off (default) keeps HOME open and never calls the agent for API acces
   const status = await new Promise<number>((resolve) => {
     request({ host: "127.0.0.1", port: p, path: `${P}/overview`, headers: { host: `127.0.0.1:${p}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).end();
   });
+  const login = await new Promise<number>((resolve) => {
+    request({ host: "127.0.0.1", port: p, method: "POST", path: `${P}/auth/login`, headers: { host: `127.0.0.1:${p}`, "content-type": "application/json" } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).end("{}");
+  });
   open.close();
   assert.equal(status, 200);
+  assert.equal(login, 404, "sign-in is not proxied while auth is off");
   assert.equal(seen.length, before);
 });

@@ -140,6 +140,7 @@ fn handle(
     let mut host = None;
     let mut authorization = None;
     let mut session = None;
+    let mut passive = false;
     let mut length: Option<usize> = None;
     let mut head = request_line.len();
     loop {
