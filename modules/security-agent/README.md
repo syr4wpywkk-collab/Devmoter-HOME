@@ -73,6 +73,31 @@ checks every 5 s), on `lock`, when the unlocking session signs out, when a
 countermeasure blocks its user, when defense state is unreadable, when the
 data key is rotated on disk, and when the agent stops. No route returns values.
 
+### Secret Broker
+
+A signed-in human whose session used MFA grants a service a lease; the
+service then fetches the value with its own service token
+(`devmoter-security service issue`) and injects it into one outgoing request
+or child process.
+
+| Route | Caller | |
+|---|---|---|
+| `GET /v1/vault/leases` | session | leases with state (`active`, `expired`, `used_up`, `revoked`), never values |
+| `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100}` |
+| `POST /v1/vault/leases/revoke` `{"id"}` | session | |
+| `POST /v1/broker/use` | service token | `{"lease_id","secret_id","purpose","destination","operation"}` → `{"value","uses_left","expires_at"}` |
+| `POST /v1/broker/redact` `{"text"}` | service token | secret-shaped tokens and unlocked vault values replaced by `[REDACTED]` |
+
+A use must match the lease's holder, secret, purpose, destination
+(scheme/host/port; https only, http only to loopback) and operation, inside
+its expiry (capped at 24 h and at the secret's own expiry) and budget (max
+1000). It is refused while the vault is locked (423), while a countermeasure
+blocks the service's `secret_access` and while defense state is unreadable.
+Every use is audited as `broker.use` with the lease, operation and
+destination, never the value. `packages/security-contracts` exports
+`useLeasedSecret` and `redactForAi` (fail closed: `ok: false` means do not
+send) for Node products.
+
 ## Incidents and countermeasures
 
 ```sh
@@ -139,5 +164,4 @@ unreadable `defense.json` refuses logins and sessions (503) until it is repaired
 passwords or tokens.
 
 ## Not done yet (later phases)
-HOME login UI, passkeys / WebAuthn and MFA, Secret Broker wiring into callers, sandbox executors, FAST/BASE/Devv-Agent wiring,
-BYOK AI Security Auditor.
+Passkeys / WebAuthn, sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.
