@@ -156,7 +156,11 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/auth/revoke"
             | "/v1/auth/activity"
             | "/v1/auth/devices"
-            | "/v1/auth/devices/remove"),
+            | "/v1/auth/devices/remove"
+            | "/v1/vault/status"
+            | "/v1/vault/unlock"
+            | "/v1/vault/lock"
+            | "/v1/vault/secrets"),
         ) => {
             let Some(token) = req.session else {
                 return err(401, "session-required");
@@ -185,8 +189,12 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             }
             match defense(paths.defense, &session.principal) {
                 Defense::Allowed => {}
-                Defense::Unavailable => return err(503, "defense-unavailable"),
+                Defense::Unavailable => {
+                    crate::vault_api::lock_all();
+                    return err(503, "defense-unavailable");
+                }
                 Defense::Blocked => {
+                    crate::vault_api::lock_for(Some(&session.principal), None);
                     // A countermeasure ends the session for good; lifting it must not revive a leaked token.
                     store.registry.revoke(&session.id, now);
                     let _ = store.save(paths.store, now);
@@ -318,6 +326,14 @@ fn finish_login(
 /// Returns the response and whether the store changed.
 fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &str, path: &str, body: &Value, now: u64) -> (Response, bool) {
     let mine = |s: &&Session| s.principal == me.principal;
+    if path.starts_with("/v1/vault/") {
+        let vault = paths.store.with_file_name("vault.json");
+        let (r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, now);
+        if let Some((op, ok, result)) = event {
+            audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+        }
+        return (r, false);
+    }
     match (method, path) {
         ("GET", "/v1/auth/session") => {
             let failures = store.registry.recent_failures(&me.principal, now, DAY_MS);
@@ -328,6 +344,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
         }
         ("POST", "/v1/auth/logout") => {
             store.registry.revoke(&me.id, now);
+            crate::vault_api::lock_for(None, Some(&me.id));
             audit(paths, &me.principal, "logout", &me.id, Outcome::Allow, "session_revoked");
             (respond(200, json!({ "ok": true })), true)
         }

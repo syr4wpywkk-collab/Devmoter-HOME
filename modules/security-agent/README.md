@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check` and `/v1/auth` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity`, `service` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check`, `/v1/auth` and `/v1/vault` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity`, `service` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `account reset --user U [--clear-mfa] [--generate]` (recovery-key sign-in recovery: new password, lockout cleared, all the account's sessions ended, second factor optionally removed; works with the agent and HOME down), `backup`, `restore`, `restore test` (restores into a fresh dir under the state dir and records the result for `doctor`) |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -56,6 +56,22 @@ XChaCha20-Poly1305 entries under a random data key, which is wrapped by an
 Argon2id key derived from the passphrase. Entry id, category and key
 generation are bound as associated data. AI principals never receive values
 (they use the Secret Broker); the audit log records ids, never values.
+
+`serve` can also hold the vault unlocked for the Secret Broker, behind the API
+token and a signed-in session (`X-DevMoter-Session`):
+
+| Route | |
+|---|---|
+| `GET /v1/vault/status` | `initialized`, `locked`, `idle_ms`, `locks_at` |
+| `POST /v1/vault/unlock` `{"passphrase"}` | 5 wrong passphrases refuse unlocking for 15 minutes (429) |
+| `POST /v1/vault/lock` | drops the key now |
+| `GET /v1/vault/secrets` | metadata only, readable while locked |
+
+The data key exists only in the agent's memory and is zeroed when it locks:
+after `DEVMOTER_VAULT_IDLE_MINUTES` (1-60, default 5) without use (a timer
+checks every 5 s), on `lock`, when the unlocking session signs out, when a
+countermeasure blocks its user, when defense state is unreadable, when the
+data key is rotated on disk, and when the agent stops. No route returns values.
 
 ## Incidents and countermeasures
 

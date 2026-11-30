@@ -202,7 +202,7 @@ fn handle(
             }
         }
     }
-    let r = if path.starts_with("/v1/auth/") {
+    let r = if path.starts_with("/v1/auth/") || path.starts_with("/v1/vault/") {
         match length.unwrap_or(0) {
             n if n > MAX_BODY => Response {
                 status: 413,
