@@ -406,6 +406,12 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
         "live file is excluded: {}",
         logged()
     );
+    let odd = data.join("app[1].db");
+    std::fs::write(&odd, "sqlite").unwrap();
+    assert!(cli(&["backup", "create", "--repo", "/repo", "--sqlite", odd.to_str().unwrap()], Some(&good))
+        .status
+        .success());
+    assert!(logged().contains("app[[]1[]].db --glob"), "glob characters in a path are literal: {}", logged());
     let doc = stdout(&cli(&["doctor"], None));
     assert!(doc.contains("last backup: ok") && doc.contains("backup schedule: none"), "{doc}");
 

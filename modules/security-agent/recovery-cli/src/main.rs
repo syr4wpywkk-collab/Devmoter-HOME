@@ -398,6 +398,16 @@ fn stage_databases(stage: &Path, sqlite: &[String], postgres: &[String]) -> Resu
     Ok(())
 }
 
+/// Escapes glob metacharacters so a path matches only itself.
+fn glob_literal(path: &str) -> String {
+    path.chars()
+        .map(|c| match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
 /// Backs up the DevMoter data dir (or the given sources) plus consistent
 /// database dumps, and records the outcome for `doctor` and HOME.
 fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], postgres: &[String], scheduled: bool) -> Result<(), String> {
@@ -409,7 +419,11 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
             .map(|p| p.to_string_lossy().into_owned())
             .collect()
     } else {
-        sources.to_vec()
+        // Absolute paths, so the absolute database exclusions below match.
+        sources
+            .iter()
+            .map(|s| std::path::absolute(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| s.clone()))
+            .collect()
     };
     paths.dedup();
     // A fixed path keeps every snapshot's path set the same, so retention groups them together.
@@ -427,7 +441,7 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
         let raw_db: Vec<String> = sqlite
             .iter()
             .filter_map(|d| std::fs::canonicalize(d).ok())
-            .flat_map(|d| ["", "-wal", "-shm", "-journal"].map(|s| format!("!{}{s}", d.display())))
+            .flat_map(|d| ["", "-wal", "-shm", "-journal"].map(|s| format!("!{}{s}", glob_literal(&d.to_string_lossy()))))
             .collect();
         let mut a = vec![
             "backup",
