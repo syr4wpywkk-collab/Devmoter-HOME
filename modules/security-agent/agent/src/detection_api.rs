@@ -23,6 +23,7 @@ pub const MAX_FALSE_POSITIVE_DAYS: u64 = 365;
 const HISTORY: usize = 200;
 const SCAN_HISTORY: usize = 100;
 const DIFF_CAP: usize = 50;
+const MAX_VIEW_FINDINGS: usize = 1000;
 const DAY_MS: u64 = 86_400_000;
 static LOCK: Mutex<()> = Mutex::new(());
 
@@ -35,6 +36,9 @@ pub enum Disposition {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Mark {
+    pub fingerprint: String,
+    /// The scan target (repository, state directory, ...) the finding was reported for.
+    pub scope: String,
     pub rule_id: String,
     pub state: Disposition,
     pub reason: String,
@@ -49,6 +53,7 @@ pub struct Change {
     pub actor: Principal,
     /// `mark` or `reopen`.
     pub kind: String,
+    pub key: String,
     pub fingerprint: String,
     pub rule_id: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -62,6 +67,7 @@ pub struct Change {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct Store {
     pub version: u32,
+    /// Keyed by `mark_key`.
     #[serde(default)]
     pub marks: BTreeMap<String, Mark>,
     /// Oldest first.
@@ -69,11 +75,12 @@ pub struct Store {
     pub history: Vec<Change>,
 }
 
-/// Where and when a finding was first seen, kept for the findings of the last scan.
+/// When a finding was first seen, and the scanner and target that reported it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Seen {
     pub at: u64,
-    pub source: String,
+    pub scanner: String,
+    pub scope: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -93,11 +100,17 @@ pub struct ScanEntry {
 #[derive(Debug, Default, Serialize, Deserialize)]
 pub struct ScanHistory {
     pub version: u32,
+    /// Keyed by `mark_key`; kept for the findings still open.
     #[serde(default)]
     pub first_seen: BTreeMap<String, Seen>,
     /// Oldest first.
     #[serde(default)]
     pub scans: Vec<ScanEntry>,
+}
+
+/// Identifies one finding of one scan target: the same file flagged in two repositories gets two keys.
+pub fn mark_key(scope: &str, rule_id: &str, fingerprint: &str) -> String {
+    dsa_core::crypto::sha256_hex(format!("{scope}\0{rule_id}\0{fingerprint}").as_bytes())[..32].to_string()
 }
 
 fn store_path(state: &Path) -> PathBuf {
@@ -124,74 +137,89 @@ pub fn load_store(state: &Path) -> Option<Store> {
 }
 
 fn load_history(state: &Path) -> Option<ScanHistory> {
-    load(&history_path(state), |h: &ScanHistory| h.version).map(|mut h| {
-        h.version = VERSION;
-        h
-    })
+    load(&history_path(state), |h: &ScanHistory| h.version)
 }
 
 fn write_private(p: &Path, value: &impl Serialize) -> std::io::Result<()> {
     use std::io::Write;
     use std::os::unix::fs::OpenOptionsExt;
     let bytes = serde_json::to_vec_pretty(value).map_err(std::io::Error::other)?;
-    let tmp = p.with_extension(format!(
-        "{}.tmp",
-        dsa_core::crypto::random_id("w").map_err(|e| std::io::Error::other(e.to_string()))?
-    ));
+    let id = dsa_core::crypto::random_id("w").map_err(|e| std::io::Error::other(e.to_string()))?;
+    let tmp = p.with_extension(format!("{id}.tmp"));
     let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).open(&tmp)?;
     f.write_all(&bytes)?;
     f.sync_all()?;
     std::fs::rename(&tmp, p)
 }
 
-/// Dispositions in force at `now`; an unreadable store yields none.
+/// Dispositions in force at `now`, by `mark_key`; an unreadable store yields none.
 pub fn active_marks(state: &Path, now: u64) -> BTreeMap<String, Mark> {
     load_store(state)
         .map(|s| s.marks.into_iter().filter(|(_, m)| m.expires_at > now).collect())
         .unwrap_or_default()
 }
 
-/// Records what changed since the previous scan. A finding is only counted as resolved when
-/// its scanner covered its target this time; a failed scanner keeps its earlier findings open.
+/// (scan target, fingerprint) of each finding of `report` with a disposition in force.
+pub fn suppressed(state: &Path, report: Option<&ScanReport>, now: u64) -> Vec<(String, String)> {
+    let marks = active_marks(state, now);
+    let mut out = Vec::new();
+    for s in report.map(|r| r.scans.as_slice()).unwrap_or_default() {
+        for f in &s.findings {
+            if marks.contains_key(&mark_key(&s.target, &f.rule_id, &f.fingerprint)) {
+                out.push((s.target.clone(), f.fingerprint.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Records what changed since the previous scan. A finding only counts as resolved when the
+/// scanner that reported it covered the same target this time; a failed scanner keeps its
+/// earlier findings open. An unreadable history starts over.
 pub fn record_scan(state: &Path, report: &ScanReport) -> Result<(), String> {
     let mut h = load_history(state).unwrap_or_default();
-    let covered: BTreeSet<&str> = report
+    h.version = VERSION;
+    let covered: BTreeSet<(&str, &str)> = report
         .scans
         .iter()
         .filter(|s| s.coverage == Coverage::Scanned)
-        .map(|s| s.source.as_str())
+        .map(|s| (s.source.as_str(), s.target.as_str()))
         .collect();
     let mut current: BTreeMap<String, Seen> = BTreeMap::new();
     let mut new = Vec::new();
     let (mut critical, mut high, mut findings) = (0, 0, 0);
-    for f in report.scans.iter().flat_map(|s| &s.findings) {
-        findings += 1;
-        match f.severity {
-            Severity::Critical => critical += 1,
-            Severity::High => high += 1,
-            _ => {}
-        }
-        if current.contains_key(&f.fingerprint) {
-            continue;
-        }
-        let seen = h.first_seen.get(&f.fingerprint).cloned().unwrap_or_else(|| {
-            new.push(f.fingerprint.clone());
-            Seen {
-                at: report.generated_at_ms,
-                source: f.source.clone(),
+    for s in &report.scans {
+        for f in &s.findings {
+            findings += 1;
+            match f.severity {
+                Severity::Critical => critical += 1,
+                Severity::High => high += 1,
+                _ => {}
             }
-        });
-        current.insert(f.fingerprint.clone(), seen);
+            let key = mark_key(&s.target, &f.rule_id, &f.fingerprint);
+            if current.contains_key(&key) {
+                continue;
+            }
+            let seen = h.first_seen.get(&key).cloned().unwrap_or_else(|| {
+                new.push(key.clone());
+                Seen {
+                    at: report.generated_at_ms,
+                    scanner: s.source.clone(),
+                    scope: s.target.clone(),
+                }
+            });
+            current.insert(key, seen);
+        }
     }
     let mut resolved = Vec::new();
-    for (fp, seen) in std::mem::take(&mut h.first_seen) {
-        if current.contains_key(&fp) {
+    for (key, seen) in std::mem::take(&mut h.first_seen) {
+        if current.contains_key(&key) {
             continue;
         }
-        if covered.contains(seen.source.as_str()) {
-            resolved.push(fp);
+        if covered.contains(&(seen.scanner.as_str(), seen.scope.as_str())) {
+            resolved.push(key);
         } else {
-            current.insert(fp, seen);
+            current.insert(key, seen);
         }
     }
     h.first_seen = current;
@@ -222,30 +250,48 @@ fn err(status: u16, e: &str) -> Response {
     respond(status, json!({ "error": e }))
 }
 
+fn rank(s: Severity) -> u8 {
+    match s {
+        Severity::Critical => 4,
+        Severity::High => 3,
+        Severity::Medium => 2,
+        Severity::Low => 1,
+        Severity::Info => 0,
+    }
+}
+
 fn view(state: &Path, store: &Store, now: u64) -> Value {
     let report = read_report(state);
     let history = load_history(state).unwrap_or_default();
     let mut findings = Vec::new();
     let mut scans = Vec::new();
-    if let Some(r) = &report {
-        for s in &r.scans {
-            scans.push(json!({ "source": s.source, "target": s.target, "coverage": s.coverage, "finding_count": s.findings.len(), "truncated": s.truncated }));
-            for f in &s.findings {
-                let mark = store.marks.get(&f.fingerprint).filter(|m| m.expires_at > now && m.rule_id == f.rule_id);
-                let mut v = serde_json::to_value(f).expect("finding serializes");
-                v["first_seen"] = json!(history.first_seen.get(&f.fingerprint).map(|s| s.at));
-                v["disposition"] = serde_json::to_value(mark).expect("mark serializes");
-                findings.push(v);
-            }
+    for s in report.as_ref().map(|r| r.scans.as_slice()).unwrap_or_default() {
+        scans.push(json!({ "source": s.source, "target": s.target, "coverage": s.coverage, "finding_count": s.findings.len(), "truncated": s.truncated }));
+        for f in &s.findings {
+            let key = mark_key(&s.target, &f.rule_id, &f.fingerprint);
+            let mark = store.marks.get(&key).filter(|m| m.expires_at > now);
+            let mut v = serde_json::to_value(f).expect("finding serializes");
+            v["first_seen"] = json!(history.first_seen.get(&key).map(|s| s.at));
+            v["disposition"] = serde_json::to_value(mark).expect("mark serializes");
+            v["key"] = json!(key);
+            findings.push((rank(f.severity), v));
         }
     }
+    findings.sort_by_key(|(r, _)| std::cmp::Reverse(*r));
+    findings.truncate(MAX_VIEW_FINDINGS);
     json!({
         "scanned_at": report.as_ref().map(|r| r.generated_at_ms),
         "scans": scans,
-        "findings": findings,
+        "findings": findings.into_iter().map(|(_, v)| v).collect::<Vec<_>>(),
         "history": store.history.iter().rev().collect::<Vec<_>>(),
         "scan_history": history.scans.iter().rev().collect::<Vec<_>>(),
     })
+}
+
+fn save(state: &Path, store: &mut Store) -> bool {
+    let excess = store.history.len().saturating_sub(HISTORY);
+    store.history.drain(..excess);
+    write_private(&store_path(state), store).is_ok()
 }
 
 /// Returns the response and an audit event (operation, allowed, result).
@@ -265,98 +311,99 @@ pub fn handle(
     let Some(mut store) = load_store(state) else {
         return (err(503, "detection-unavailable"), None);
     };
-    match (method, route) {
-        ("GET", "/v1/detection") => (respond(200, view(state, &store, now)), None),
-        ("POST", "/v1/detection/mark") => {
-            if !(me.mfa && me.method != AuthMethod::TrustedDevice) {
-                return (err(403, "mfa-required"), None);
-            }
-            if !DefenseState::load(paths.defense).check(&me.principal, DefendedOp::Mutation).allowed {
-                return (err(403, "blocked-by-countermeasure"), Some(("detection_mark", false, "blocked".into())));
-            }
-            let fingerprint = body["fingerprint"].as_str().unwrap_or("");
-            let rule_id = body["rule_id"].as_str().unwrap_or("");
-            let reason = body["reason"].as_str().map(str::trim).unwrap_or("");
-            let state_v = serde_json::from_value::<Disposition>(body["state"].clone()).ok();
-            let days = body["days"].as_u64().unwrap_or(0);
-            let max = match state_v {
-                Some(Disposition::AcceptedRisk) => MAX_ACCEPT_DAYS,
-                _ => MAX_FALSE_POSITIVE_DAYS,
-            };
-            let Some(disposition) = state_v else {
-                return (err(400, "invalid-request"), None);
-            };
-            if reason.is_empty() || reason.chars().count() > MAX_REASON || reason.chars().any(char::is_control) || !(1..=max).contains(&days) {
-                return (err(400, "invalid-request"), None);
-            }
-            let current = read_report(state).is_some_and(|r| {
-                r.scans
-                    .iter()
-                    .flat_map(|s| &s.findings)
-                    .any(|f| f.fingerprint == fingerprint && f.rule_id == rule_id)
-            });
-            if !current {
-                return (err(404, "finding-not-found"), None);
-            }
-            let mark = Mark {
-                rule_id: rule_id.into(),
-                state: disposition,
-                reason: reason.into(),
-                by: me.principal.clone(),
-                at: now,
-                expires_at: now + days * DAY_MS,
-            };
-            store.marks.retain(|_, m| m.expires_at > now);
-            store.marks.insert(fingerprint.into(), mark.clone());
-            store.history.push(Change {
-                at: now,
-                actor: me.principal.clone(),
-                kind: "mark".into(),
-                fingerprint: fingerprint.into(),
-                rule_id: rule_id.into(),
-                state: Some(disposition),
-                reason: Some(mark.reason.clone()),
-                expires_at: Some(mark.expires_at),
-            });
-            let excess = store.history.len().saturating_sub(HISTORY);
-            store.history.drain(..excess);
-            if write_private(&store_path(state), &store).is_err() {
-                return (err(503, "detection-unavailable"), None);
-            }
-            let label = serde_json::to_value(disposition)
-                .ok()
-                .and_then(|v| v.as_str().map(str::to_owned))
-                .unwrap_or_default();
-            (
-                respond(200, json!({ "disposition": mark })),
-                Some(("detection_mark", true, format!("{label} {rule_id} {fingerprint}"))),
-            )
-        }
-        ("POST", "/v1/detection/reopen") => {
-            let fingerprint = body["fingerprint"].as_str().unwrap_or("");
-            let Some(mark) = store.marks.remove(fingerprint) else {
-                return (err(404, "not-marked"), None);
-            };
-            store.history.push(Change {
-                at: now,
-                actor: me.principal.clone(),
-                kind: "reopen".into(),
-                fingerprint: fingerprint.into(),
-                rule_id: mark.rule_id.clone(),
-                state: None,
-                reason: None,
-                expires_at: None,
-            });
-            let excess = store.history.len().saturating_sub(HISTORY);
-            store.history.drain(..excess);
-            if write_private(&store_path(state), &store).is_err() {
-                return (err(503, "detection-unavailable"), None);
-            }
-            (
-                respond(200, json!({ "ok": true })),
-                Some(("detection_reopen", true, format!("{} {fingerprint}", mark.rule_id))),
-            )
-        }
-        _ => (err(404, "not-found"), None),
+    if method == "GET" && route == "/v1/detection" {
+        return (respond(200, view(state, &store, now)), None);
     }
+    let op = match (method, route) {
+        ("POST", "/v1/detection/mark") => "detection_mark",
+        ("POST", "/v1/detection/reopen") => "detection_reopen",
+        _ => return (err(404, "not-found"), None),
+    };
+    if !DefenseState::load(paths.defense).check(&me.principal, DefendedOp::Mutation).allowed {
+        return (err(403, "blocked-by-countermeasure"), Some((op, false, "blocked".into())));
+    }
+    let key = body["key"].as_str().unwrap_or("");
+    if op == "detection_reopen" {
+        let Some(mark) = store.marks.remove(key) else {
+            return (err(404, "not-marked"), None);
+        };
+        store.history.push(Change {
+            at: now,
+            actor: me.principal.clone(),
+            kind: "reopen".into(),
+            key: key.into(),
+            fingerprint: mark.fingerprint.clone(),
+            rule_id: mark.rule_id.clone(),
+            state: None,
+            reason: None,
+            expires_at: None,
+        });
+        if !save(state, &mut store) {
+            return (err(503, "detection-unavailable"), None);
+        }
+        return (
+            respond(200, json!({ "ok": true })),
+            Some((op, true, format!("{} {}", mark.rule_id, mark.fingerprint))),
+        );
+    }
+    if !(me.mfa && me.method != AuthMethod::TrustedDevice) {
+        return (err(403, "mfa-required"), None);
+    }
+    let reason = body["reason"].as_str().map(str::trim).unwrap_or("");
+    let days = body["days"].as_u64().unwrap_or(0);
+    let Some(disposition) = serde_json::from_value::<Disposition>(body["state"].clone()).ok() else {
+        return (err(400, "invalid-request"), None);
+    };
+    let max = match disposition {
+        Disposition::AcceptedRisk => MAX_ACCEPT_DAYS,
+        Disposition::FalsePositive => MAX_FALSE_POSITIVE_DAYS,
+    };
+    if reason.is_empty() || reason.chars().count() > MAX_REASON || reason.chars().any(char::is_control) || !(1..=max).contains(&days) {
+        return (err(400, "invalid-request"), None);
+    }
+    let found = read_report(state).and_then(|r| {
+        r.scans.iter().find_map(|s| {
+            s.findings
+                .iter()
+                .find(|f| mark_key(&s.target, &f.rule_id, &f.fingerprint) == key)
+                .map(|f| (s.target.clone(), f.rule_id.clone(), f.fingerprint.clone()))
+        })
+    });
+    let Some((scope, rule_id, fingerprint)) = found else {
+        return (err(404, "finding-not-found"), None);
+    };
+    let mark = Mark {
+        fingerprint: fingerprint.clone(),
+        scope,
+        rule_id: rule_id.clone(),
+        state: disposition,
+        reason: reason.into(),
+        by: me.principal.clone(),
+        at: now,
+        expires_at: now + days * DAY_MS,
+    };
+    store.marks.retain(|_, m| m.expires_at > now);
+    store.marks.insert(key.into(), mark.clone());
+    store.history.push(Change {
+        at: now,
+        actor: me.principal.clone(),
+        kind: "mark".into(),
+        key: key.into(),
+        fingerprint: fingerprint.clone(),
+        rule_id: rule_id.clone(),
+        state: Some(disposition),
+        reason: Some(mark.reason.clone()),
+        expires_at: Some(mark.expires_at),
+    });
+    if !save(state, &mut store) {
+        return (err(503, "detection-unavailable"), None);
+    }
+    let label = serde_json::to_value(disposition)
+        .ok()
+        .and_then(|v| v.as_str().map(str::to_owned))
+        .unwrap_or_default();
+    (
+        respond(200, json!({ "disposition": mark })),
+        Some((op, true, format!("{label} {rule_id} {fingerprint}"))),
+    )
 }

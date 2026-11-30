@@ -129,7 +129,7 @@ fn scan_history_counts_new_and_resolved_only_where_the_scanner_ran() {
     assert_eq!(s, 200, "{v}");
     let h = v["scan_history"].as_array().unwrap();
     assert_eq!(h.len(), 2);
-    assert_eq!(h[0]["resolved"], serde_json::json!(["f1"]));
+    assert_eq!(h[0]["resolved"], serde_json::json!([detection_api::mark_key("repo", "r", "f1")]));
     assert_eq!(h[0]["not_clean"], 1);
     assert_eq!(h[1]["new_total"], 2);
 }
@@ -141,28 +141,29 @@ fn marking_needs_mfa_a_current_finding_a_reason_and_an_expiry() {
     posture::write_report(&e.dir, &r).unwrap();
     detection_api::record_scan(&e.dir, &r).unwrap();
     let now = 1_234_567_890_000;
+    let k1 = detection_api::mark_key("repo", "devmoter.lan", "f1");
     let (_, out) = e.login(PW, now);
     let plain = out["token"].as_str().unwrap().to_string();
     let body = |fp: &str, state: &str, reason: &str, days: u64| {
-        serde_json::json!({ "fingerprint": fp, "rule_id": "devmoter.lan", "state": state, "reason": reason, "days": days }).to_string()
+        serde_json::json!({ "key": fp, "rule_id": "devmoter.lan", "state": state, "reason": reason, "days": days }).to_string()
     };
     assert_eq!(e.call("GET", "/v1/detection", None, "", now).0, 401);
     assert_eq!(
-        e.call("POST", "/v1/detection/mark", Some(&plain), &body("f1", "false_positive", "test box", 30), now)
+        e.call("POST", "/v1/detection/mark", Some(&plain), &body(&k1, "false_positive", "test box", 30), now)
             .0,
         403
     );
     let tok = mfa_session(&e, now);
     for (b, want) in [
-        (body("f9", "false_positive", "x", 30), 404),
-        (body("f1", "false_positive", " ", 30), 400),
-        (body("f1", "accepted_risk", "x", 91), 400),
-        (body("f1", "false_positive", "x", 0), 400),
-        (body("f1", "ignored", "x", 3), 400),
+        (body("0000", "false_positive", "x", 30), 404),
+        (body(&k1, "false_positive", " ", 30), 400),
+        (body(&k1, "accepted_risk", "x", 91), 400),
+        (body(&k1, "false_positive", "x", 0), 400),
+        (body(&k1, "ignored", "x", 3), 400),
     ] {
         assert_eq!(e.call("POST", "/v1/detection/mark", Some(&tok), &b, now).0, want, "{b}");
     }
-    let (s, v) = e.call("POST", "/v1/detection/mark", Some(&tok), &body("f1", "accepted_risk", "lab only", 90), now);
+    let (s, v) = e.call("POST", "/v1/detection/mark", Some(&tok), &body(&k1, "accepted_risk", "lab only", 90), now);
     assert_eq!(s, 200, "{v}");
     assert_eq!(
         posture::posture(&e.dir, &e.dir, false).suppressed.len(),
@@ -177,10 +178,26 @@ fn marking_needs_mfa_a_current_finding_a_reason_and_an_expiry() {
     assert_eq!(v["history"][0]["kind"], "mark");
 
     // Reopening is always allowed to a signed-in person.
-    let (s, _) = e.call("POST", "/v1/detection/reopen", Some(&plain), r#"{"fingerprint":"f1"}"#, now + 2);
+    let (s, _) = e.call(
+        "POST",
+        "/v1/detection/reopen",
+        Some(&plain),
+        &serde_json::json!({ "key": k1 }).to_string(),
+        now + 2,
+    );
     assert_eq!(s, 200);
     assert!(detection_api::active_marks(&e.dir, now + 3).is_empty());
-    assert_eq!(e.call("POST", "/v1/detection/reopen", Some(&plain), r#"{"fingerprint":"f1"}"#, now + 3).0, 404);
+    assert_eq!(
+        e.call(
+            "POST",
+            "/v1/detection/reopen",
+            Some(&plain),
+            &serde_json::json!({ "key": k1 }).to_string(),
+            now + 3
+        )
+        .0,
+        404
+    );
     let (_, v) = e.call("GET", "/v1/detection", Some(&tok), "", now + 4);
     assert_eq!(v["history"][0]["kind"], "reopen");
     assert!(v["findings"][0]["disposition"].is_null());
@@ -193,4 +210,35 @@ fn an_unreadable_store_suppresses_nothing() {
     assert!(detection_api::active_marks(&e.dir, 1).is_empty());
     let tok = mfa_session(&e, 1_000);
     assert_eq!(e.call("GET", "/v1/detection", Some(&tok), "", 1_000).0, 503);
+}
+
+#[test]
+fn resolution_follows_the_reporting_scanner_and_target_and_bad_history_starts_over() {
+    let e = Env::new("det-scope");
+    let other = |f: Vec<Finding>| ScanResult::scanned("supply.dependencies", "other-repo", f, None);
+    let here = |f: Vec<Finding>| ScanResult::scanned("supply.dependencies", "repo", f, None);
+    // The finding's own `source` differs from the scanner's; the same fingerprint in two repositories is two findings.
+    let r1 = report(10, vec![here(vec![finding("r", "f1", "supply")]), other(vec![finding("r", "f1", "supply")])]);
+    std::fs::write(e.dir.join("scan-history.json"), "{ broken").unwrap();
+    detection_api::record_scan(&e.dir, &r1).unwrap();
+    let r2 = report(20, vec![here(vec![]), other(vec![finding("r", "f1", "supply")])]);
+    posture::write_report(&e.dir, &r2).unwrap();
+    detection_api::record_scan(&e.dir, &r2).unwrap();
+    let tok = mfa_session(&e, 1_000);
+    let (_, v) = e.call("GET", "/v1/detection", Some(&tok), "", 1_000);
+    let h = v["scan_history"].as_array().unwrap();
+    assert_eq!(h.len(), 2, "history recovers after an unreadable file: {v}");
+    assert_eq!(h[1]["new_total"], 2);
+    assert_eq!(h[0]["resolved_total"], 1);
+    assert_eq!(h[0]["resolved"], serde_json::json!([detection_api::mark_key("repo", "r", "f1")]));
+
+    // A disposition on one repository's finding does not cover the other's.
+    let k = detection_api::mark_key("other-repo", "r", "f1");
+    let b = serde_json::json!({ "key": k, "state": "false_positive", "reason": "fixture", "days": 7 }).to_string();
+    assert_eq!(e.call("POST", "/v1/detection/mark", Some(&tok), &b, 1_000).0, 200);
+    let r3 = report(30, vec![here(vec![finding("r", "f1", "supply")]), other(vec![finding("r", "f1", "supply")])]);
+    assert_eq!(
+        detection_api::suppressed(&e.dir, Some(&r3), 1_001),
+        vec![("other-repo".to_string(), "f1".to_string())]
+    );
 }
