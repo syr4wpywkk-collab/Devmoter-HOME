@@ -136,7 +136,13 @@ fn echo_forms(value: &str) -> Vec<String> {
         forms.push(b.iter().map(|&x| format!("\\u00{}", hex(x))).collect());
         forms.push(
             b.iter()
-                .map(|&x| if x.is_ascii_alphanumeric() || b"-._~".contains(&x) { (x as char).to_string() } else { format!("%{}", hex(x)) })
+                .map(|&x| {
+                    if x.is_ascii_alphanumeric() || b"-._~".contains(&x) {
+                        (x as char).to_string()
+                    } else {
+                        format!("%{}", hex(x))
+                    }
+                })
                 .collect(),
         );
     }
@@ -604,7 +610,11 @@ pub fn forward(
         Ok(t) => {
             let scrubbed = redact_values(t, &forms);
             if carries(scrubbed.as_bytes()) {
-                return deny(502, "upstream-echoed-secret", "response carried the value in a shape that could not be scrubbed");
+                return deny(
+                    502,
+                    "upstream-echoed-secret",
+                    "response carried the value in a shape that could not be scrubbed",
+                );
             }
             scrubbed.into_bytes()
         }
