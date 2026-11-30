@@ -22,6 +22,7 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [needsCode, setNeedsCode] = useState(false);
+  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<MessageKey | null>(null);
   const agentDown = status === null || status.agent !== "connected";
@@ -32,7 +33,7 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
     setBusy(true);
     setError(null);
     try {
-      await login(user.trim(), password, needsCode ? code : undefined);
+      await login(user.trim(), password, needsCode ? code : undefined, remember);
       setPassword("");
       setCode("");
       onSignedIn();
@@ -68,6 +69,12 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
           <label className="dm-field">
             <span>{t("login.code")}</span>
             <input name="one-time-code" autoComplete="one-time-code" inputMode="numeric" pattern="[0-9]{6}" value={code} onChange={(e) => setCode(e.target.value.replace(/\D/g, "").slice(0, 6))} required autoFocus disabled={busy} />
+          </label>
+        ) : null}
+        {needsCode ? (
+          <label className="dm-login__remember">
+            <input type="checkbox" checked={remember} onChange={(e) => setRemember(e.target.checked)} disabled={busy} />
+            <span>{t("login.remember")}</span>
           </label>
         ) : null}
         {error ? <p id="dm-login-error" className="dm-login__error" role="alert">{t(error)}</p> : null}

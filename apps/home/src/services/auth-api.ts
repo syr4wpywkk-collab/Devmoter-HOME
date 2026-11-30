@@ -1,4 +1,4 @@
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomeTrustedDevice } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -40,8 +40,10 @@ export async function fetchAuthStatus(signal?: AbortSignal): Promise<HomeAuthSta
   return s;
 }
 
-export const login = (user: string, password: string, code?: string) =>
-  call<{ session: HomeAuthSession }>("POST", "/login", code ? { user, password, code } : { user, password });
+export const login = (user: string, password: string, code?: string, remember = false) =>
+  call<{ session: HomeAuthSession }>("POST", "/login", code ? { user, password, code, remember } : { user, password });
+export const listDevices = () => call<{ devices: HomeTrustedDevice[] }>("GET", "/devices").then((r) => r.devices);
+export const removeDevice = (id: string) => call<{ removed: number }>("POST", "/devices/remove", { id });
 export const logout = () => call<{ ok: true }>("POST", "/logout", {});
 export const listSessions = () => call<{ sessions: HomeAuthSession[] }>("GET", "/sessions").then((r) => r.sessions);
 export const listActivity = () => call<{ activity: HomeLoginActivity[] }>("GET", "/activity").then((r) => r.activity);

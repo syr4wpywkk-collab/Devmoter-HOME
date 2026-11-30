@@ -12,6 +12,8 @@ const root = mkdtempSync(path.join(tmpdir(), "home-auth-"));
 const API = "0123456789abcdef0123456789abcdef";
 writeFileSync(path.join(root, "api-token"), API);
 const TOKEN = `dsasess_${"a".repeat(64)}`;
+const TRUSTED = `dsadev_${"b".repeat(64)}`;
+const STALE = `dsadev_${"c".repeat(64)}`;
 
 type Seen = { method: string; path: string; headers: Record<string, string>; body?: string };
 const seen: Seen[] = [];
@@ -31,9 +33,10 @@ const agent: AuthFetcher = async (url, init) => {
   switch (`${init.method} ${url.pathname}`) {
     case "GET /v1/auth/status": return reply(200, { configured: true });
     case "POST /v1/auth/login": {
-      const b = JSON.parse(init.body ?? "{}") as { password: string; device: string };
+      const b = JSON.parse(init.body ?? "{}") as { password: string; device: string; remember_device?: boolean; device_token?: string };
       if (b.password !== "right password!") return reply(401, { error: "invalid-credentials" });
-      return reply(200, { token: TOKEN, session: session(true, b.device) });
+      if (b.device_token === STALE) return reply(401, { error: "mfa-required" });
+      return reply(200, { token: TOKEN, session: session(true, b.device), ...(b.remember_device ? { device_token: TRUSTED } : {}) });
     }
     default:
       if (s !== TOKEN || !sessionValid) return reply(401, { error: "session-invalid" });
@@ -41,6 +44,8 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/sessions") return reply(200, { sessions: [session(true), session(false)] });
       if (url.pathname === "/v1/auth/activity") return reply(200, { activity: [{ at: 1, principal: "user:owner", method: "password", success: false, event: "login_failed", session_id: null }] });
       if (url.pathname === "/v1/auth/revoke") return reply(200, { revoked: 1 });
+      if (url.pathname === "/v1/auth/devices") return reply(200, { devices: [{ id: "tdv_1", device_id: "home-xxxxxxxxxxxxxxxxxxxxxx", created_at: 1, expires_at: 2, digest: "x" }, { id: "tdv_2", device_id: "home-yyyyyyyyyyyyyyyyyyyyyy", created_at: 1, expires_at: 2 }] });
+      if (url.pathname === "/v1/auth/devices/remove") return reply(200, { removed: 1, revoked: 1 });
       if (url.pathname === "/v1/auth/logout") return reply(200, { ok: true });
       return reply(404, { error: "not-found" });
   }
@@ -160,4 +165,32 @@ test("auth off (default) keeps HOME open and never calls the agent for API acces
   assert.equal(status, 200);
   assert.equal(login, 404, "sign-in is not proxied while auth is off");
   assert.equal(seen.length, before);
+});
+
+test("trusted browsers: remembered after a code, sent back with the device id, listed and removable", async () => {
+  const last = () => JSON.parse(seen.findLast((x) => x.path === "/v1/auth/login")!.body!) as Record<string, unknown>;
+  const dev = "devmoter_home_device=home-xxxxxxxxxxxxxxxxxxxxxx";
+  const r = await call("POST", `${P}/auth/login`, { cookie: dev, body: JSON.stringify({ user: "owner", password: "right password!", code: "123456", remember: true }) });
+  assert.equal(last().remember_device, true);
+  const set = (r.headers["set-cookie"] ?? []) as string[];
+  assert.ok(set.some((c) => c.startsWith(`devmoter_home_trusted=${TRUSTED};`) && /HttpOnly; SameSite=Strict; Max-Age=2592000/.test(c)));
+  assert.ok(!JSON.stringify(r.json).includes(TRUSTED));
+
+  await call("POST", `${P}/auth/login`, { cookie: dev, body: JSON.stringify({ user: "owner", password: "right password!", remember: true }) });
+  assert.equal(last().remember_device, undefined, "remembering needs a code");
+  await call("POST", `${P}/auth/login`, { cookie: `${dev}; devmoter_home_trusted=${TRUSTED}`, body: JSON.stringify({ user: "owner", password: "right password!" }) });
+  assert.equal(last().device_token, TRUSTED);
+  await call("POST", `${P}/auth/login`, { cookie: `devmoter_home_trusted=${TRUSTED}`, body: JSON.stringify({ user: "owner", password: "right password!" }) });
+  assert.equal(last().device_token, undefined, "not sent without the device id it is bound to");
+  const stale = await call("POST", `${P}/auth/login`, { cookie: `${dev}; devmoter_home_trusted=${STALE}`, body: JSON.stringify({ user: "owner", password: "right password!" }) });
+  assert.equal(stale.json.error, "mfa-required");
+  assert.match(String(stale.headers["set-cookie"]), /^devmoter_home_trusted=; .*Max-Age=0/);
+
+  const list = await call("GET", `${P}/auth/devices`, { cookie: `${cookie}; ${dev}; devmoter_home_trusted=${TRUSTED}` });
+  assert.deepEqual((list.json.devices as { id: string; thisBrowser: boolean }[]).map((d) => [d.id, d.thisBrowser]), [["tdv_1", true], ["tdv_2", false]]);
+  assert.ok(!JSON.stringify(list.json).includes("digest"));
+  assert.equal((await call("POST", `${P}/auth/devices/remove`, { cookie, body: "{}" })).status, 400);
+  const rm = await call("POST", `${P}/auth/devices/remove`, { cookie, body: JSON.stringify({ id: "tdv_2" }) });
+  assert.deepEqual([rm.status, rm.json.removed], [200, 1]);
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/devices/remove")!.body!).id, "tdv_2");
 });

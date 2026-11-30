@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomeTrustedDevice } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
@@ -8,10 +8,13 @@ import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
 export const HOME_AUTH_ENV = "DEVMOTER_HOME_AUTH";
 export const SESSION_COOKIE = "devmoter_home_session";
 export const DEVICE_COOKIE = "devmoter_home_device";
+export const TRUSTED_COOKIE = "devmoter_home_trusted";
 const MAX_BODY = 4 * 1024;
 const DEVICE_MAX_AGE_S = 400 * 24 * 60 * 60;
+const TRUSTED_MAX_AGE_S = 30 * 24 * 60 * 60;
 const TOKEN = /^dsasess_[A-Za-z0-9_-]{16,128}$/;
 const DEVICE = /^home-[A-Za-z0-9_-]{16,59}$/;
+const TRUSTED = /^dsadev_[0-9a-f]{64}$/;
 
 export type AuthFetcher = (
   url: URL,
@@ -125,6 +128,10 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const v = cookies(req).get(DEVICE_COOKIE);
     return v && DEVICE.test(v) ? v : null;
   };
+  const trustedToken = (req: IncomingMessage) => {
+    const v = cookies(req).get(TRUSTED_COOKIE);
+    return v && TRUSTED.test(v) ? v : null;
+  };
   const secure = (req: IncomingMessage) => (req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "");
   const cookie = (req: IncomingMessage, name: string, value: string, maxAge: number) =>
     `${name}=${value}; Path=${HOME_API_PREFIX}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req)}`;
@@ -191,16 +198,32 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         return sendJson(res, 400, { error: "invalid-json" });
       }
       if (typeof input?.user !== "string" || typeof input.password !== "string") return sendJson(res, 400, { error: "invalid-request" });
-      const device = deviceId(req) ?? `home-${randomBytes(16).toString("base64url")}`;
+      const known = deviceId(req);
+      const device = known ?? `home-${randomBytes(16).toString("base64url")}`;
       const code = typeof input.code === "string" && /^\d{6}$/.test(input.code) ? input.code : undefined;
-      const reply = await agent("POST", "/v1/auth/login", null, JSON.stringify({ user: input.user, password: input.password, device, code }));
+      // The agent binds a device token to the device id it was issued with, so only send it with that id.
+      const deviceToken = known ? trustedToken(req) ?? undefined : undefined;
+      const rememberDevice = code !== undefined && input.remember === true ? true : undefined;
+      const reply = await agent(
+        "POST",
+        "/v1/auth/login",
+        null,
+        JSON.stringify({ user: input.user, password: input.password, device, code, device_token: deviceToken, remember_device: rememberDevice })
+      );
       if (reply !== "not-connected" && reply.status === 200) {
         const token = reply.body.token;
         const session = parseSession(reply.body.session, device);
         if (typeof token !== "string" || !TOKEN.test(token) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
         const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
-        res.setHeader("Set-Cookie", [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)]);
+        const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)];
+        const issued = reply.body.device_token;
+        if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, TRUSTED_MAX_AGE_S));
+        res.setHeader("Set-Cookie", set);
         return sendJson(res, 200, { session });
+      }
+      // A device token the agent no longer accepts (removed, expired, new password) is dropped.
+      if (deviceToken && reply !== "not-connected" && reply.status === 401 && reply.body.error === "mfa-required") {
+        res.setHeader("Set-Cookie", cookie(req, TRUSTED_COOKIE, "", 0));
       }
       return relay(res, reply);
     }
@@ -230,6 +253,30 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
           return [{ at: iso(r.at), method: str(r.method, 32), success: r.success === true, event: str(r.event, 64) }];
         })
       }));
+    }
+    if (route === "GET /devices") {
+      const mine = trustedToken(req) ? device : null;
+      return relay(res, await agent("GET", "/v1/auth/devices", token), (b) => ({
+        devices: (Array.isArray(b.devices) ? b.devices : []).flatMap((d): HomeTrustedDevice[] => {
+          if (!d || typeof d !== "object") return [];
+          const r = d as Record<string, unknown>;
+          if (typeof r.id !== "string") return [];
+          return [{ id: str(r.id), thisBrowser: mine !== null && r.device_id === mine, addedAt: iso(r.created_at), expiresAt: iso(r.expires_at) }];
+        })
+      }));
+    }
+    if (route === "POST /devices/remove") {
+      const raw = await readBody(req);
+      if (raw === null) return sendJson(res, 413, { error: "body-too-large" });
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return sendJson(res, 400, { error: "invalid-json" });
+      }
+      const body = typeof input?.id === "string" ? { id: input.id } : input?.all === true ? { all: true } : null;
+      if (!body) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/auth/devices/remove", token, JSON.stringify(body)), (b) => ({ removed: Number(b.removed) || 0 }));
     }
     if (route === "POST /revoke") {
       const raw = await readBody(req);
