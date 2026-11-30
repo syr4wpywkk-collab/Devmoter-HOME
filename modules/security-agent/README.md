@@ -148,9 +148,13 @@ before running queries and Codex tools.
 Give each service its own token instead of the owner's: `devmoter-security service issue
 --principal service:base` prints a `dsasvc_` token once (only its SHA-256 digest is kept in
 `service-tokens.json`, 0600); `service list` / `service revoke --id ID` manage them. A service
-token is accepted only on `/v1/check` and only for its own principal (`403 other-principal`
-otherwise); `/v1/posture` and `/v1/auth` stay owner-only, and an unreadable store accepts no
-service token.
+token is accepted on `/v1/check` only for its own principal (`403 other-principal`
+otherwise), and `/v1/posture` stays owner-only. On `/v1/auth` a service token can only sign a
+user in (`login`), check that session (`session`), end it (`logout`) and read `status`, and only
+for devices named `svc-<principal id>-…` (`403 service-device-required` / `service-scope`
+otherwise): sessions are bound to the device they were opened on, so a service never uses a
+session HOME or another service opened. This lets FAST offer sign-in with the owner's accounts
+next to its own sign-in methods. An unreadable store accepts no service token.
 
 ## Login and sessions
 `devmoter-security identity init --user U` creates a local account (Argon2id hash, password read

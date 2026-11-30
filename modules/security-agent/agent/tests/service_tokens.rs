@@ -48,10 +48,45 @@ fn service_tokens_only_check_their_own_principal() {
         status: 200,
         body: "{}".into(),
     };
+    let call = |method, path, body, device| {
+        let r = devmoter_security::identity::AuthRequest {
+            method,
+            path,
+            body,
+            device,
+            ..req
+        };
+        server::route_auth(Some("127.0.0.1"), Some(&auth), &owner, &r, &ok).status
+    };
+    assert_eq!(call("GET", "/v1/auth/status", "", None), 200);
     assert_eq!(
-        server::route_auth(Some("127.0.0.1"), Some(&auth), &owner, &req, &ok).status,
-        401,
-        "no login API for services"
+        call("POST", "/v1/auth/login", r#"{"user":"a","password":"b","device":"svc-base-12345678"}"#, None),
+        200
+    );
+    assert_eq!(
+        call("POST", "/v1/auth/login", r#"{"user":"a","password":"b","device":"home-12345678"}"#, None),
+        403,
+        "only its own devices"
+    );
+    assert_eq!(call("POST", "/v1/auth/login", r#"{"user":"a","password":"b"}"#, None), 403);
+    assert_eq!(call("GET", "/v1/auth/session", "", Some("svc-base-12345678")), 200);
+    assert_eq!(call("POST", "/v1/auth/logout", "{}", Some("svc-base-12345678")), 200);
+    assert_eq!(
+        call("GET", "/v1/auth/session", "", Some("svc-fast-codex-1234")),
+        403,
+        "another service's device"
+    );
+    assert_eq!(call("GET", "/v1/auth/session", "", None), 403);
+    assert_eq!(call("GET", "/v1/auth/sessions", "", Some("svc-base-12345678")), 403, "no account management");
+    assert_eq!(call("POST", "/v1/auth/mfa/enroll", "{}", Some("svc-base-12345678")), 403);
+    let bad = devmoter_security::identity::AuthRequest {
+        method: "GET",
+        path: "/v1/auth/status",
+        ..req
+    };
+    assert_eq!(
+        server::route_auth(Some("127.0.0.1"), Some("Bearer dsasvc_unknown"), &owner, &bad, &ok).status,
+        401
     );
 
     s.tokens.get_mut(&fast_id).unwrap().revoked_at = Some(2);

@@ -1,7 +1,8 @@
 //! Service-to-service authentication: per-service API tokens for FAST, BASE
 //! and other callers of `/v1/check`, instead of sharing the owner's API token.
 //! A service token only asks about its own principal and cannot reach
-//! `/v1/posture` or `/v1/auth`. `<state>/service-tokens.json` (0600) keeps
+//! `/v1/posture`; on `/v1/auth` it can only sign users in and check or end
+//! those sessions, on devices named `svc-<its id>-…`. `<state>/service-tokens.json` (0600) keeps
 //! only SHA-256 digests; the token is shown once, at issue.
 
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};

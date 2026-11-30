@@ -201,16 +201,39 @@ pub fn route_auth(
     if !host.is_some_and(host_header_ok) {
         return json(421, r#"{"error":"misdirected-request"}"#);
     }
-    if !bearer_ok(authorization, token) {
-        return json(401, r#"{"error":"unauthorized"}"#);
-    }
     if req.method != "GET" && req.method != "POST" {
         return json(405, r#"{"error":"method-not-allowed"}"#);
+    }
+    if !bearer_ok(authorization, token) {
+        let bearer = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+        let Some(caller) = bearer.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t)) else {
+            return json(401, r#"{"error":"unauthorized"}"#);
+        };
+        if let Err(e) = service_sign_in_scope(&caller, req) {
+            return json(403, &format!(r#"{{"error":"{e}"}}"#));
+        }
     }
     auth(&crate::identity::AuthRequest {
         path: req.path.split('?').next().unwrap_or(""),
         ..*req
     })
+}
+
+/// A service may sign its own users in with the owner's accounts (staged FAST sign-in), but
+/// only for devices named `svc-<its id>-…`. A session is bound to the device it was opened
+/// on, so a service cannot use sessions HOME or another service opened, nor they its own.
+fn service_sign_in_scope(caller: &dsa_core::Principal, req: &crate::identity::AuthRequest) -> Result<(), &'static str> {
+    let prefix = format!("svc-{}-", caller.id);
+    let ours = |d: Option<&str>| d.is_some_and(|d| d.starts_with(&prefix));
+    match (req.method, req.path.split('?').next().unwrap_or("")) {
+        ("GET", "/v1/auth/status") => Ok(()),
+        ("POST", "/v1/auth/login") => {
+            let body: serde_json::Value = serde_json::from_str(req.body).unwrap_or_default();
+            ours(body["device"].as_str()).then_some(()).ok_or("service-device-required")
+        }
+        ("GET", "/v1/auth/session") | ("POST", "/v1/auth/logout") => ours(req.device).then_some(()).ok_or("service-device-required"),
+        _ => Err("service-scope"),
+    }
 }
 
 fn reason(status: u16) -> &'static str {
