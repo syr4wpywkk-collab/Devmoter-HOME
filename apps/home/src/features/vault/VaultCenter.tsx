@@ -178,7 +178,7 @@ export function VaultCenter() {
                 </label>
                 <label className="dm-field">
                   <span>{t("vault.value")}</span>
-                  <textarea className="dm-vault__input" rows={3} autoComplete="off" spellCheck={false} value={value} maxLength={3000} onChange={(e) => setValue(e.target.value)} />
+                  <textarea className="dm-vault__input" rows={3} autoComplete="off" spellCheck={false} value={value} maxLength={16384} onChange={(e) => setValue(e.target.value)} />
                 </label>
                 <label className="dm-field">
                   <span>{t("vault.expiresOn")}</span>

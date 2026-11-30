@@ -163,13 +163,17 @@ function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
-async function readBody(req: IncomingMessage): Promise<string | null> {
-  if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) return null;
+/** Fits a vault value of MAX_VAULT_VALUE characters even when every one is JSON-escaped. */
+const MAX_VAULT_BODY = 128 * 1024;
+const MAX_VAULT_VALUE = 16 * 1024;
+
+async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | null> {
+  if (Number(req.headers["content-length"] ?? 0) > max) return null;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) return null;
+    if (size > max) return null;
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -286,8 +290,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     sendJson(res, 200, map ? map(reply.body) : { ok: true });
   }
 
-  async function readInput(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
-    const raw = await readBody(req);
+  async function readInput(req: IncomingMessage, res: ServerResponse, max?: number): Promise<Record<string, unknown> | null> {
+    const raw = await readBody(req, max);
     if (raw === null) {
       sendJson(res, 413, { error: "body-too-large" });
       return null;
@@ -477,10 +481,10 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       return relay(res, await agent("POST", "/v1/vault/lock", token, "{}", false, device), () => ({ ok: true }));
     }
     if (route === "POST /vault/secrets") {
-      const input = await readInput(req, res);
+      const input = await readInput(req, res, MAX_VAULT_BODY);
       if (!input) return;
       const name = typeof input.name === "string" ? input.name.trim() : "";
-      const value = secretText(input.value, 3000);
+      const value = secretText(input.value, MAX_VAULT_VALUE);
       const category = typeof input.category === "string" && CATEGORIES.has(input.category) ? input.category : undefined;
       const expires = input.expiresAt === undefined || input.expiresAt === null ? null : typeof input.expiresAt === "number" && Number.isInteger(input.expiresAt) && input.expiresAt > 0 && input.expiresAt <= MAX_DATE_MS ? input.expiresAt : undefined;
       if (!name || [...name].length > 100 || /\p{Cc}/u.test(name) || !value || !category || expires === undefined) return sendJson(res, 400, { error: "invalid-request" });

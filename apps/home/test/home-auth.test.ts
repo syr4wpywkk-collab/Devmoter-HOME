@@ -280,6 +280,9 @@ test("Permission Center data is filtered and changes are validated before they r
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/grant")!.body!), {
     subject: good.subject, actions: ["read"], resource: good.resource, effect: "deny", ttl_ms: 3600000
   });
+  const long = "鍵\n".repeat(8000);
+  assert.equal((await call("POST", `${P}/auth/vault/secrets`, { cookie, body: JSON.stringify({ name: "pem", category: "encryption_key", value: long }) })).status, 200, "a long multi-byte value fits");
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/secrets" && x.method === "POST")!.body!).value, long);
   for (const bad of [
     { ...good, subject: { kind: "Agent!", id: "x" } },
     { ...good, actions: ["read; drop"] },
