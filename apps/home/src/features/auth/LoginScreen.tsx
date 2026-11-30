@@ -2,7 +2,8 @@ import { useState, type FormEvent } from "react";
 import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { AuthApiError, login } from "../../services/auth-api.ts";
+import { AuthApiError, login, passkeyLogin } from "../../services/auth-api.ts";
+import { passkeysSupported } from "../../services/passkey.ts";
 
 export function loginErrorKey(error: unknown): MessageKey {
   if (!(error instanceof AuthApiError)) return "login.error.network";
@@ -13,6 +14,12 @@ export function loginErrorKey(error: unknown): MessageKey {
   if (error.status === 403) return "login.error.blocked";
   if (error.status === 503) return "login.error.agent";
   return "login.error.network";
+}
+
+export function passkeyErrorKey(error: unknown): MessageKey {
+  if (error instanceof DOMException) return "login.error.passkeyCancelled";
+  if (error instanceof AuthApiError && (error.code === "invalid-credentials" || error.code === "challenge-expired")) return "login.error.passkey";
+  return loginErrorKey(error);
 }
 
 /** Full-page sign-in shown while HOME requires a login. The password never leaves this form except to HOME's own API. */
@@ -27,6 +34,21 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
   const [error, setError] = useState<MessageKey | null>(null);
   const agentDown = status === null || status.agent !== "connected";
   const notice: MessageKey | null = status === null ? "login.error.network" : agentDown ? "login.error.agent" : !status.configured ? "login.notConfigured" : null;
+
+  const offerPasskey = !agentDown && status?.passkeys === true && passkeysSupported();
+
+  async function signInWithPasskey() {
+    setBusy(true);
+    setError(null);
+    try {
+      await passkeyLogin();
+      onSignedIn();
+    } catch (e) {
+      setError(passkeyErrorKey(e));
+    } finally {
+      setBusy(false);
+    }
+  }
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -79,6 +101,12 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
         ) : null}
         {error ? <p id="dm-login-error" className="dm-login__error" role="alert">{t(error)}</p> : null}
         <button type="submit" className="dm-button dm-button--primary" disabled={busy || agentDown}>{t(busy ? "login.submitting" : "login.submit")}</button>
+        {offerPasskey ? (
+          <>
+            <p className="dm-login__or dm-muted">{t("login.passkeyOr")}</p>
+            <button type="button" className="dm-button" onClick={() => void signInWithPasskey()} disabled={busy}>{t("login.passkey")}</button>
+          </>
+        ) : null}
         <a className="dm-login__recovery" href="/recovery.html">{t("login.recovery")}</a>
       </form>
     </main>

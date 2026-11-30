@@ -56,3 +56,12 @@ test("security summary never shows ok without a connected agent", async () => {
   assert.equal(securitySummary({ ...base, agent: "connected", assessment: "attention" }), "attention");
   assert.equal(securitySummary({ ...base, agent: "connected", assessment: "ok" }), "ok");
 });
+
+test("passkey payloads round-trip through base64url", async () => {
+  const { fromB64url, toB64url } = await import("../src/services/passkey.ts");
+  const bytes = new Uint8Array([0, 1, 250, 251, 252, 253, 254, 255]);
+  const enc = toB64url(bytes);
+  assert.doesNotMatch(enc, /[+/=]/);
+  assert.deepEqual([...fromB64url(enc)], [...bytes]);
+  assert.equal(toB64url(new TextEncoder().encode("ab?")), "YWI_");
+});

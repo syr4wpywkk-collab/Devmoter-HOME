@@ -192,6 +192,17 @@ export interface HomeAuthStatus {
   configured: boolean;
   session: HomeAuthSession | null;
   failedLogins24h: number | null;
+  /** The agent accepts passkeys on the origins it was configured with. */
+  passkeys: boolean;
+}
+
+/** A passkey of the signed-in user (no key material). */
+export interface HomePasskey {
+  id: string;
+  name: string;
+  createdAt: string;
+  lastUsedAt: string;
+  synced: boolean;
 }
 
 /** A browser that may skip the second factor (it still needs the password). */

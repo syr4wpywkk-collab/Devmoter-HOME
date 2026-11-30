@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomeTrustedDevice } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomeTrustedDevice } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
@@ -15,6 +15,8 @@ const TRUSTED_MAX_AGE_S = 30 * 24 * 60 * 60;
 const TOKEN = /^dsasess_[A-Za-z0-9_-]{16,128}$/;
 const DEVICE = /^home-[A-Za-z0-9_-]{16,59}$/;
 const TRUSTED = /^dsadev_[0-9a-f]{64}$/;
+const B64URL = /^[A-Za-z0-9_-]{1,8000}$/;
+const b64 = (v: unknown) => (typeof v === "string" && B64URL.test(v) ? v : undefined);
 
 export type AuthFetcher = (
   url: URL,
@@ -169,6 +171,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const s = await agent("GET", "/v1/auth/status", null);
     const agentState: HomeAuthStatus["agent"] = s === "not-connected" ? "not-connected" : s.status === 200 ? "connected" : "unreachable";
     const configured = s !== "not-connected" && s.status === 200 && s.body.configured === true;
+    const passkeys = s !== "not-connected" && s.status === 200 && (s.body.passkeys as { available?: unknown } | undefined)?.available === true;
     // While sign-in is off there is no session to show: the /auth routes that would manage it are closed.
     const c = mode === "required" && agentState === "connected" ? await current(req) : "none";
     return {
@@ -176,7 +179,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       agent: agentState,
       configured,
       session: typeof c === "string" ? null : c.session,
-      failedLogins24h: typeof c === "string" ? null : c.failed
+      failedLogins24h: typeof c === "string" ? null : c.failed,
+      passkeys
     };
   }
 
@@ -190,6 +194,37 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     }
     sendJson(res, 200, map ? map(reply.body) : { ok: true });
   }
+
+  async function readInput(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
+    const raw = await readBody(req);
+    if (raw === null) {
+      sendJson(res, 413, { error: "body-too-large" });
+      return null;
+    }
+    try {
+      const v: unknown = JSON.parse(raw);
+      if (v && typeof v === "object" && !Array.isArray(v)) return v as Record<string, unknown>;
+    } catch {
+      // fall through
+    }
+    sendJson(res, 400, { error: "invalid-json" });
+    return null;
+  }
+
+  /** A successful agent login: keep its session token (and any device token) in cookies only. */
+  function signedIn(req: IncomingMessage, res: ServerResponse, body: Record<string, unknown>, device: string): void {
+    const token = body.token;
+    const session = parseSession(body.session, device);
+    if (typeof token !== "string" || !TOKEN.test(token) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
+    const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
+    const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)];
+    const issued = body.device_token;
+    if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, TRUSTED_MAX_AGE_S));
+    res.setHeader("Set-Cookie", set);
+    sendJson(res, 200, { session });
+  }
+
+  const publicKeyOf = (b: Record<string, unknown>) => ({ publicKey: b.publicKey && typeof b.publicKey === "object" ? b.publicKey : null });
 
   async function handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void> {
     const method = req.method === "HEAD" ? "GET" : req.method;
@@ -221,21 +256,26 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         null,
         JSON.stringify({ user: input.user, password: input.password, device, code, device_token: deviceToken, remember_device: rememberDevice })
       );
-      if (reply !== "not-connected" && reply.status === 200) {
-        const token = reply.body.token;
-        const session = parseSession(reply.body.session, device);
-        if (typeof token !== "string" || !TOKEN.test(token) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
-        const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
-        const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)];
-        const issued = reply.body.device_token;
-        if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, TRUSTED_MAX_AGE_S));
-        res.setHeader("Set-Cookie", set);
-        return sendJson(res, 200, { session });
-      }
+      if (reply !== "not-connected" && reply.status === 200) return signedIn(req, res, reply.body, device);
       // A device token the agent no longer accepts (removed, expired, new password) is dropped.
       if (deviceToken && reply !== "not-connected" && reply.status === 401 && reply.body.error === "mfa-required") {
         res.setHeader("Set-Cookie", cookie(req, TRUSTED_COOKIE, "", 0));
       }
+      return relay(res, reply);
+    }
+
+    if (route === "POST /passkey/options") {
+      return relay(res, await agent("POST", "/v1/auth/passkey/options", null, "{}"), publicKeyOf);
+    }
+    if (route === "POST /passkey/login") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const [id, clientData, authenticatorData, signature] = [b64(input.id), b64(input.clientData), b64(input.authenticatorData), b64(input.signature)];
+      if (!id || !clientData || !authenticatorData || !signature) return sendJson(res, 400, { error: "invalid-request" });
+      const device = deviceId(req) ?? `home-${randomBytes(16).toString("base64url")}`;
+      const body = { id, client_data: clientData, authenticator_data: authenticatorData, signature, user_handle: b64(input.userHandle), device };
+      const reply = await agent("POST", "/v1/auth/passkey/login", null, JSON.stringify(body));
+      if (reply !== "not-connected" && reply.status === 200) return signedIn(req, res, reply.body, device);
       return relay(res, reply);
     }
 
@@ -288,6 +328,38 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const body = typeof input?.id === "string" ? { id: input.id } : input?.all === true ? { all: true } : null;
       if (!body) return sendJson(res, 400, { error: "invalid-request" });
       return relay(res, await agent("POST", "/v1/auth/devices/remove", token, JSON.stringify(body), false, deviceId(req)), (b) => ({ removed: Number(b.removed) || 0 }));
+    }
+    if (route === "GET /passkeys") {
+      return relay(res, await agent("GET", "/v1/auth/passkeys", token, undefined, false, device), (b) => ({
+        passkeys: (Array.isArray(b.passkeys) ? b.passkeys : []).flatMap((p): HomePasskey[] => {
+          if (!p || typeof p !== "object") return [];
+          const r = p as Record<string, unknown>;
+          if (typeof r.id !== "string") return [];
+          return [{ id: str(r.id, 1400), name: str(r.name, 64), createdAt: iso(r.created_at), lastUsedAt: iso(r.last_used_at), synced: r.synced === true }];
+        })
+      }));
+    }
+    if (route === "POST /passkeys/register/options") {
+      return relay(res, await agent("POST", "/v1/auth/passkeys/register/options", token, "{}", false, device), publicKeyOf);
+    }
+    if (route === "POST /passkeys/register") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const [id, clientData, attestation] = [b64(input.id), b64(input.clientData), b64(input.attestation)];
+      const name = typeof input.name === "string" ? input.name.slice(0, 64) : undefined;
+      if (!id || !clientData || !attestation) return sendJson(res, 400, { error: "invalid-request" });
+      const body = JSON.stringify({ id, client_data: clientData, attestation, name });
+      return relay(res, await agent("POST", "/v1/auth/passkeys/register", token, body, false, device), () => ({ ok: true }));
+    }
+    if (route === "POST /passkeys/remove") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const id = b64(input.id);
+      if (!id) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/auth/passkeys/remove", token, JSON.stringify({ id }), false, device), (b) => ({
+        removed: Number(b.removed) || 0,
+        revoked: Number(b.revoked) || 0
+      }));
     }
     if (route === "POST /revoke") {
       const raw = await readBody(req);

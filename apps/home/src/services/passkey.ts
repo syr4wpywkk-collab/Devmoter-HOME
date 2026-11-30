@@ -1,0 +1,59 @@
+/** Browser side of WebAuthn: base64url JSON from the Security Agent in, base64url JSON back. */
+
+export function toB64url(buf: ArrayBuffer | ArrayBufferView): string {
+  const bytes = buf instanceof ArrayBuffer ? new Uint8Array(buf) : new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength);
+  let s = "";
+  for (const b of bytes) s += String.fromCharCode(b);
+  return btoa(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+}
+
+export function fromB64url(v: string): Uint8Array<ArrayBuffer> {
+  const s = atob(v.replace(/-/g, "+").replace(/_/g, "/") + "=".repeat((4 - (v.length % 4)) % 4));
+  const out = new Uint8Array(s.length);
+  for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+  return out;
+}
+
+/**
+ * Browsers offer passkeys only in a secure context: https with a trusted
+ * certificate, or http://localhost. http://127.0.0.1 and LAN addresses get none.
+ */
+export function passkeysSupported(): boolean {
+  return typeof window !== "undefined" && window.isSecureContext && typeof window.PublicKeyCredential === "function";
+}
+
+type Json = Record<string, unknown>;
+const ids = (list: unknown) =>
+  (Array.isArray(list) ? list : []).flatMap((c) => (c && typeof (c as Json).id === "string" ? [{ type: "public-key" as const, id: fromB64url((c as Json).id as string) }] : []));
+
+export async function createPasskey(options: Json): Promise<{ id: string; clientData: string; attestation: string }> {
+  const user = options.user as Json;
+  const publicKey = {
+    ...options,
+    challenge: fromB64url(options.challenge as string),
+    user: { ...user, id: fromB64url(user.id as string) },
+    excludeCredentials: ids(options.excludeCredentials)
+  } as unknown as PublicKeyCredentialCreationOptions;
+  const cred = (await navigator.credentials.create({ publicKey })) as PublicKeyCredential | null;
+  if (!cred) throw new DOMException("no credential", "NotAllowedError");
+  const r = cred.response as AuthenticatorAttestationResponse;
+  return { id: toB64url(cred.rawId), clientData: toB64url(r.clientDataJSON), attestation: toB64url(r.attestationObject) };
+}
+
+export async function getPasskey(options: Json): Promise<{ id: string; clientData: string; authenticatorData: string; signature: string; userHandle?: string }> {
+  const publicKey = {
+    ...options,
+    challenge: fromB64url(options.challenge as string),
+    allowCredentials: ids(options.allowCredentials)
+  } as unknown as PublicKeyCredentialRequestOptions;
+  const cred = (await navigator.credentials.get({ publicKey })) as PublicKeyCredential | null;
+  if (!cred) throw new DOMException("no credential", "NotAllowedError");
+  const r = cred.response as AuthenticatorAssertionResponse;
+  return {
+    id: toB64url(cred.rawId),
+    clientData: toB64url(r.clientDataJSON),
+    authenticatorData: toB64url(r.authenticatorData),
+    signature: toB64url(r.signature),
+    userHandle: r.userHandle ? toB64url(r.userHandle) : undefined
+  };
+}
