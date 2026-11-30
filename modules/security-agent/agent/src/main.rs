@@ -98,10 +98,16 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let listener = server::bind(addr)?;
             let token = server::ensure_token(&state_dir()).map_err(|e| format!("api token: {e}"))?;
             eprintln!(
-                "Security Agent posture API on http://{addr} (read-only; token in {})",
+                "Security Agent posture API on http://{addr} (read-only posture and /v1/check; token in {})",
                 state_dir().join("api-token").display()
             );
-            server::serve(listener, &token, std::sync::Arc::new(posture_json));
+            let defense = defense_cli::defense_path();
+            server::serve_api(
+                listener,
+                &token,
+                std::sync::Arc::new(posture_json),
+                std::sync::Arc::new(move |q: &str| server::check_from(&defense, q)),
+            );
             Ok(())
         }
         Some("status") => {

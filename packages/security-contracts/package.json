@@ -7,7 +7,8 @@
   "exports": {
     ".": "./src/index.mjs",
     "./casl": "./src/casl-adapter.mjs",
-    "./contracts.json": "./contracts.json"
+    "./contracts.json": "./contracts.json",
+    "./defense-client": "./src/defense-client.mjs"
   },
   "scripts": {
     "test": "node --test test/*.test.mjs"

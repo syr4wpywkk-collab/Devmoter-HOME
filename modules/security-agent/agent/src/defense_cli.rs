@@ -33,7 +33,7 @@ fn wire<T: serde::de::DeserializeOwned>(s: &str, what: &str) -> Result<T, String
     serde_json::from_value(serde_json::Value::String(s.into())).map_err(|_| format!("unknown {what}: {s}"))
 }
 
-fn principal(s: &str) -> Result<Principal, String> {
+pub fn principal(s: &str) -> Result<Principal, String> {
     let (kind, id) = s.split_once(':').ok_or("principal must be KIND:ID, e.g. agent:devv")?;
     Ok(Principal::new(wire(kind, "principal kind")?, id))
 }

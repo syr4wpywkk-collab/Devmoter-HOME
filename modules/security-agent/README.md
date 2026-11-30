@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture API for HOME, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture and `/v1/check` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore` |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -76,7 +76,13 @@ recovery key as the second factor. Every change is audited first; if the
 audit write fails nothing changes. Evidence is copied read-only to
 `evidence/<sha256>`. State lives in `defense.json` / `incidents.json`; an
 unreadable `defense.json` makes `check` deny everything except reads.
-Products are not wired to `counter check` yet.
+Products ask the running agent instead of shelling out: `GET /v1/check?principal=KIND:ID&op=OP`
+on the `serve` port, with the same bearer token as `/v1/posture`, answers 200 (allowed) or 403
+(denied) with the decision as JSON. The state file is re-read on every call, so a measure applied
+with `counter apply` takes effect without a restart. Node callers use
+`@devmoter/security-contracts/defense-client`, which is opt-in (`DEVMOTER_SECURITY_AGENT_URL`,
+`DEVMOTER_SECURITY_AGENT_TOKEN` or `_TOKEN_FILE`) and, once configured, denies everything except
+reads when the agent cannot be reached. FAST and BASE are not wired to it yet.
 
 ## Not done yet (later phases)
 HOME login (Better Auth / SimpleWebAuthn), Secret Broker wiring into callers, sandbox executors, FAST/BASE/Devv-Agent wiring,

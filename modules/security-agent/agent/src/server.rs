@@ -39,6 +39,23 @@ fn bearer_ok(authorization: Option<&str>, token: &str) -> bool {
 /// needs the owner-only API token: loopback alone does not identify the OS
 /// user, and other local accounts must not read scan results.
 pub fn route(method: &str, path: &str, host: Option<&str>, authorization: Option<&str>, token: &str, posture: &dyn Fn() -> String) -> Response {
+    route_with(method, path, host, authorization, token, posture, &|_| Response {
+        status: 404,
+        body: r#"{"error":"not-found"}"#.into(),
+    })
+}
+
+/// `route` plus `/v1/check?principal=KIND:ID&op=OP`, which answers whether
+/// active countermeasures allow that operation (200 allowed, 403 denied).
+pub fn route_with(
+    method: &str,
+    path: &str,
+    host: Option<&str>,
+    authorization: Option<&str>,
+    token: &str,
+    posture: &dyn Fn() -> String,
+    check: &dyn Fn(&str) -> Response,
+) -> Response {
     let json = |status, body: &str| Response {
         status,
         body: body.to_string(),
@@ -53,6 +70,8 @@ pub fn route(method: &str, path: &str, host: Option<&str>, authorization: Option
         "/v1/health" => json(200, &format!(r#"{{"ok":true,"version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
         "/v1/posture" if bearer_ok(authorization, token) => json(200, &posture()),
         "/v1/posture" => json(401, r#"{"error":"unauthorized"}"#),
+        "/v1/check" if bearer_ok(authorization, token) => check(path.split_once('?').map_or("", |(_, q)| q)),
+        "/v1/check" => json(401, r#"{"error":"unauthorized"}"#),
         _ => json(404, r#"{"error":"not-found"}"#),
     }
 }
@@ -61,6 +80,7 @@ fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
         401 => "Unauthorized",
+        403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
         421 => "Misdirected Request",
@@ -68,7 +88,7 @@ fn reason(status: u16) -> &'static str {
     }
 }
 
-fn handle(stream: TcpStream, token: &str, posture: &dyn Fn() -> String) -> std::io::Result<()> {
+fn handle(stream: TcpStream, token: &str, posture: &dyn Fn() -> String, check: &dyn Fn(&str) -> Response) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
     let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD));
@@ -91,7 +111,7 @@ fn handle(stream: TcpStream, token: &str, posture: &dyn Fn() -> String) -> std::
             }
         }
     }
-    let r = route(&method, &path, host.as_deref(), authorization.as_deref(), token, posture);
+    let r = route_with(&method, &path, host.as_deref(), authorization.as_deref(), token, posture, check);
     let body = if method == "HEAD" { "" } else { r.body.as_str() };
     let mut stream = stream;
     write!(
@@ -119,6 +139,20 @@ const MAX_CONNECTIONS: usize = 32;
 /// and sends nothing cannot stall other requests until its read timeout.
 /// Connections beyond `MAX_CONNECTIONS` are closed immediately.
 pub fn serve(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String + Send + Sync>) {
+    serve_api(
+        listener,
+        token,
+        posture,
+        Arc::new(|_: &str| Response {
+            status: 404,
+            body: r#"{"error":"not-found"}"#.into(),
+        }),
+    )
+}
+
+pub type CheckFn = Arc<dyn Fn(&str) -> Response + Send + Sync>;
+
+pub fn serve_api(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String + Send + Sync>, check: CheckFn) {
     let token: Arc<str> = Arc::from(token);
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
@@ -127,14 +161,72 @@ pub fn serve(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String
             drop(stream);
             continue;
         }
-        let (token, posture, slot) = (token.clone(), posture.clone(), active.clone());
+        let (token, posture, check, slot) = (token.clone(), posture.clone(), check.clone(), active.clone());
         let spawned = std::thread::Builder::new().name("posture-conn".into()).spawn(move || {
-            let _ = handle(stream, &token, posture.as_ref());
+            let _ = handle(stream, &token, posture.as_ref(), check.as_ref());
             slot.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {
             active.fetch_sub(1, Ordering::SeqCst);
         }
+    }
+}
+
+/// Decodes one `application/x-www-form-urlencoded` value; None when malformed.
+fn percent_decode(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
+/// Answers `/v1/check` from the defense state file. The state is re-read on
+/// every call, so an applied countermeasure takes effect immediately; an
+/// unreadable file denies everything except reads.
+pub fn check_from(defense: &std::path::Path, query: &str) -> Response {
+    let mut principal = None;
+    let mut op = None;
+    for pair in query.split('&') {
+        match pair.split_once('=') {
+            Some(("principal", v)) => principal = percent_decode(v),
+            Some(("op", v)) => op = percent_decode(v),
+            _ => {}
+        }
+    }
+    let bad = |m: &str| Response {
+        status: 400,
+        body: serde_json::json!({ "error": m }).to_string(),
+    };
+    let (Some(principal), Some(op)) = (principal, op) else {
+        return bad("principal and op are required");
+    };
+    let Ok(who) = crate::defense_cli::principal(&principal) else {
+        return bad("principal must be KIND:ID");
+    };
+    let Ok(op) = serde_json::from_value::<dsa_core::defense::DefendedOp>(serde_json::Value::String(op)) else {
+        return bad("unknown op");
+    };
+    let d = dsa_core::defense::DefenseState::load(defense).check(&who, op);
+    Response {
+        status: if d.allowed { 200 } else { 403 },
+        body: serde_json::to_string(&d).expect("decision serializes"),
     }
 }
 
