@@ -32,6 +32,7 @@ impl Env {
             session,
             body,
             passive: false,
+            device: None,
         };
         let r = identity::handle(&paths, &req, now);
         (r.status, serde_json::from_str(&r.body).unwrap())
