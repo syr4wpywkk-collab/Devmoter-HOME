@@ -626,10 +626,20 @@ fn mfa_is_enrolled_confirmed_and_disabled_over_the_api() {
     );
     assert_eq!(e.login(PW, now).0, 200, "sign-in is unchanged until confirmed");
 
+    let other_confirm = serde_json::json!({ "code": code(now) }).to_string();
+    assert_eq!(
+        e.call("POST", "/v1/auth/mfa/confirm", Some(&other), &other_confirm, now).1["error"],
+        "mfa-not-pending",
+        "only the enrolling session confirms"
+    );
     let (status, on) = post("/v1/auth/mfa/confirm", serde_json::json!({ "code": code(now) }), now);
     assert_eq!(status, 200, "{on}");
     assert_eq!(on["revoked"], 2, "the other password-only sessions end");
+    assert_eq!(on["session"]["mfa"], true);
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&other), "", now).0, 401);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&mine), "", now).0, 401, "the pre-MFA token is replaced");
+    let mine = on["token"].as_str().unwrap().to_string();
+    let post = |path: &str, body: Value, at: u64| e.call("POST", path, Some(&mine), &body.to_string(), at);
     let (status, me) = e.call("GET", "/v1/auth/session", Some(&mine), "", now);
     assert_eq!((status, me["session"]["mfa"].clone()), (200, Value::Bool(true)));
     assert_eq!(e.login(PW, now).1["error"], "mfa-required");
@@ -664,4 +674,23 @@ fn a_password_only_session_cannot_turn_the_second_factor_off() {
     let body = serde_json::json!({ "password": PW, "code": code }).to_string();
     assert_eq!(e.call("POST", "/v1/auth/mfa/disable", Some(&token), &body, now).1["error"], "mfa-required");
     assert!(IdentityStore::load(&e.store).unwrap().users["owner"].totp.is_some());
+}
+
+#[test]
+fn repeated_wrong_codes_end_a_pending_enrollment() {
+    let e = Env::new("mfa-tries");
+    let now = 1_234_567_890_000;
+    let token = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let call = |path: &str, body: Value| e.call("POST", path, Some(&token), &body.to_string(), now);
+    let secret = call("/v1/auth/mfa/enroll", serde_json::json!({ "password": PW })).1["secret"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let good = dsa_core::totp::code(&dsa_core::totp::base32_decode(&secret).unwrap(), dsa_core::totp::step_at(now));
+    let wrong = if good == "000000" { "111111" } else { "000000" };
+    for _ in 0..5 {
+        assert_eq!(call("/v1/auth/mfa/confirm", serde_json::json!({ "code": wrong })).1["error"], "invalid-code");
+    }
+    assert_eq!(call("/v1/auth/mfa/confirm", serde_json::json!({ "code": good })).1["error"], "mfa-not-pending");
+    assert_eq!(e.call("GET", "/v1/auth/mfa", Some(&token), "", now).1["pending"], false);
 }

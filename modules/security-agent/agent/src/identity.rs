@@ -230,7 +230,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                 }
             }
             // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
-            let r = authed(paths, &mut store, &session, m, p, &body, now);
+            let r = authed(paths, &mut store, &session, token, m, p, &body, now);
             if (!req.passive || r.1) && store.save(paths.store, now).is_err() {
                 return err(503, "identity-unavailable");
             }
@@ -386,7 +386,8 @@ fn reauth(paths: &AuthPaths, store: &mut IdentityStore, who: &Principal, body: &
 }
 
 /// Returns the response and whether the store changed.
-fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &str, path: &str, body: &Value, now: u64) -> (Response, bool) {
+#[allow(clippy::too_many_arguments)]
+fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &str, method: &str, path: &str, body: &Value, now: u64) -> (Response, bool) {
     let mine = |s: &&Session| s.principal == me.principal;
     if path.starts_with("/v1/vault/") {
         let vault = paths.store.with_file_name("vault.json");
@@ -559,7 +560,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
             (respond(200, body), false)
         }
         ("POST", "/v1/auth/mfa/enroll") => mfa_enroll(paths, store, me, body, now),
-        ("POST", "/v1/auth/mfa/confirm") => mfa_confirm(paths, store, me, body, now),
+        ("POST", "/v1/auth/mfa/confirm") => mfa_confirm(paths, store, me, token, body, now),
         ("POST", "/v1/auth/mfa/disable") => mfa_disable(paths, store, me, body, now),
         _ => (err(405, "method-not-allowed"), false),
     }
@@ -586,30 +587,46 @@ fn mfa_enroll(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: 
         enrolled_at: now,
         last_step: None,
     });
+    u.totp_pending_session = Some(me.id.clone());
+    u.totp_pending_failures = 0;
     audit(paths, &me.principal, "mfa_enroll", "account", Outcome::Allow, "pending");
     let uri = totp::otpauth_uri("DevMoter", &user, &secret);
     (respond(200, json!({ "otpauth_uri": uri, "secret": secret })), true)
 }
 
-/// Turns the second factor on. Like the CLI, password-only sessions and trusted browsers end;
-/// this session just entered a code, so it stays and counts as having passed the second factor.
-fn mfa_confirm(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: &Value, now: u64) -> (Response, bool) {
+/// Wrong codes allowed per enrollment before it has to be started again (with the password).
+const MAX_CONFIRM_FAILURES: u32 = 5;
+
+/// Turns the second factor on, from the session that started the enrollment. Like the CLI,
+/// password-only sessions and trusted browsers end; this session just entered a code, so it
+/// counts as having passed the second factor and gets a new token (the old one stops working).
+fn mfa_confirm(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &str, body: &Value, now: u64) -> (Response, bool) {
     let who = me.principal.clone();
     let code = body["code"].as_str().unwrap_or("");
     let Some(u) = store.users.get_mut(&who.id) else {
         return (err(401, "session-invalid"), false);
     };
+    if u.totp_pending_session.as_deref() != Some(me.id.as_str()) {
+        return (err(409, "mfa-not-pending"), false);
+    }
     let Some(mut t) = u.totp_pending.take() else {
         return (err(409, "mfa-not-pending"), false);
     };
     let Some(step) = totp::verify(&t.secret, code, now, None) else {
-        u.totp_pending = Some(t);
+        u.totp_pending_failures += 1;
+        if u.totp_pending_failures < MAX_CONFIRM_FAILURES {
+            u.totp_pending = Some(t);
+        } else {
+            u.totp_pending_session = None;
+        }
         store.registry.record_failure(who.clone(), AuthMethod::Mfa, now);
         audit(paths, &who, "mfa_confirm", "account", Outcome::Deny, "invalid_code");
         return (err(401, "invalid-code"), true);
     };
     t.last_step = Some(step);
     u.totp = Some(t);
+    u.totp_pending_session = None;
+    u.totp_pending_failures = 0;
     let removed = std::mem::take(&mut u.trusted_devices);
     let ids: Vec<String> = store
         .registry
@@ -619,10 +636,21 @@ fn mfa_confirm(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body:
         .collect();
     let mut revoked = ids.iter().filter(|id| store.registry.revoke(id, now)).count();
     revoked += revoke_trusted_sessions(store, &who, &removed, now);
+    // A token from before the second factor must not carry it: this session continues under a new one.
     store.registry.mark_mfa(&me.id);
-    store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_enabled", Some(me.id.clone()), now);
+    let Ok((session, new_token)) = store.registry.rotate(token, now, SessionPolicy::default()) else {
+        store.registry.revoke(&me.id, now);
+        return (err(503, "identity-unavailable"), true);
+    };
+    store
+        .registry
+        .record(who.clone(), AuthMethod::Mfa, "mfa_enabled", Some(session.id.clone()), now);
     audit(paths, &who, "mfa_confirm", "account", Outcome::Allow, &format!("revoked={revoked}"));
-    (respond(200, json!({ "enabled": true, "revoked": revoked })), true)
+    let current = view(store, &session, now, Some(&session.id));
+    (
+        respond(200, json!({ "enabled": true, "revoked": revoked, "token": new_token, "session": current })),
+        true,
+    )
 }
 
 /// Turns the second factor off: only from a session that entered a code, with the password and
@@ -643,6 +671,7 @@ fn mfa_disable(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body:
     };
     u.totp = None;
     u.totp_pending = None;
+    u.totp_pending_session = None;
     let removed = std::mem::take(&mut u.trusted_devices);
     let revoked = revoke_trusted_sessions(store, &who, &removed, now);
     store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_disabled", Some(me.id.clone()), now);
@@ -1031,6 +1060,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                         enrolled_at: now,
                         last_step: None,
                     });
+                    u.totp_pending_session = None;
+                    u.totp_pending_failures = 0;
                     store.save(&path, now)?;
                     audit(&paths, &who, "mfa_enroll", "account", Outcome::Allow, "pending");
                     eprintln!("Add this to an authenticator app, then run `identity mfa confirm --user {user}`:");
@@ -1047,6 +1078,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     };
                     t.last_step = Some(step);
                     u.totp = Some(t);
+                    u.totp_pending_session = None;
                     let removed = std::mem::take(&mut u.trusted_devices);
                     // Sessions signed in with the password alone end; the next sign-in needs a code.
                     let ids: Vec<String> = store
@@ -1067,6 +1099,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 Some("disable") => {
                     let was = u.totp.take().is_some();
                     u.totp_pending = None;
+                    u.totp_pending_session = None;
                     let removed = std::mem::take(&mut u.trusted_devices);
                     revoke_trusted_sessions(&mut store, &who, &removed, now);
                     store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_disabled", None, now);

@@ -70,7 +70,7 @@ export async function addPasskey(name: string) {
 }
 export const getMfa = () => call<{ enabled: boolean; pending: boolean }>("GET", "/mfa");
 export const enrollMfa = (password: string) => call<{ otpauthUri: string; secret: string }>("POST", "/mfa/enroll", { password });
-export const confirmMfa = (code: string) => call<{ enabled: boolean; revoked: number }>("POST", "/mfa/confirm", { code });
+export const confirmMfa = (code: string) => call<{ enabled: boolean; revoked: number; session: HomeAuthSession }>("POST", "/mfa/confirm", { code });
 export const disableMfa = (password: string, code: string) => call<{ enabled: boolean; revoked: number }>("POST", "/mfa/disable", { password, code });
 export const removePasskey = (id: string) => call<{ removed: number; revoked: number }>("POST", "/passkeys/remove", { id });
 

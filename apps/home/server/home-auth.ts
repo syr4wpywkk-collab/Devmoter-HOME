@@ -477,7 +477,17 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const step = route.slice("POST /mfa/".length);
       if ((step !== "confirm" && !password) || (step !== "enroll" && !code)) return sendJson(res, 400, { error: "invalid-request" });
       const body = JSON.stringify(step === "enroll" ? { password } : step === "confirm" ? { code } : { password, code });
-      return relay(res, await agent("POST", `/v1/auth/mfa/${step}`, token, body, false, device), (b) =>
+      const reply = await agent("POST", `/v1/auth/mfa/${step}`, token, body, false, device);
+      // Confirming replaces the session token: keep the new one in the cookie only.
+      if (step === "confirm" && reply !== "not-connected" && reply.status === 200) {
+        const next = reply.body.token;
+        const session = parseSession(reply.body.session, device);
+        if (typeof next !== "string" || !TOKEN.test(next) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
+        const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
+        res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, next, maxAge));
+        return sendJson(res, 200, { enabled: true, revoked: Number(reply.body.revoked) || 0, session });
+      }
+      return relay(res, reply, (b) =>
         step === "enroll"
           ? { otpauthUri: str(b.otpauth_uri, 512), secret: str(b.secret, 128) }
           : { enabled: b.enabled === true, revoked: Number(b.revoked) || 0 }
