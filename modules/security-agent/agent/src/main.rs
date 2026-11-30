@@ -136,6 +136,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("identity") => identity::cli(&args),
         Some("incident") => defense_cli::incident(&args),
         Some("counter") => defense_cli::counter(&args),
+        Some("sandbox") => devmoter_security::sandbox_cli::run(&args),
         Some("service") => service_tokens::cli(&args),
         _ => Err(format!(
             "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {} | {}",
