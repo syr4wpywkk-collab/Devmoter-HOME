@@ -174,6 +174,7 @@ fn handle(
     let mut authorization = None;
     let mut session = None;
     let mut passive = false;
+    let mut device = None;
     let mut length: Option<usize> = None;
     let mut head = request_line.len();
     loop {
@@ -192,6 +193,8 @@ fn handle(
                 authorization = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("x-devmoter-session") {
                 session = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("x-devmoter-device") {
+                device = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("x-devmoter-passive") {
                 passive = v.trim() == "1";
             } else if k.eq_ignore_ascii_case("content-length") {
@@ -215,6 +218,7 @@ fn handle(
                     session: session.as_deref(),
                     body: &body,
                     passive,
+                    device: device.as_deref(),
                 };
                 route_auth(host.as_deref(), authorization.as_deref(), token, &req, auth)
             }

@@ -29,7 +29,13 @@ pub struct AuthRequest<'a> {
     pub body: &'a str,
     /// `X-DevMoter-Passive: 1`: a background refresh that must not extend the idle timeout.
     pub passive: bool,
+    /// `X-DevMoter-Device`: the device the caller (HOME) is serving; a session
+    /// presented from another device than it was opened on is ended.
+    pub device: Option<&'a str>,
 }
+
+/// Failed sign-ins shortly before a session was opened that mark it suspicious.
+pub const SUSPICIOUS_FAILURES: usize = 3;
 
 pub struct AuthPaths<'a> {
     pub store: &'a Path,
@@ -58,7 +64,19 @@ fn state_of(s: &Session, now: u64) -> &'static str {
     }
 }
 
-fn view(s: &Session, now: u64, current: Option<&str>) -> Value {
+/// Why a session looks suspicious, from the login history alone (deterministic).
+fn suspicion(store: &IdentityStore, s: &Session) -> Option<&'static str> {
+    let since = s.issued_at.saturating_sub(LOCKOUT_WINDOW_MS);
+    let failures = store
+        .registry
+        .activity()
+        .iter()
+        .filter(|a| a.principal == s.principal && !a.success && a.event == "login_failed" && a.at >= since && a.at < s.issued_at)
+        .count();
+    (failures >= SUSPICIOUS_FAILURES).then_some("after_failed_logins")
+}
+
+fn view(store: &IdentityStore, s: &Session, now: u64, current: Option<&str>) -> Value {
     json!({
         "id": s.id,
         "user": s.principal.id,
@@ -71,6 +89,7 @@ fn view(s: &Session, now: u64, current: Option<&str>) -> Value {
         "revoked_at": s.revoked_at,
         "state": state_of(s, now),
         "current": current == Some(s.id.as_str()),
+        "suspicious": suspicion(store, s),
     })
 }
 
@@ -151,6 +170,19 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                 Ok(s) if store.users.contains_key(&s.principal.id) => s,
                 _ => return err(401, "session-invalid"),
             };
+            if let (Some(seen), Some(opened)) = (req.device, session.device_id.as_deref()) {
+                if seen != opened {
+                    // A session token that moved to another browser was copied: end it.
+                    store.registry.revoke(&session.id, now);
+                    store
+                        .registry
+                        .record(session.principal.clone(), session.method, "session_suspicious", Some(session.id.clone()), now);
+                    let saved = store.save(paths.store, now).is_ok();
+                    audit(paths, &session.principal, "revoke", &session.id, Outcome::Deny, "device_mismatch");
+                    // Unsaved, the token stays valid on disk: refuse without letting HOME treat it as ended.
+                    return if saved { err(401, "session-invalid") } else { err(503, "store-unavailable") };
+                }
+            }
             match defense(paths.defense, &session.principal) {
                 Defense::Allowed => {}
                 Defense::Unavailable => return err(503, "defense-unavailable"),
@@ -275,7 +307,7 @@ fn finish_login(
         return err(503, "identity-unavailable");
     }
     audit(paths, &who, "login", &session.id, Outcome::Allow, "session_issued");
-    let mut out = json!({ "token": token, "session": view(&session, now, Some(&session.id)) });
+    let mut out = json!({ "token": token, "session": view(store, &session, now, Some(&session.id)) });
     if let Some(t) = device_token {
         audit(paths, &who, "trust_device", "device", Outcome::Allow, "remembered");
         out["device_token"] = t.into();
@@ -290,7 +322,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
         ("GET", "/v1/auth/session") => {
             let failures = store.registry.recent_failures(&me.principal, now, DAY_MS);
             (
-                respond(200, json!({ "session": view(me, now, Some(&me.id)), "failed_logins_24h": failures })),
+                respond(200, json!({ "session": view(store, me, now, Some(&me.id)), "failed_logins_24h": failures })),
                 false,
             )
         }
@@ -302,7 +334,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
         ("GET", "/v1/auth/sessions") => {
             let mut list: Vec<&Session> = store.registry.sessions().filter(mine).collect();
             list.sort_by_key(|s| std::cmp::Reverse(s.issued_at));
-            let out: Vec<Value> = list.iter().take(50).map(|s| view(s, now, Some(&me.id))).collect();
+            let out: Vec<Value> = list.iter().take(50).map(|s| view(store, s, now, Some(&me.id))).collect();
             (respond(200, json!({ "sessions": out })), false)
         }
         ("GET", "/v1/auth/activity") => {
@@ -339,6 +371,14 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
                     .filter(mine)
                     .filter(|s| !others || s.id != me.id)
                     .filter(|s| state_of(s, now) == "active")
+                    .map(|s| s.id.clone())
+                    .collect()
+            } else if body["suspicious"].as_bool() == Some(true) {
+                store
+                    .registry
+                    .sessions()
+                    .filter(mine)
+                    .filter(|s| s.id != me.id && state_of(s, now) == "active" && suspicion(store, s).is_some())
                     .map(|s| s.id.clone())
                     .collect()
             } else {

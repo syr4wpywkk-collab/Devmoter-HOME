@@ -41,7 +41,7 @@ const agent: AuthFetcher = async (url, init) => {
     default:
       if (s !== TOKEN || !sessionValid) return reply(401, { error: "session-invalid" });
       if (url.pathname === "/v1/auth/session") return reply(200, { session: session(true), failed_logins_24h: 2 });
-      if (url.pathname === "/v1/auth/sessions") return reply(200, { sessions: [session(true), session(false)] });
+      if (url.pathname === "/v1/auth/sessions") return reply(200, { sessions: [session(true), { ...session(false), suspicious: "after_failed_logins" }] });
       if (url.pathname === "/v1/auth/activity") return reply(200, { activity: [{ at: 1, principal: "user:owner", method: "password", success: false, event: "login_failed", session_id: null }] });
       if (url.pathname === "/v1/auth/revoke") return reply(200, { revoked: 1 });
       if (url.pathname === "/v1/auth/devices") return reply(200, { devices: [{ id: "tdv_1", device_id: "home-xxxxxxxxxxxxxxxxxxxxxx", created_at: 1, expires_at: 2, digest: "x" }, { id: "tdv_2", device_id: "home-yyyyyyyyyyyyyyyyyyyyyy", created_at: 1, expires_at: 2 }] });
@@ -193,4 +193,16 @@ test("trusted browsers: remembered after a code, sent back with the device id, l
   const rm = await call("POST", `${P}/auth/devices/remove`, { cookie, body: JSON.stringify({ id: "tdv_2" }) });
   assert.deepEqual([rm.status, rm.json.removed], [200, 1]);
   assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/devices/remove")!.body!).id, "tdv_2");
+});
+
+test("session calls name this browser's device and suspicious sessions are shown and ended", async () => {
+  const dev = "devmoter_home_device=home-xxxxxxxxxxxxxxxxxxxxxx";
+  const list = await call("GET", `${P}/auth/sessions`, { cookie: `${cookie}; ${dev}` });
+  assert.equal(seen.findLast((x) => x.path === "/v1/auth/sessions")!.headers["x-devmoter-device"], "home-xxxxxxxxxxxxxxxxxxxxxx");
+  assert.deepEqual((list.json.sessions as { suspicious: boolean }[]).map((x) => x.suspicious), [false, true]);
+  await call("GET", `${P}/auth/sessions`, { cookie });
+  assert.equal(seen.findLast((x) => x.path === "/v1/auth/sessions")!.headers["x-devmoter-device"], "missing");
+  const rm = await call("POST", `${P}/auth/revoke`, { cookie, body: JSON.stringify({ suspicious: true }) });
+  assert.equal(rm.status, 200);
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/revoke")!.body!), { suspicious: true });
 });

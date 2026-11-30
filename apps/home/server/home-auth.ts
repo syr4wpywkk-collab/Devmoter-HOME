@@ -54,7 +54,8 @@ function parseSession(v: unknown, device: string | null): HomeAuthSession | null
     expiresAt: iso(s.expires_at),
     lastSeen: iso(s.last_seen),
     state,
-    current: s.current === true
+    current: s.current === true,
+    suspicious: typeof s.suspicious === "string"
   };
 }
 
@@ -99,7 +100,14 @@ export interface HomeAuth {
 export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (url, init) => fetch(url, init), timeoutMs = 3000): HomeAuth {
   const mode = readAuthMode(env);
 
-  async function agent(method: "GET" | "POST", path: string, session: string | null, body?: string, passive = false): Promise<AgentReply | "not-connected"> {
+  async function agent(
+    method: "GET" | "POST",
+    path: string,
+    session: string | null,
+    body?: string,
+    passive = false,
+    device: string | null = null
+  ): Promise<AgentReply | "not-connected"> {
     if (!env[SECURITY_URL_ENV]) return "not-connected";
     const base = parseLoopbackUrl(env[SECURITY_URL_ENV]);
     const token = base ? await readToken(env) : null;
@@ -107,6 +115,9 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${token}` };
     if (session) headers["x-devmoter-session"] = session;
     if (passive) headers["x-devmoter-passive"] = "1";
+    // The agent ends a session presented from another browser than it was opened in;
+    // a session cookie without the browser's device cookie counts as another browser.
+    if (session) headers["x-devmoter-device"] = device ?? "missing";
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
       const response = await fetcher(new URL(path, base), { method, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", headers, body });
@@ -140,7 +151,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const token = sessionToken(req);
     if (!token) return "none";
     // Automatic refreshes (`X-DevMoter-Background: 1`) must not keep an unattended session alive.
-    const reply = await agent("GET", "/v1/auth/session", token, undefined, req.headers["x-devmoter-background"] === "1");
+    const reply = await agent("GET", "/v1/auth/session", token, undefined, req.headers["x-devmoter-background"] === "1", deviceId(req));
     if (reply === "not-connected" || reply.status === "unreachable" || reply.status >= 500) return "unavailable";
     if (reply.status !== 200) return "none";
     const session = parseSession(reply.body.session, deviceId(req));
@@ -230,7 +241,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
 
     const token = sessionToken(req);
     if (route === "POST /logout") {
-      const reply = token ? await agent("POST", "/v1/auth/logout", token, "{}") : null;
+      const reply = token ? await agent("POST", "/v1/auth/logout", token, "{}", false, deviceId(req)) : null;
       // Keep the cookie unless the agent ended the session (or it was already invalid), so the user can retry.
       if (reply && (reply === "not-connected" || reply.status === "unreachable" || (reply.status !== 200 && reply.status !== 401))) {
         return sendJson(res, 503, { error: "logout-failed" });
@@ -241,12 +252,12 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     if (!token) return sendJson(res, 401, { error: "login-required" });
     const device = deviceId(req);
     if (route === "GET /sessions") {
-      return relay(res, await agent("GET", "/v1/auth/sessions", token), (b) => ({
+      return relay(res, await agent("GET", "/v1/auth/sessions", token, undefined, false, deviceId(req)), (b) => ({
         sessions: (Array.isArray(b.sessions) ? b.sessions : []).map((s) => parseSession(s, device)).filter(Boolean)
       }));
     }
     if (route === "GET /activity") {
-      return relay(res, await agent("GET", "/v1/auth/activity", token), (b) => ({
+      return relay(res, await agent("GET", "/v1/auth/activity", token, undefined, false, deviceId(req)), (b) => ({
         activity: (Array.isArray(b.activity) ? b.activity : []).flatMap((a): HomeLoginActivity[] => {
           if (!a || typeof a !== "object") return [];
           const r = a as Record<string, unknown>;
@@ -256,7 +267,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     }
     if (route === "GET /devices") {
       const mine = trustedToken(req) ? device : null;
-      return relay(res, await agent("GET", "/v1/auth/devices", token), (b) => ({
+      return relay(res, await agent("GET", "/v1/auth/devices", token, undefined, false, deviceId(req)), (b) => ({
         devices: (Array.isArray(b.devices) ? b.devices : []).flatMap((d): HomeTrustedDevice[] => {
           if (!d || typeof d !== "object") return [];
           const r = d as Record<string, unknown>;
@@ -276,7 +287,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       }
       const body = typeof input?.id === "string" ? { id: input.id } : input?.all === true ? { all: true } : null;
       if (!body) return sendJson(res, 400, { error: "invalid-request" });
-      return relay(res, await agent("POST", "/v1/auth/devices/remove", token, JSON.stringify(body)), (b) => ({ removed: Number(b.removed) || 0 }));
+      return relay(res, await agent("POST", "/v1/auth/devices/remove", token, JSON.stringify(body), false, deviceId(req)), (b) => ({ removed: Number(b.removed) || 0 }));
     }
     if (route === "POST /revoke") {
       const raw = await readBody(req);
@@ -288,9 +299,13 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         return sendJson(res, 400, { error: "invalid-json" });
       }
       const body =
-        typeof input?.id === "string" ? { id: input.id } : input?.others === true ? { all: true, keep_current: true } : null;
+        typeof input?.id === "string" ? { id: input.id } : input?.others === true
+            ? { all: true, keep_current: true }
+            : input?.suspicious === true
+              ? { suspicious: true }
+              : null;
       if (!body) return sendJson(res, 400, { error: "invalid-request" });
-      return relay(res, await agent("POST", "/v1/auth/revoke", token, JSON.stringify(body)), (b) => ({ revoked: Number(b.revoked) || 0 }));
+      return relay(res, await agent("POST", "/v1/auth/revoke", token, JSON.stringify(body), false, deviceId(req)), (b) => ({ revoked: Number(b.revoked) || 0 }));
     }
     sendJson(res, 404, { error: "not-found" });
   }

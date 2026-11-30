@@ -2,13 +2,14 @@ import { useCallback, useEffect, useState } from "react";
 import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity, HomeTrustedDevice } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { listActivity, listDevices, listSessions, logout, removeDevice, revokeOtherSessions, revokeSession } from "../../services/auth-api.ts";
+import { listActivity, listDevices, listSessions, logout, removeDevice, revokeOtherSessions, revokeSession, revokeSuspiciousSessions } from "../../services/auth-api.ts";
 
 const EVENTS: Record<string, MessageKey> = {
   login: "auth.event.login",
   login_failed: "auth.event.loginFailed",
   login_blocked: "auth.event.blocked",
   session_revoked: "auth.event.revoked",
+  session_suspicious: "auth.event.suspicious",
   password_init: "auth.event.passwordInit",
   password_passwd: "auth.event.passwordChanged",
   recovery_reset: "auth.event.recoveryReset"
@@ -54,6 +55,7 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
   }
   const me = status.session;
   const others = (sessions ?? []).filter((s) => s.state === "active" && !s.current);
+  const suspicious = others.filter((s) => s.suspicious);
   return (
     <div className="dm-card dm-auth">
       <div className="dm-section__head">
@@ -79,12 +81,16 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
               <span>
                 <strong>{t(s.current ? "auth.thisSession" : s.thisDevice ? "auth.thisBrowser" : "auth.otherDevice")}</strong>
                 <span className="dm-muted">{t("auth.lastSeen", { time: when(s.lastSeen) })}</span>
+                {s.suspicious ? <span className="dm-auth__warn">{t("auth.suspicious")}</span> : null}
               </span>
               {s.current ? null : <button type="button" className="dm-button" onClick={act(() => revokeSession(s.id))}>{t("auth.revoke")}</button>}
             </li>
           ))}
         </ul>
       )}
+      {suspicious.length > 0 ? (
+        <button type="button" className="dm-button dm-auth__danger" onClick={act(revokeSuspiciousSessions)}>{t("auth.revokeSuspicious", { count: suspicious.length })}</button>
+      ) : null}
       {others.length > 0 ? (
         <button type="button" className="dm-button dm-auth__danger" onClick={act(revokeOtherSessions)}>{t("auth.revokeOthers", { count: others.length })}</button>
       ) : null}
