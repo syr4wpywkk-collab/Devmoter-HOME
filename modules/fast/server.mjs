@@ -82,6 +82,7 @@ import { createKnowledgeApi } from "./server/knowledge-api.mjs";
 import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
+import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
 import { executeInstallPlan, previewInstallPlan, SetupPlanError } from "./server/setup/plan.mjs";
@@ -214,11 +215,14 @@ const browserAgentLauncher = createBrowserAgentLauncher({
   enabled: () => process.env.DEVMOTER_BROWSER_AUTOMATION === "1",
   isDeviceActive: deviceId => systemFeatures.isDeviceActive(deviceId)
 });
+const securityAgentGate = await defenseGateFromEnv(process.env);
+if (securityAgentGate) console.log("Codex subagent runs are checked against DevMoter Security Agent countermeasures");
 const agentRunService = createAgentRunService({
   filePath: join(PROJECT_CONFIG_DIR, "agent-runs.json"),
   codex,
   resolveProject: id => getProjectById(id),
   assertExecutionAllowed: () => assertExternalBackendExecutionAllowed("codex"),
+  checkDefense: () => assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution"),
   browserAgent: browserAgentLauncher
 });
 void agentRunService.ready().catch(error => {
