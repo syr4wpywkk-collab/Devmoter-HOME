@@ -22,12 +22,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use zeroize::Zeroizing;
 
-pub const MAX_TTL_MS: u64 = 24 * 60 * 60 * 1000;
-pub const DEFAULT_TTL_MS: u64 = 60 * 60 * 1000;
-pub const MAX_USES: u32 = 1000;
-pub const MAX_ACTIVE: usize = 256;
-/// Request and response bodies on `/v1/broker/forward` (model calls carry images).
-pub const MAX_FORWARD_BODY: usize = 16 * 1024 * 1024;
+pub use dsa_core::secrets::{
+    BROKER_DEFAULT_TTL_MS as DEFAULT_TTL_MS, BROKER_MAX_ACTIVE as MAX_ACTIVE, BROKER_MAX_DESTINATIONS, BROKER_MAX_DESTINATION_CHARS,
+    BROKER_MAX_FORWARD_BODY as MAX_FORWARD_BODY, BROKER_MAX_OPERATIONS, BROKER_MAX_OPERATION_CHARS, BROKER_MAX_PATHS, BROKER_MAX_PATH_CHARS,
+    BROKER_MAX_PURPOSE_CHARS, BROKER_MAX_TTL_MS as MAX_TTL_MS, BROKER_MAX_USES as MAX_USES,
+};
 const FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
 /// Request headers a service may pass through; everything else, its own token included, stays here.
 const FORWARD_HEADERS: [&str; 7] = [
@@ -309,19 +308,27 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             if holder.kind != PrincipalKind::Service {
                 return bad("holder must be service:ID");
             }
-            let Some(purpose) = body["purpose"].as_str().map(str::trim).filter(|p| !p.is_empty() && p.len() <= 200) else {
+            if !dsa_core::valid_machine_principal_id(&holder.id) {
+                return bad("holder id must be 1-128 ASCII letters, digits, '.', '_', '/' or '-' and start alphanumeric");
+            }
+            let Some(purpose) = body["purpose"]
+                .as_str()
+                .map(str::trim)
+                .filter(|p| !p.is_empty() && p.chars().count() <= BROKER_MAX_PURPOSE_CHARS)
+            else {
                 return bad("purpose required");
             };
-            let Some(destinations) = strings(&body["destinations"], 8, 256).and_then(|d| d.iter().map(|u| destination(u)).collect::<Option<BTreeSet<_>>>())
+            let Some(destinations) = strings(&body["destinations"], BROKER_MAX_DESTINATIONS, BROKER_MAX_DESTINATION_CHARS)
+                .and_then(|d| d.iter().map(|u| destination(u)).collect::<Option<BTreeSet<_>>>())
             else {
                 return bad("destinations must be 1-8 https URLs (http only to loopback)");
             };
-            let Some(operations) = strings(&body["operations"], 8, 64) else {
+            let Some(operations) = strings(&body["operations"], BROKER_MAX_OPERATIONS, BROKER_MAX_OPERATION_CHARS) else {
                 return bad("operations must be 1-8 names");
             };
             let prefixes = match &body["paths"] {
                 Value::Null => Some(BTreeSet::new()),
-                v => strings(v, 16, 256)
+                v => strings(v, BROKER_MAX_PATHS, BROKER_MAX_PATH_CHARS)
                     .filter(|ps| ps.iter().all(|p| path_ok(p) && !p.contains('?')))
                     .map(|ps| ps.into_iter().collect()),
             };

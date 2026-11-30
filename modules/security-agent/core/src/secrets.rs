@@ -7,6 +7,20 @@ use crate::model::{Decision, DecisionReason, Principal};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 
+/// Broker lease limits shared with `packages/security-contracts`.
+pub const BROKER_MAX_TTL_MS: u64 = 24 * 60 * 60 * 1000;
+pub const BROKER_DEFAULT_TTL_MS: u64 = 60 * 60 * 1000;
+pub const BROKER_MAX_USES: u32 = 1000;
+pub const BROKER_MAX_ACTIVE: usize = 256;
+pub const BROKER_MAX_FORWARD_BODY: usize = 16 * 1024 * 1024;
+pub const BROKER_MAX_PURPOSE_CHARS: usize = 200;
+pub const BROKER_MAX_DESTINATIONS: usize = 8;
+pub const BROKER_MAX_OPERATIONS: usize = 8;
+pub const BROKER_MAX_PATHS: usize = 16;
+pub const BROKER_MAX_OPERATION_CHARS: usize = 64;
+pub const BROKER_MAX_DESTINATION_CHARS: usize = 256;
+pub const BROKER_MAX_PATH_CHARS: usize = 256;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SecretCategory {
@@ -20,6 +34,21 @@ pub enum SecretCategory {
     EncryptionKey,
     RecoveryMaterial,
     UserDefined,
+}
+
+impl SecretCategory {
+    pub const ALL: [SecretCategory; 10] = [
+        Self::Password,
+        Self::AiApiKey,
+        Self::OauthToken,
+        Self::DatabaseCredential,
+        Self::McpCredential,
+        Self::GitCredential,
+        Self::ServiceCredential,
+        Self::EncryptionKey,
+        Self::RecoveryMaterial,
+        Self::UserDefined,
+    ];
 }
 
 /// What callers see of a secret: metadata and a reference, never the value.
@@ -45,32 +74,41 @@ pub struct Destination {
 
 impl Destination {
     pub fn parse(url: &str) -> Option<Self> {
-        let (scheme, rest) = url.split_once("://")?;
-        let authority = rest.split(['/', '?', '#']).next()?;
-        if authority.contains('@') || authority.is_empty() {
+        if url.bytes().any(|b| b.is_ascii_control() || b == b' ') {
             return None;
         }
-        let default = || match scheme {
-            "https" => Some(443),
-            "http" => Some(80),
-            _ => None,
-        };
+        let (scheme, rest) = url.split_once("://")?;
+        let scheme = scheme.to_ascii_lowercase();
+        if scheme != "https" && scheme != "http" {
+            return None;
+        }
+        let default = if scheme == "https" { 443 } else { 80 };
+        let authority = rest.split(['/', '?', '#']).next()?;
+        if authority.contains('@') || authority.is_empty() || authority.bytes().any(|b| b.is_ascii_control() || b == b' ') {
+            return None;
+        }
         // `[v6]` or `[v6]:port`; otherwise the last ':' separates the port.
         let (host, port) = if authority.starts_with('[') {
             let end = authority.find(']')?;
             let (h, rest) = authority.split_at(end + 1);
             match rest {
-                "" => (h, default()?),
+                "" => (h, default),
                 r => (h, r.strip_prefix(':')?.parse().ok()?),
             }
         } else {
+            if authority.matches(':').count() > 1 {
+                return None;
+            }
             match authority.rsplit_once(':') {
                 Some((h, p)) => (h, p.parse().ok()?),
-                None => (authority, default()?),
+                None => (authority, default),
             }
         };
+        if host.is_empty() || port == 0 {
+            return None;
+        }
         Some(Self {
-            scheme: scheme.to_ascii_lowercase(),
+            scheme,
             host: host.to_ascii_lowercase(),
             port,
         })
@@ -114,6 +152,10 @@ pub enum Delivery {
     Value,
 }
 
+impl Delivery {
+    pub const ALL: [Delivery; 2] = [Self::Proxy, Self::Value];
+}
+
 /// A fixed set of header shapes: the holder cannot steer the value into a header,
 /// query string or body of its choosing.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -126,6 +168,10 @@ pub enum Inject {
     XApiKey,
     /// `x-goog-api-key: <value>` (Gemini)
     XGoogApiKey,
+}
+
+impl Inject {
+    pub const ALL: [Inject; 3] = [Self::Bearer, Self::XApiKey, Self::XGoogApiKey];
 }
 
 impl Inject {

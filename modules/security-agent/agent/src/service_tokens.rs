@@ -13,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "service (issue --principal KIND:ID [--sign-in] | list | revoke --id ID)";
+pub const USAGE: &str = "service (issue --principal KIND:ID [--sign-in] | list | rotate --id ID | revoke --id ID)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceToken {
@@ -36,6 +36,15 @@ pub struct ServiceTokens {
 
 pub fn path() -> PathBuf {
     crate::state_dir().join("service-tokens.json")
+}
+
+/// Tokens issued by this agent are `dsasvc_` plus 64 lowercase hex characters
+/// (32 random bytes). Rejecting every other shape before hashing keeps whitespace
+/// and oversized bearer values out of the authentication path.
+pub fn valid_token_format(token: &str) -> bool {
+    token
+        .strip_prefix("dsasvc_")
+        .is_some_and(|hexpart| hexpart.len() == 64 && hexpart.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()))
 }
 
 impl ServiceTokens {
@@ -69,13 +78,34 @@ impl ServiceTokens {
         Ok((id, token))
     }
 
+    /// Atomically replaces an active token, preserving its principal and sign-in scope.
+    /// The old token is revoked in the same saved store revision; the new value is returned once.
+    pub fn rotate(&mut self, id: &str, now: u64) -> Result<(String, String), String> {
+        let (principal, sign_in) = {
+            let old = self
+                .tokens
+                .get(id)
+                .filter(|t| t.revoked_at.is_none())
+                .ok_or("unknown or already revoked token")?;
+            (old.principal.clone(), old.sign_in)
+        };
+        let (new_id, token) = self.issue(principal, now)?;
+        if let Some(new) = self.tokens.get_mut(&new_id) {
+            new.sign_in = sign_in;
+        }
+        if let Some(old) = self.tokens.get_mut(id) {
+            old.revoked_at = Some(now);
+        }
+        Ok((new_id, token))
+    }
+
     /// The principal an active token belongs to.
     pub fn resolve(&self, token: &str) -> Option<&Principal> {
         self.resolve_token(token).map(|t| &t.principal)
     }
 
     fn resolve_token(&self, token: &str) -> Option<&ServiceToken> {
-        if !token.starts_with("dsasvc_") {
+        if !valid_token_format(token) {
             return None;
         }
         let d = sha256_hex(token.as_bytes());
@@ -100,7 +130,7 @@ pub fn resolve_sign_in_from(p: &Path, token: &str) -> Option<Principal> {
         .map(|t| t.principal.clone())
 }
 
-fn audit(operation: &str, result: &str) {
+fn audit(operation: &str, result: &str) -> Result<(), String> {
     let rec = AuditRecord {
         actor: Principal::user("owner"),
         resource: "service-token".into(),
@@ -112,9 +142,32 @@ fn audit(operation: &str, result: &str) {
         incident_id: None,
         result: result.into(),
     };
-    if let Err(e) = AuditLog::open(&crate::state_dir().join("audit"), None, Limits::default()).and_then(|mut l| l.append(rec, now_ms())) {
-        eprintln!("warning: audit write failed: {e}");
+    AuditLog::open(&crate::state_dir().join("audit"), None, Limits::default())
+        .and_then(|mut l| l.append(rec, now_ms()))
+        .map(|_| ())
+        .map_err(|e| format!("audit write failed, nothing changed: {e}"))
+}
+
+/// Writes the next store revision beside the live file, records the lifecycle
+/// event, and only then renames it into place. If the audit write fails the
+/// pending revision is dropped, so an unaudited credential never becomes active.
+fn save_audited(store: &ServiceTokens, p: &Path, operation: &str, result: &str) -> Result<(), String> {
+    let bytes = serde_json::to_vec_pretty(store).map_err(|e| e.to_string())?;
+    let name = p.file_name().map(|n| n.to_string_lossy()).unwrap_or("service-tokens.json".into());
+    let pending = p.with_file_name(format!("{name}.pending"));
+    write_durable(&pending, &bytes, 0o600).map_err(|e| format!("service token store write failed: {e}"))?;
+    if let Err(e) = audit(operation, result) {
+        let _ = std::fs::remove_file(&pending);
+        return Err(e);
     }
+    std::fs::rename(&pending, p).map_err(|e| format!("service token store commit failed: {e}"))?;
+    #[cfg(unix)]
+    if let Some(dir) = p.parent() {
+        std::fs::File::open(dir)
+            .and_then(|d| d.sync_all())
+            .map_err(|e| format!("service token store commit sync failed: {e}"))?;
+    }
+    Ok(())
 }
 
 fn flag(args: &[String], name: &str) -> Option<String> {
@@ -136,13 +189,15 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             if principal.kind == dsa_core::PrincipalKind::User {
                 return Err("people sign in with `identity`; service tokens are for agents, services and applications".into());
             }
+            if !dsa_core::valid_machine_principal_id(&principal.id) {
+                return Err("principal id must be 1-128 ASCII letters, digits, '.', '_', '/' or '-' and start alphanumeric".into());
+            }
             let (id, token) = store.issue(principal.clone(), now_ms())?;
             let sign_in = args.iter().any(|a| a == "--sign-in");
             if let Some(t) = store.tokens.get_mut(&id) {
                 t.sign_in = sign_in;
             }
-            store.save(&p)?;
-            audit("issue", &format!("{id} for {principal}"));
+            save_audited(&store, &p, "issue", &format!("{id} for {principal}"))?;
             eprintln!("Service token {id} for {principal}. Give it to that service as DEVMOTER_SECURITY_AGENT_TOKEN(_FILE); it is shown only once:");
             println!("{token}");
         }
@@ -153,6 +208,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 println!("{}  {}  {state}  {scope}  created {}", t.id, t.principal, t.created_at);
             }
         }
+        Some("rotate") => {
+            let id = flag(args, "--id").ok_or("--id is required")?;
+            let (new_id, token) = store.rotate(&id, now_ms())?;
+            save_audited(&store, &p, "rotate", &format!("{id} -> {new_id}"))?;
+            eprintln!("Rotated service token {id}; new token {new_id} is shown only once:");
+            println!("{token}");
+        }
         Some("revoke") => {
             let id = flag(args, "--id").ok_or("--id is required")?;
             let t = store
@@ -161,8 +223,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 .filter(|t| t.revoked_at.is_none())
                 .ok_or("unknown or already revoked token")?;
             t.revoked_at = Some(now_ms());
-            store.save(&p)?;
-            audit("revoke", &id);
+            save_audited(&store, &p, "revoke", &id)?;
             println!("revoked {id}");
         }
         _ => return Err(format!("usage: {USAGE}")),

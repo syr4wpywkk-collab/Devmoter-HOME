@@ -285,5 +285,42 @@ Dispositions live in `<state>/detection.json` (0600) and always expire. A record
   holds hashes only) is critical; a key store readable by other accounts or tracked by git is
   high. A BASE key in an AI context file is reported under the same rule.
 
+## Module integration surface
+
+`devmoter.module.json` declares the module-integration v1 surface. The server exposes the
+canonical routes additively beside its existing API:
+
+- `GET /v1/integration/health` and `/v1/integration/readiness` are public loopback metadata.
+  Readiness verifies that required state and the audit chain are usable; a corrupt or missing
+  required store is `not-ready`, never hidden.
+- `GET /v1/integration/capabilities` and `/v1/integration/summary` require a currently active
+  `service:home` token. Every request re-checks the countermeasure gate; other service identities
+  are refused even when their token is valid. Malformed, unknown or revoked bearer tokens are
+  rate-limited in memory (30 failures per minute) and there is no positive validation cache.
+  Errors use the shared `{ "error": { "code",
+  "message", "retryable" } }` shape. Capability truth is runtime-derived: unavailable or
+  `not-integrated` capabilities have no callable endpoint projection, and the shared deferred
+  audit-event/prompt-injection provenance contracts are explicitly `not-integrated`.
+- The summary contains aggregate counts and coded notices only. It does not contain tokens,
+  passwords, key material, raw audit events, scan payloads, filesystem paths or secret values.
+
+The legacy `/v1/health` and owner-token `/v1/posture` routes remain unchanged for existing
+callers. New HOME integration should use the canonical endpoints.
+
+Service credentials are separate per module (`service:<module-id>`), are stored as digests, and
+are shown once. `devmoter-security service rotate --id ID` atomically replaces a credential,
+preserving its principal and optional sign-in scope while revoking the predecessor in the same
+store revision; `revoke` is terminal. There is no positive validation cache, so rotation and
+revocation are effective on the next request. `packages/security-contracts` records advisory
+per-module least-privilege profiles; they document starting scope boundaries, but they are not
+permission grants and do not replace owner-issued tokens, broker leases or callee-side checks.
+
+Audit-write failure handling is operation-specific and the contracts state it explicitly:
+countermeasure changes, sandbox execution, vault value disclosure and service-token lifecycle changes
+refuse when they cannot be audited. Other operations (for example authentication activity and broker
+use) currently warn and continue, while integration readiness reports a broken audit
+chain as `not-ready`; the stricter cross-operation audit semantics remain hardening work rather
+than being claimed as already implemented.
+
 ## Not done yet (later phases)
-Sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.
+Devv-Agent wiring, BYOK AI Security Auditor.

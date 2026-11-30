@@ -102,6 +102,19 @@ pub fn route_with(
     if !host.is_some_and(host_header_ok) {
         return json(421, r#"{"error":"misdirected-request"}"#);
     }
+    let service_store = SERVICE_TOKENS.get().cloned().unwrap_or_else(crate::service_tokens::path);
+    let state_dir = crate::state_dir();
+    let recovery_dir = crate::recovery_dir();
+    let integration = crate::integration::IntegrationContext {
+        state: &state_dir,
+        recovery_dir: &recovery_dir,
+        service_store: &service_store,
+        check,
+        now_ms: dsa_core::crypto::now_ms(),
+    };
+    if let Some(response) = crate::integration::route(&integration, method, path, authorization) {
+        return response;
+    }
     if method != "GET" && method != "HEAD" {
         return json(405, r#"{"error":"method-not-allowed"}"#);
     }

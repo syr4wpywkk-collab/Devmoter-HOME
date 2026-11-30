@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { brokerForwardBase, checkOperation, defenseConfigFromEnv, redactForAi, useLeasedSecret } from '../src/defense-client.mjs';
+import { brokerForwardBase, checkOperation, defenseConfigFromEnv, redactForAi, useLeasedSecret, validateServiceToken } from '../src/defense-client.mjs';
 
 const TOKEN = 'k'.repeat(32);
 
@@ -108,4 +108,42 @@ test('forward base points an API client at the broker with the service token', (
   assert.equal(brokerForwardBase(config, '../x', 'https://api.openai.com').ok, false);
   assert.equal(brokerForwardBase({ url: 'http://example.com', token: TOKEN }, 'lease_a', 'https://api.openai.com').error, 'agent url must be loopback http');
   assert.equal(brokerForwardBase(null, 'lease_a', 'https://api.openai.com').ok, false);
+});
+
+test('caller-presented service tokens are validated without using a callee token or positive cache', async () => {
+  const seen = [];
+  let allow = true;
+  const server = await agent((req, res) => {
+    seen.push({ url: req.url, authorization: req.headers.authorization });
+    res.writeHead(allow ? 200 : 403, { 'content-type': 'application/json' });
+    res.end(JSON.stringify(allow ? { allowed: true } : { allowed: false, reason: 'revoked' }));
+  });
+  const config = { url: `http://127.0.0.1:${server.address().port}` };
+  const callerToken = `dsasvc_${'a'.repeat(64)}`;
+  const first = await validateServiceToken(config, callerToken, { principal: 'service:home', op: 'read' });
+  assert.deepEqual([first.ok, first.status, first.principal], [true, 200, 'service:home']);
+  assert.equal(seen[0].authorization, `Bearer ${callerToken}`);
+  const query = new URL(seen[0].url, 'http://x').searchParams;
+  assert.equal(query.get('principal'), 'service:home');
+  assert.equal(query.get('op'), 'read');
+  allow = false;
+  const second = await validateServiceToken(config, callerToken, { principal: 'service:home', op: 'read' });
+  assert.equal(second.ok, false, 'no positive cache after revocation or countermeasure change');
+  assert.equal(second.status, 403);
+  server.close();
+});
+
+test('service token validation fails closed for malformed input, remote URLs and agent failure', async () => {
+  assert.equal((await validateServiceToken(null, 'dsasvc_x', { principal: 'service:home' })).status, 503);
+  assert.equal((await validateServiceToken({ url: 'http://example.com' }, `dsasvc_${'b'.repeat(64)}`, { principal: 'service:home' })).status, 503);
+  assert.equal((await validateServiceToken({ url: 'http://127.0.0.1:1' }, 'token', { principal: 'service:home' })).status, 401);
+  assert.equal((await validateServiceToken({ url: 'http://127.0.0.1:1' }, 'dsasvc_x', { principal: 'agent:fast' })).status, 400);
+  assert.equal((await validateServiceToken({ url: 'http://127.0.0.1:1' }, 'dsasvc_x', { principal: 'service:home', op: 'format_disk' })).status, 400);
+  const server = await agent((_req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end('{bad json');
+  });
+  const malformed = await validateServiceToken({ url: `http://127.0.0.1:${server.address().port}` }, `dsasvc_${'c'.repeat(64)}`, { principal: 'service:home' });
+  assert.deepEqual([malformed.ok, malformed.status], [false, 503]);
+  server.close();
 });
