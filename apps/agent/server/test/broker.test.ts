@@ -28,7 +28,7 @@ describe('Hermes Secret Broker env', () => {
       { ...opts, hermesDotenv: 'FOO=1\nexport ANTHROPIC_API_KEY="sk-ant-real"\n' },
     ];
     for (const o of bad) expect(hermesBrokerEnv({}, o).ok).toBe(false);
-    for (const hermesDotenv of ['OPENAI_API_KEY=\n', 'OPENAI_BASE_URL=https://mirror.example/v1\n'])
+    for (const hermesDotenv of ['OPENAI_API_KEY=\n', 'OPENAI_BASE_URL=https://mirror.example/v1\n', "'OPENAI_BASE_URL'=https://m\n", ' export "OPENAI_API_KEY" = x\n'])
       expect(hermesBrokerEnv({}, { ...opts, hermesDotenv }).ok).toBe(false);
     expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: '# OPENAI_API_KEY=x\nXAI_API_KEY=x\n' }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, securityAgentUrl: 'http://[::1]:8790' }).ok).toBe(true);

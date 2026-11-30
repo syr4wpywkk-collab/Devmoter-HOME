@@ -45,8 +45,8 @@ export function parseLeases(spec: string): Record<string, string> {
 export function dotenvKeys(text: string): Set<string> {
   const keys = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
-    if (m) keys.add(m[1]);
+    const m = /^\s*(?:export\s+)?(?:'([^']*)'|"([^"]*)"|([^\s=#'"]+))\s*=/.exec(line);
+    if (m) keys.add(m[1] ?? m[2] ?? m[3]);
   }
   return keys;
 }
