@@ -2,7 +2,7 @@
 //! and the independent recovery CLI: `<security-state>/identity.json` (0600)
 //! with Argon2id password hashes, session-token digests and TOTP secrets.
 
-use crate::crypto::password_hash;
+use crate::crypto::{constant_time_eq, hex, password_hash, random_bytes, random_id, sha256_hex};
 use crate::defense::write_durable;
 use crate::identity::SessionRegistry;
 use crate::Principal;
@@ -18,6 +18,9 @@ pub const LOCKOUT_WINDOW_MS: u64 = 15 * 60 * 1000;
 pub const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 pub const KEEP_ENDED_MS: u64 = 30 * DAY_MS;
 pub const MAX_ACTIVITY: usize = 1000;
+/// How long a browser that passed the second factor may skip it.
+pub const TRUSTED_DEVICE_MS: u64 = 30 * DAY_MS;
+pub const MAX_TRUSTED_DEVICES: usize = 20;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UserRecord {
@@ -30,6 +33,49 @@ pub struct UserRecord {
     /// Enrolled with `identity mfa enroll` but not yet confirmed with a code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_pending: Option<Totp>,
+    /// Browsers remembered after a second-factor sign-in; they still need the password.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub trusted_devices: Vec<TrustedDevice>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedDevice {
+    pub id: String,
+    /// SHA-256 of the device token; the token itself is returned once.
+    pub digest: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub device_id: Option<String>,
+    pub created_at: u64,
+    pub expires_at: u64,
+}
+
+impl UserRecord {
+    /// Remembers a browser, returning the device token to hand to it once.
+    pub fn trust_device(&mut self, device_id: Option<&str>, now: u64) -> Result<(TrustedDevice, String), String> {
+        let token = format!("dsadev_{}", hex(&random_bytes::<32>().map_err(|e| e.to_string())?));
+        let d = TrustedDevice {
+            id: random_id("tdv").map_err(|e| e.to_string())?,
+            digest: sha256_hex(token.as_bytes()),
+            device_id: device_id.map(String::from),
+            created_at: now,
+            expires_at: now + TRUSTED_DEVICE_MS,
+        };
+        // One entry per browser, so removing it ends exactly the sessions it opened.
+        self.trusted_devices
+            .retain(|t| t.expires_at > now && (device_id.is_none() || t.device_id.as_deref() != device_id));
+        self.trusted_devices.push(d.clone());
+        let extra = self.trusted_devices.len().saturating_sub(MAX_TRUSTED_DEVICES);
+        self.trusted_devices.drain(..extra);
+        Ok((d, token))
+    }
+
+    /// The unexpired trusted device this token belongs to.
+    pub fn trusted(&self, token: &str, now: u64) -> Option<&TrustedDevice> {
+        let d = sha256_hex(token.as_bytes());
+        self.trusted_devices
+            .iter()
+            .find(|t| t.expires_at > now && constant_time_eq(t.digest.as_bytes(), d.as_bytes()))
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -126,7 +172,10 @@ impl IdentityStore {
             password_changed_at: now,
             totp: None,
             totp_pending: None,
+            trusted_devices: Vec::new(),
         });
+        // A new password (change or recovery) means the old one may be known: forget remembered browsers.
+        u.trusted_devices.clear();
         u.password = phc;
         u.password_changed_at = now;
         Ok(())

@@ -129,7 +129,16 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
     match (req.method, req.path) {
         ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now),
         ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty() })),
-        (m, p @ ("/v1/auth/session" | "/v1/auth/logout" | "/v1/auth/sessions" | "/v1/auth/revoke" | "/v1/auth/activity")) => {
+        (
+            m,
+            p @ ("/v1/auth/session"
+            | "/v1/auth/logout"
+            | "/v1/auth/sessions"
+            | "/v1/auth/revoke"
+            | "/v1/auth/activity"
+            | "/v1/auth/devices"
+            | "/v1/auth/devices/remove"),
+        ) => {
             let Some(token) = req.session else {
                 return err(401, "session-required");
             };
@@ -187,10 +196,23 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
         return err(401, "invalid-credentials");
     }
+    let mut method = AuthMethod::Password;
+    let mut remember = false;
     let mfa = match store.users.get(user).and_then(|u| u.totp.as_ref()) {
         None => false,
         Some(t) => {
-            let Some(code) = body["code"].as_str() else {
+            let remembered = body["device_token"].as_str().zip(device).and_then(|(tok, dev)| {
+                let u = &store.users[user];
+                u.trusted(tok, now).filter(|d| d.device_id.as_deref() == Some(dev))
+            });
+            let code = body["code"].as_str();
+            if code.is_none() && remembered.is_some() {
+                method = AuthMethod::TrustedDevice;
+            }
+            let Some(code) = code.filter(|_| method != AuthMethod::TrustedDevice) else {
+                if method == AuthMethod::TrustedDevice {
+                    return finish_login(paths, store, &who, method, true, device, false, now);
+                }
                 audit(paths, &who, "login", "session", Outcome::Deny, "mfa_required");
                 return err(401, "mfa-required");
             };
@@ -204,9 +226,26 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
             if let Some(t) = store.users.get_mut(user).and_then(|u| u.totp.as_mut()) {
                 t.last_step = Some(step);
             }
+            // Only a browser with a device id can be remembered: the token is bound to it.
+            remember = device.is_some() && body["remember_device"].as_bool() == Some(true);
             true
         }
     };
+    finish_login(paths, store, &who, method, mfa, device, remember, now)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn finish_login(
+    paths: &AuthPaths,
+    store: &mut IdentityStore,
+    who: &Principal,
+    method: AuthMethod,
+    mfa: bool,
+    device: Option<&str>,
+    remember: bool,
+    now: u64,
+) -> Response {
+    let who = who.clone();
     let d = defense(paths.defense, &who);
     if d == Defense::Unavailable {
         audit(paths, &who, "login", "session", Outcome::Deny, "defense_unavailable");
@@ -218,9 +257,16 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         audit(paths, &who, "login", "session", Outcome::Deny, "blocked_by_countermeasure");
         return err(403, "blocked_by_security_agent");
     }
+    let mut device_token = None;
+    if let (true, Some(u)) = (remember, store.users.get_mut(&who.id)) {
+        match u.trust_device(device, now) {
+            Ok((_, tok)) => device_token = Some(tok),
+            Err(_) => return err(503, "identity-unavailable"),
+        }
+    }
     let (session, token) = match store
         .registry
-        .issue(who.clone(), AuthMethod::Password, mfa, device.map(String::from), now, SessionPolicy::default())
+        .issue(who.clone(), method, mfa, device.map(String::from), now, SessionPolicy::default())
     {
         Ok(v) => v,
         Err(_) => return err(503, "identity-unavailable"),
@@ -229,7 +275,12 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         return err(503, "identity-unavailable");
     }
     audit(paths, &who, "login", &session.id, Outcome::Allow, "session_issued");
-    respond(200, json!({ "token": token, "session": view(&session, now, Some(&session.id)) }))
+    let mut out = json!({ "token": token, "session": view(&session, now, Some(&session.id)) });
+    if let Some(t) = device_token {
+        audit(paths, &who, "trust_device", "device", Outcome::Allow, "remembered");
+        out["device_token"] = t.into();
+    }
+    respond(200, out)
 }
 
 /// Returns the response and whether the store changed.
@@ -297,8 +348,54 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
             audit(paths, &me.principal, "revoke", "session", Outcome::Allow, &format!("revoked={revoked}"));
             (respond(200, json!({ "revoked": revoked })), revoked > 0)
         }
+        ("GET", "/v1/auth/devices") => {
+            let list: Vec<Value> = store
+                .users
+                .get(&me.principal.id)
+                .map_or(vec![], |u| u.trusted_devices.iter().filter(|d| d.expires_at > now).map(device_view).collect());
+            (respond(200, json!({ "devices": list })), false)
+        }
+        ("POST", "/v1/auth/devices/remove") => {
+            let Some(u) = store.users.get_mut(&me.principal.id) else {
+                return (err(401, "session-invalid"), false);
+            };
+            let removed = match (body["id"].as_str(), body["all"].as_bool()) {
+                (Some(id), _) => match u.trusted_devices.iter().position(|d| d.id == id) {
+                    Some(i) => vec![u.trusted_devices.remove(i)],
+                    None => return (err(404, "device-not-found"), false),
+                },
+                (None, Some(true)) => std::mem::take(&mut u.trusted_devices),
+                _ => return (err(400, "id-or-all-required"), false),
+            };
+            let revoked = revoke_trusted_sessions(store, &me.principal, &removed, now);
+            audit(
+                paths,
+                &me.principal,
+                "untrust_device",
+                "device",
+                Outcome::Allow,
+                &format!("removed={} revoked={revoked}", removed.len()),
+            );
+            (respond(200, json!({ "removed": removed.len(), "revoked": revoked })), true)
+        }
         _ => (err(405, "method-not-allowed"), false),
     }
+}
+
+fn device_view(d: &TrustedDevice) -> Value {
+    json!({ "id": d.id, "device_id": d.device_id, "created_at": d.created_at, "expires_at": d.expires_at })
+}
+
+/// Ends the sessions a removed device signed in without a code.
+fn revoke_trusted_sessions(store: &mut IdentityStore, who: &Principal, removed: &[TrustedDevice], now: u64) -> usize {
+    let ids: Vec<String> = store
+        .registry
+        .sessions()
+        .filter(|s| &s.principal == who && s.method == AuthMethod::TrustedDevice && s.revoked_at.is_none())
+        .filter(|s| s.device_id.is_some() && removed.iter().any(|d| d.device_id == s.device_id))
+        .map(|s| s.id.clone())
+        .collect();
+    ids.iter().filter(|id| store.registry.revoke(id, now)).count()
 }
 
 /// Revokes, in the store, every session of a user the defense state now blocks, so a
@@ -326,7 +423,7 @@ pub fn revoke_blocked(paths: &AuthPaths, state: &DefenseState, now: u64) -> Resu
     Ok(revoked)
 }
 
-pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U] | mfa (enroll | confirm | disable) --user U";
+pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U] | mfa (enroll | confirm | disable) --user U | devices --user U [remove (--id ID | --all)]";
 
 pub fn store_path() -> std::path::PathBuf {
     crate::state_dir().join("identity.json")
@@ -362,7 +459,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let mut guard = Some(lock(&path));
     let now = dsa_core::crypto::now_ms();
     let mut store = IdentityStore::load(&path)?;
-    if matches!(sub, Some("users" | "sessions" | "activity")) {
+    let read_only = matches!(sub, Some("users" | "sessions" | "activity")) || (sub == Some("devices") && !args.iter().any(|a| a == "remove"));
+    if read_only {
         // Read-only: release before printing, so a stalled pager cannot hold up the API.
         guard.take();
     }
@@ -442,6 +540,42 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 );
             }
         }
+        Some("devices") => {
+            let user = user.ok_or("--user is required")?;
+            let who = user_principal(&user);
+            let u = store.users.get_mut(&user).ok_or(format!("no user {user}"))?;
+            if args.iter().any(|a| a == "remove") {
+                let removed = match (flag(args, "--id"), args.iter().any(|a| a == "--all")) {
+                    (Some(id), _) => {
+                        let i = u.trusted_devices.iter().position(|d| d.id == id).ok_or(format!("no trusted device {id}"))?;
+                        vec![u.trusted_devices.remove(i)]
+                    }
+                    (None, true) => std::mem::take(&mut u.trusted_devices),
+                    _ => return Err(format!("usage: {USAGE}")),
+                };
+                let revoked = revoke_trusted_sessions(&mut store, &who, &removed, now);
+                store.save(&path, now)?;
+                audit(
+                    &paths,
+                    &who,
+                    "untrust_device",
+                    "device",
+                    Outcome::Allow,
+                    &format!("removed={} revoked={revoked}", removed.len()),
+                );
+                println!("removed {} trusted device(s) (sessions revoked: {revoked})", removed.len());
+            } else {
+                for d in u.trusted_devices.iter().filter(|d| d.expires_at > now) {
+                    println!(
+                        "{}\tdevice {}\tadded {}\texpires {}",
+                        d.id,
+                        d.device_id.as_deref().unwrap_or("-"),
+                        fmt_time(d.created_at),
+                        fmt_time(d.expires_at)
+                    );
+                }
+            }
+        }
         Some("mfa") => {
             let user = user.ok_or("--user is required")?;
             let who = user_principal(&user);
@@ -470,6 +604,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     };
                     t.last_step = Some(step);
                     u.totp = Some(t);
+                    let removed = std::mem::take(&mut u.trusted_devices);
                     // Sessions signed in with the password alone end; the next sign-in needs a code.
                     let ids: Vec<String> = store
                         .registry
@@ -480,6 +615,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     for id in &ids {
                         store.registry.revoke(id, now);
                     }
+                    revoke_trusted_sessions(&mut store, &who, &removed, now);
                     store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_enabled", None, now);
                     store.save(&path, now)?;
                     audit(&paths, &who, "mfa_confirm", "account", Outcome::Allow, &format!("revoked={}", ids.len()));
@@ -488,6 +624,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 Some("disable") => {
                     let was = u.totp.take().is_some();
                     u.totp_pending = None;
+                    let removed = std::mem::take(&mut u.trusted_devices);
+                    revoke_trusted_sessions(&mut store, &who, &removed, now);
                     store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_disabled", None, now);
                     store.save(&path, now)?;
                     audit(&paths, &who, "mfa_disable", "account", Outcome::Allow, &format!("was_on={was}"));

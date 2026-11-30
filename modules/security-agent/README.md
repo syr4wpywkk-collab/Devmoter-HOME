@@ -100,13 +100,20 @@ SHA-1, 6 digits, 30 s); `mfa confirm --user U` (code read from stdin, never argv
 password-only sessions; `mfa disable` turns it off. With MFA on, `login` needs `"code"` as well
 (`401 mfa-required` / `invalid-code`); a code works once, one step of clock drift is allowed, and
 wrong codes count toward the lockout.
+Trusted devices: a login with a valid code and `"remember_device": true` also returns a
+`device_token` (`dsadev_`, shown once, digest stored). For 30 days the same browser (`"device"`
+must match) signs in with the password and `"device_token"` instead of a code (session method
+`trusted_device`). `GET devices` / `POST devices/remove` (`{"id"}` or `{"all":true}`) and
+`identity devices --user U [remove (--id ID | --all)]` list and forget them; removing one ends
+the sessions it opened. A new password (`passwd`, `account reset`) and `mfa confirm`/`disable`
+forget every trusted device.
 State is `identity.json` (mode 0600) and holds password hashes, session-token digests and the
 TOTP secrets (which, unlike passwords, must stay recoverable to check codes).
 
 The `serve` port also answers `/v1/auth/*`, always behind the API bearer token:
-`POST login` (`{"user","password","device"?,"code"?}`, returns the session token once), `GET status`,
+`POST login` (`{"user","password","device"?,"code"?,"remember_device"?,"device_token"?}`, returns the session token once), `GET status`,
 `GET session`, `POST logout`, `GET sessions`, `POST revoke` (`{"id"}` or `{"all":true,"keep_current"?}`)
-and `GET activity`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
+`GET activity`, `GET devices` and `POST devices/remove`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
 15 minutes lock the account (429); unknown users get the same answer and cost as wrong passwords;
 an active countermeasure on `user:U` refuses logins (403) and revokes its sessions for good (at
 `counter apply` and `counter release` time, and on any use while it is active; `release` refuses
