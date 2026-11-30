@@ -61,6 +61,16 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/permissions/grant") return reply(200, { grant: { id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false } });
       if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
       if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
+      if (url.pathname === "/v1/vault/status") return reply(200, { initialized: true, locked: false, unlocked_by_me: true, idle_ms: 900000, locks_at: 10, key_generation: 2, key_rotated_at: 5 });
+      if (url.pathname === "/v1/vault/secrets" && init.method === "GET") return reply(200, { secrets: [{ id: "sec_1", name: "openai", category: "ai_api_key", created_at: 1, expires_at: 9, revoked_at: null, expired: false, expiring_soon: true, mine: true, reads: 3, last_read_at: 4, value: "sk-leak" }, { id: "../x", name: "bad" }] });
+      if (url.pathname === "/v1/vault/leases" && init.method === "GET") return reply(200, { leases: [{ id: "lease_1", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com:443"], operations: ["chat"], expires_at: 8, max_uses: 10, uses: 2, revoked_at: null, state: "active" }] });
+      if (url.pathname === "/v1/vault/secrets") return reply(200, { id: "sec_2" });
+      if (url.pathname === "/v1/vault/secrets/reveal") {
+        const b = JSON.parse(init.body ?? "{}") as { password: string };
+        return b.password === "right password!" ? reply(200, { value: "sk-real" }) : reply(401, { error: "invalid-credentials" });
+      }
+      if (url.pathname === "/v1/vault/secrets/revoke") return reply(200, { revoked: "sec_1", leases_revoked: 1 });
+      if (url.pathname === "/v1/vault/rotate") return reply(200, { initialized: true, locked: false, unlocked_by_me: true, key_generation: 3, key_rotated_at: 6 });
       return reply(404, { error: "not-found" });
   }
 };
@@ -289,4 +299,44 @@ test("Permission Center data is filtered and changes are validated before they r
   assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/check")!.body!).mfa, false);
   await call("POST", `${P}/auth/permissions/check`, { cookie, body: JSON.stringify({ subject: good.subject, action: "read", resource: { kind: "audit_log", id: "x" }, mfa: true }) });
   assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/check")!.body!).mfa, true);
+});
+
+test("Vault data is filtered, values only come back from reveal, and inputs are checked before the agent", async () => {
+  assert.equal((await call("GET", `${P}/auth/vault`)).status, 401);
+  const v = await call("GET", `${P}/auth/vault`, { cookie });
+  assert.equal(v.status, 200);
+  assert.equal(JSON.stringify(v.json).includes("sk-leak"), false, "values never pass through listings");
+  assert.deepEqual(v.json.status, { initialized: true, locked: false, unlockedByMe: true, locksAt: new Date(10).toISOString(), idleMs: 900000, keyGeneration: 2, keyRotatedAt: new Date(5).toISOString() });
+  assert.deepEqual((v.json.secrets as unknown[]).length, 1);
+  assert.equal((v.json.secrets as { expiringSoon: boolean }[])[0]!.expiringSoon, true);
+  assert.deepEqual((v.json.leases as { destinations: string[] }[])[0]!.destinations, ["https://api.openai.com:443"]);
+
+  const added = await call("POST", `${P}/auth/vault/secrets`, { cookie, body: JSON.stringify({ name: " openai ", category: "ai_api_key", value: "sk-new", expiresAt: 99 }) });
+  assert.deepEqual(added.json, { id: "sec_2" });
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/secrets" && x.method === "POST")!.body!), { name: "openai", category: "ai_api_key", value: "sk-new", expires_at: 99 });
+  for (const bad of [
+    { name: "", category: "ai_api_key", value: "x" },
+    { name: "a\u0007", category: "ai_api_key", value: "x" },
+    { name: "a", category: "nope", value: "x" },
+    { name: "a", category: "password", value: "" },
+    { name: "a", category: "password", value: "x", expiresAt: -1 }
+  ]) {
+    const before = seen.length;
+    assert.equal((await call("POST", `${P}/auth/vault/secrets`, { cookie, body: JSON.stringify(bad) })).status, 400);
+    assert.equal(seen.length, before, "rejected before the agent");
+  }
+
+  assert.equal((await call("POST", `${P}/auth/vault/secrets/reveal`, { cookie, body: JSON.stringify({ id: "sec_1" }) })).status, 400, "password required");
+  assert.equal((await call("POST", `${P}/auth/vault/secrets/reveal`, { cookie, body: JSON.stringify({ id: "sec_1", password: "right password!", code: "12ab" }) })).status, 400);
+  assert.equal((await call("POST", `${P}/auth/vault/secrets/reveal`, { cookie, body: JSON.stringify({ id: "sec_1", password: "wrong" }) })).status, 401);
+  const shown = await call("POST", `${P}/auth/vault/secrets/reveal`, { cookie, body: JSON.stringify({ id: "sec_1", password: "right password!", code: "123456" }) });
+  assert.deepEqual(shown.json, { value: "sk-real" });
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/secrets/reveal")!.body!).code, "123456");
+
+  const rotated = await call("POST", `${P}/auth/vault/rotate`, { cookie, body: JSON.stringify({ password: "right password!", passphrase: "pass phrase" }) });
+  assert.equal((rotated.json as { keyGeneration: number }).keyGeneration, 3);
+  assert.equal((await call("POST", `${P}/auth/vault/rotate`, { cookie, body: JSON.stringify({ password: "right password!" }) })).status, 400, "passphrase required");
+  const revoked = await call("POST", `${P}/auth/vault/secrets/revoke`, { cookie, body: JSON.stringify({ id: "sec_1" }) });
+  assert.deepEqual(revoked.json, { leasesRevoked: 1 });
+  assert.equal((await call("POST", `${P}/auth/vault/leases/revoke`, { cookie, body: JSON.stringify({ id: "../x" }) })).status, 400);
 });

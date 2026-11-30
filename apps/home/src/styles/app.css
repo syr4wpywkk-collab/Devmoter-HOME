@@ -221,6 +221,8 @@ button { font: inherit; color: inherit; }
 .dm-perm__subject .dm-auth__danger { margin-top: 6px; }
 .dm-perm__form { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); }
 .dm-perm__pair { display: flex; gap: 6px; }
+.dm-vault__actions { display: flex; gap: 8px; flex-shrink: 0; }
+.dm-vault__value { overflow-wrap: anywhere; user-select: all; }
 .dm-perm__pair input { flex: 1; min-width: 0; }
 .dm-perm__actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; border: 0; padding: 0; margin: 0; }
 .dm-perm__actions legend { font-size: 13px; margin-bottom: 4px; }
