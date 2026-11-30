@@ -31,7 +31,7 @@ const pin = (overrides: Partial<EnginePin> = {}): EnginePin => ({
 const manifest = (...engines: EnginePin[]): Manifest => ({ schemaVersion: 1, engines });
 const rules = (findings: { rule: string }[]) => findings.map((finding) => finding.rule);
 
-/** A fake repository: object ids by `HEAD:<path>`, plus `git status` and `git ls-tree` output. */
+/** A fake repository: object ids by `HEAD:./<path>`, plus `git status` and `git ls-tree` output. */
 function fakeGit(objects: Record<string, string>, status = '', directories: string[] = []): Git {
   return async (args) => {
     if (args[0] === 'rev-parse') {
@@ -74,22 +74,22 @@ test('parseManifest rejects malformed pins', () => {
 });
 
 test('a vendored tree equal to the pinned tree passes', async () => {
-  const git = fakeGit({ 'HEAD:engines/sqlite': TREE, 'HEAD:engines/sqlite/LICENSE.md': 'c'.repeat(40) });
+  const git = fakeGit({ 'HEAD:./engines/sqlite': TREE, 'HEAD:./engines/sqlite/LICENSE.md': 'c'.repeat(40) });
   assert.deepEqual(await verifyVendoredTrees(manifest(pin()), git), []);
 });
 
 test('a modified, missing or dirty vendored tree is reported', async () => {
-  const license = { 'HEAD:engines/sqlite/LICENSE.md': 'c'.repeat(40) };
-  const changed = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:engines/sqlite': 'd'.repeat(40), ...license }));
+  const license = { 'HEAD:./engines/sqlite/LICENSE.md': 'c'.repeat(40) };
+  const changed = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:./engines/sqlite': 'd'.repeat(40), ...license }));
   assert.deepEqual(rules(changed), ['vendored-tree']);
   assert.match(changed[0]?.message ?? '', /no longer matches upstream/);
 
   assert.deepEqual(rules(await verifyVendoredTrees(manifest(pin()), fakeGit({}))), ['vendored-tree']);
 
-  const noLicense = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:engines/sqlite': TREE }));
+  const noLicense = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:./engines/sqlite': TREE }));
   assert.deepEqual(rules(noLicense), ['license-file']);
 
-  const dirty = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:engines/sqlite': TREE, ...license }, ' M engines/sqlite/src/main.c\n?? engines/sqlite/x'));
+  const dirty = await verifyVendoredTrees(manifest(pin()), fakeGit({ 'HEAD:./engines/sqlite': TREE, ...license }, ' M engines/sqlite/src/main.c\n?? engines/sqlite/x'));
   assert.deepEqual(rules(dirty), ['uncommitted-changes']);
   assert.match(dirty[0]?.message ?? '', /^2 uncommitted/);
 });

@@ -1,0 +1,18 @@
+[Unit]
+Description=DevMoter Agent engine (Hermes API server, modules/devagent)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@/modules/devagent
+Environment=API_SERVER_ENABLED=true
+Environment=API_SERVER_HOST=127.0.0.1
+Environment=API_SERVER_PORT=@HERMES_PORT@
+EnvironmentFile=@CONFIGDIR@/hermes.env
+ExecStart=@WORKDIR@/modules/devagent/.hermes/bin/hermes gateway run
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,20 @@
+[Unit]
+Description=DevMoter Agent (apps/agent control plane)
+After=network-online.target devmoter-home-hermes.service
+Wants=network-online.target devmoter-home-hermes.service
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@/apps/agent
+Environment=NODE_ENV=production
+Environment=DEVMOTER_AGENT_HOST=127.0.0.1
+Environment=DEVMOTER_AGENT_PORT=@AGENT_PORT@
+Environment=HERMES_API_URL=http://127.0.0.1:@HERMES_PORT@
+EnvironmentFile=@CONFIGDIR@/agent.env
+ExecStart=@NODE@ @WORKDIR@/apps/agent/server/src/main.ts
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target
