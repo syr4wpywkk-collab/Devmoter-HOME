@@ -209,7 +209,7 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
               count: recovery.incidentsUnresolved
             })}
           </span>
-          <code>devmoter-security incident list</code>
+          <code>devmoter-security incident list --unresolved</code>
         </li>
       ) : null}
       {recovery.incidentsUnresolved > 0 ? (
