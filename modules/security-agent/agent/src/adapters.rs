@@ -243,28 +243,46 @@ fn cs_finding(rule: &str, severity: Severity, message: &str) -> Finding {
     }
 }
 
-/// Console options enabled in `console.yaml`; a missing file means CrowdSec's
-/// defaults (custom and tainted scenarios shared).
-fn console_options(console_yaml: Option<&str>) -> Vec<&'static str> {
-    let Some(text) = console_yaml else {
-        return vec!["share_custom", "share_tainted"];
-    };
-    ["share_custom", "share_tainted", "share_manual_decisions", "share_context"]
-        .into_iter()
-        .filter(|opt| {
-            text.lines().any(|l| {
-                let l = l.split('#').next().unwrap_or("").trim();
-                l.split_once(':')
-                    .is_some_and(|(k, v)| k.trim() == *opt && v.trim().eq_ignore_ascii_case("true"))
-            })
-        })
-        .collect()
+const CROWDSEC_CONSOLE_DEFAULT: &str = "/etc/crowdsec/console.yaml";
+
+/// Value of a top-level `key: value` line in a flat YAML file.
+fn yaml_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+    text.lines().find_map(|l| {
+        let l = l.split(" #").next().unwrap_or("");
+        let (k, v) = l.split_once(':')?;
+        (k.trim() == key).then(|| v.trim().trim_matches(|c| c == '"' || c == '\''))
+    })
 }
 
-/// Checks that CrowdSec stays local-only: no Central API credentials (which
-/// console enrolment needs), no signal sharing, no community or console
+/// CrowdSec only talks to the Central API once registered: an empty
+/// credentials file, or one without login and password, means it never
+/// starts the online client. An unreadable file counts as registered.
+fn capi_registered(creds_yaml: Option<&str>) -> bool {
+    creds_yaml.is_none_or(|t| ["login", "password"].iter().all(|k| yaml_value(t, k).is_some_and(|v| !v.is_empty())))
+}
+
+/// Console options in effect; like CrowdSec, a missing file or key means
+/// custom and tainted scenarios are shared, manual decisions and context not.
+fn console_options(console_yaml: Option<&str>) -> Vec<&'static str> {
+    [
+        ("share_custom", true),
+        ("share_tainted", true),
+        ("share_manual_decisions", false),
+        ("share_context", false),
+    ]
+    .into_iter()
+    .filter(|(opt, default)| match console_yaml.and_then(|t| yaml_value(t, opt)) {
+        Some(v) => v.eq_ignore_ascii_case("true"),
+        None => *default,
+    })
+    .map(|(opt, _)| opt)
+    .collect()
+}
+
+/// Checks that CrowdSec stays local-only: not registered with the Central API
+/// (which console enrolment needs), no signal sharing, no community or console
 /// blocklists, no console sharing. Unset CAPI switches default to on.
-pub fn check_crowdsec_config(config_json: &str, console_yaml: Option<&str>) -> Result<Vec<Finding>, String> {
+pub fn check_crowdsec_config(config_json: &str, creds_yaml: Option<&str>, console_yaml: Option<&str>) -> Result<Vec<Finding>, String> {
     let cfg: Value = serde_json::from_str(config_json.trim()).map_err(|e| e.to_string())?;
     let server = cs_key(cs_key(&cfg, "API", "api"), "Server", "server");
     if server.is_null() {
@@ -272,7 +290,7 @@ pub fn check_crowdsec_config(config_json: &str, console_yaml: Option<&str>) -> R
     }
     let online = cs_key(server, "OnlineClient", "online_client");
     let creds = cs_key(online, "CredentialsFilePath", "credentials_path").as_str().unwrap_or("");
-    if online.is_null() || creds.trim().is_empty() {
+    if online.is_null() || creds.trim().is_empty() || !capi_registered(creds_yaml) {
         return Ok(vec![]);
     }
     let on = |v: &Value| v.as_bool().unwrap_or(true);
@@ -280,7 +298,7 @@ pub fn check_crowdsec_config(config_json: &str, console_yaml: Option<&str>) -> R
     let mut out = vec![cs_finding(
         "central_api_enabled",
         Severity::High,
-        "Central API (online_client) is configured; console enrolment is possible",
+        "registered with the Central API (online_client); console enrolment is possible",
     )];
     if on(cs_key(online, "Sharing", "sharing")) {
         out.push(cs_finding("signal_sharing", Severity::High, "alerts are shared with the Central API"));
@@ -314,12 +332,14 @@ pub fn crowdsec_local_only(runner: &dyn Runner, root: &Path) -> ScanResult {
         Err(e) => return ScanResult::failed("crowdsec", CROWDSEC_CONFIG, &e.to_string()),
     };
     let stdout = String::from_utf8_lossy(&out.stdout);
-    let console_path = serde_json::from_str::<Value>(stdout.trim()).ok().and_then(|cfg| {
-        let server = cs_key(cs_key(&cfg, "API", "api"), "Server", "server");
-        cs_key(server, "ConsoleConfigPath", "console_path").as_str().map(PathBuf::from)
-    });
-    let console = console_path.and_then(|p| std::fs::read_to_string(p).ok());
-    match check_crowdsec_config(&stdout, console.as_deref()) {
+    let cfg = serde_json::from_str::<Value>(stdout.trim()).unwrap_or(Value::Null);
+    let server = cs_key(cs_key(&cfg, "API", "api"), "Server", "server");
+    let path = |v: &Value| v.as_str().filter(|p| !p.trim().is_empty()).map(PathBuf::from);
+    let online = cs_key(server, "OnlineClient", "online_client");
+    let creds = path(cs_key(online, "CredentialsFilePath", "credentials_path")).and_then(|p| std::fs::read_to_string(p).ok());
+    let console_path = path(cs_key(server, "ConsoleConfigPath", "console_path")).unwrap_or_else(|| PathBuf::from(CROWDSEC_CONSOLE_DEFAULT));
+    let console = std::fs::read_to_string(console_path).ok();
+    match check_crowdsec_config(&stdout, creds.as_deref(), console.as_deref()) {
         Ok(f) => ScanResult::scanned("crowdsec", CROWDSEC_CONFIG, f, None),
         Err(_) => ScanResult::failed("crowdsec", CROWDSEC_CONFIG, "unreadable cscli config"),
     }
