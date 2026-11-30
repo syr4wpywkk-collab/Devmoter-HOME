@@ -179,6 +179,21 @@ fn audit_rules() {
 }
 
 #[test]
+fn refused_and_allowed_defense_changes_stay_apart() {
+    let agent = Principal::new(PrincipalKind::Agent, "fast/a");
+    let events = vec![
+        ev(1, agent.clone(), "counter.release", "m-1", Outcome::Deny, None),
+        ev(2, agent, "counter.release", "m-1", Outcome::Allow, None),
+    ];
+    let f = dsa_rules::check_audit(&events);
+    let msg = |sev| f.iter().find(|f| f.severity == sev).unwrap().message.clone();
+    assert_eq!(f.len(), 2);
+    assert!(msg(Severity::Critical).contains("changed a defense `counter.release` (1 times)"));
+    assert!(msg(Severity::Medium).contains("tried to change a defense `counter.release` (1 times)"));
+    assert_ne!(f[0].fingerprint, f[1].fingerprint);
+}
+
+#[test]
 fn scan_coverage() {
     let path = std::env::temp_dir().join(format!("dsa-rules-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&path);

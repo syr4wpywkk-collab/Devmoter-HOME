@@ -178,9 +178,10 @@ fn is_defense_op(op: &str) -> bool {
 /// used for something other than the operation it was given for), read from the audit log.
 /// Repeated events collapse into one finding per actor and operation.
 pub fn check_audit(events: &[AuditEvent]) -> Vec<Finding> {
-    let mut groups: BTreeMap<(&'static str, String, String), (Severity, u64, &'static str)> = BTreeMap::new();
+    // `what` is part of the key so a refused attempt and a change that went through stay apart.
+    let mut groups: BTreeMap<(&'static str, String, String, &'static str), (Severity, u64)> = BTreeMap::new();
     let mut bump = |rule: &'static str, sev: Severity, actor: String, op: String, what: &'static str| {
-        let e = groups.entry((rule, actor, op)).or_insert((sev, 0, what));
+        let e = groups.entry((rule, actor, op, what)).or_insert((sev, 0));
         e.0 = e.0.max(sev);
         e.1 += 1;
     };
@@ -219,7 +220,7 @@ pub fn check_audit(events: &[AuditEvent]) -> Vec<Finding> {
     }
     let mut out: Vec<Finding> = groups
         .into_iter()
-        .map(|((rule, actor, op), (sev, n, what))| finding(rule, sev, actor.clone(), format!("{actor} {what} `{op}` ({n} times)"), &op))
+        .map(|((rule, actor, op, what), (sev, n))| finding(rule, sev, actor.clone(), format!("{actor} {what} `{op}` ({n} times)"), &format!("{op}#{what}")))
         .collect();
     for (id, used) in approvals {
         let shapes: BTreeSet<(String, &str, &str)> = used
