@@ -134,7 +134,10 @@ pub fn handle(store: &Path, defense: &Path, first_account: Option<&str>, me: &Se
                 on_behalf_of: vec![],
                 action,
                 resource,
-                context: RequestContext::at(now),
+                context: RequestContext {
+                    mfa: body["mfa"].as_bool().unwrap_or(false),
+                    ..RequestContext::at(now)
+                },
             });
             (respond(200, json!({ "decision": d })), None)
         }
