@@ -116,7 +116,7 @@ pub fn handle(store: &Path, defense: &Path, first_account: Option<&str>, me: &Se
             return (err(403, "mfa-required"), None);
         }
         if !dsa_core::defense::DefenseState::load(defense).check(&me.principal, dsa_core::defense::DefendedOp::Mutation).allowed {
-            return (err(423, "blocked-by-countermeasure"), Some(("permission_change", false, "blocked".into())));
+            return (err(403, "blocked-by-countermeasure"), Some(("permission_change", false, "blocked".into())));
         }
     }
     match (method, route) {
