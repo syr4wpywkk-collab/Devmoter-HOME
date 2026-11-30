@@ -148,11 +148,12 @@ impl Incident {
         Ok(())
     }
 
-    /// Records (or replaces, until VERIFIED moves on) the root cause, impact,
+    /// Records (or replaces, until CLOSED; RECOVERED incidents from before
+    /// resolutions existed can still get one) the root cause, impact,
     /// actions taken and prevention, approved by a human with a second factor.
     pub fn resolve(&mut self, actor: &Principal, mfa: bool, fields: [&str; 4], now: u64) -> Result<&Resolution, TransitionError> {
         Self::human_with_mfa(actor, mfa, Verified)?;
-        let open = matches!(self.state, Contained | Resolving | Verified | AwaitingHuman) && self.was_contained();
+        let open = matches!(self.state, Contained | Resolving | Verified | Recovered | AwaitingHuman) && self.was_contained();
         if !open || fields.iter().any(|f| f.trim().is_empty()) {
             return Err(TransitionError::ResolutionIncomplete);
         }
