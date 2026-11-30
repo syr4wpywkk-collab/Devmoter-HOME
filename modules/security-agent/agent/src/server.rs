@@ -39,7 +39,11 @@ pub fn accept_service_tokens(store: std::path::PathBuf) {
 }
 
 fn query_principal(query: &str) -> Option<dsa_core::Principal> {
-    let v = query.split('&').find_map(|p| p.strip_prefix("principal="))?;
+    let mut vs = query.split('&').filter_map(|p| p.strip_prefix("principal="));
+    // `check_from` uses the last value, so a repeated parameter could ask about someone else.
+    let (Some(v), None) = (vs.next(), vs.next()) else {
+        return None;
+    };
     crate::defense_cli::principal(&percent_decode(v)?).ok()
 }
 
