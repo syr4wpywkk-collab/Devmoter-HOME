@@ -72,7 +72,7 @@ export function PermissionCenter() {
   };
   const form = () => ({
     subject: { kind: subjectKind, id: subjectId.trim() },
-    resource: { kind: resourceKind, id: resourceId.trim() || "*" }
+    resource: { kind: resourceKind, id: resourceId.trim() }
   });
   const grant = () =>
     run(() => grantPermission({ ...form(), actions, effect, ttlMs: DURATIONS.find((d) => d.key === duration)?.ms }).then(() => setSubjectId("")));
@@ -188,7 +188,7 @@ export function PermissionCenter() {
             </label>
           </div>
           <div className="dm-auth__add">
-            <button type="button" className="dm-button" disabled={!subjectId.trim() || actions.length === 0} onClick={grant}>{t("perm.grant")}</button>
+            <button type="button" className="dm-button" disabled={!subjectId.trim() || !resourceId.trim() || actions.length === 0} onClick={grant}>{t("perm.grant")}</button>
             <button type="button" className="dm-button" disabled={!subjectId.trim() || actions.length === 0} onClick={check}>{t("perm.check")}</button>
           </div>
           {verdicts.length > 0 ? (
