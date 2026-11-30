@@ -303,6 +303,11 @@ fn handle(
         }
         let mut buf = vec![0u8; n];
         reader.read_exact(&mut buf)?;
+        // The token may have been revoked while the body was arriving.
+        match forward_caller(host.as_deref(), &headers) {
+            Ok((_, again)) if again == caller => {}
+            _ => return write_forwarded(stream, &refuse(401, "unauthorized")),
+        }
         let now = dsa_core::crypto::now_ms();
         let r = crate::broker::forward(paths, &caller, &method, rest, &headers, &buf, now, &crate::broker::send);
         return write_forwarded(stream, &r);
