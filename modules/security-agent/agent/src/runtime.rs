@@ -58,8 +58,9 @@ enum Kind {
 }
 
 /// Sign-in denials that are not a wrong credential (a second step asked
-/// for, the agent refusing on its own) are not counted as failures.
-const NOT_A_FAILURE: &[&str] = &["mfa_required", "defense_unavailable", "blocked_by_countermeasure"];
+/// for, a lockout refusing before checking, the agent refusing on its own)
+/// are not counted as failures.
+const NOT_A_FAILURE: &[&str] = &["mfa_required", "locked", "defense_unavailable", "blocked_by_countermeasure"];
 
 fn last_segment(op: &str) -> &str {
     op.rsplit('.').next().unwrap_or(op)
@@ -82,7 +83,7 @@ fn classify(e: &AuditEvent) -> Option<Kind> {
     if stops {
         return Some(Kind::ModuleStop);
     }
-    if op.starts_with("config.") || last.starts_with("config") || last == "vault_rotate" || last.starts_with("policy_") {
+    if op.starts_with("config.") || last.starts_with("config") || matches!(op, "vault.rotate") || last == "vault_rotate" || last.starts_with("policy_") {
         return Some(Kind::ConfigChange);
     }
     if op.starts_with("broker.") || last == "vault_reveal" || op.starts_with("api.") {
@@ -109,6 +110,31 @@ fn peak(times: &[u64], window: u64) -> usize {
             start += 1;
         }
         best = best.max(i + 1 - start);
+    }
+    best
+}
+
+/// Largest number of failures inside one window that spans more than one
+/// account, with the number of accounts in that window.
+fn peak_across_accounts(failures: &[&AuditEvent], window: u64) -> (usize, usize) {
+    let mut in_window: std::collections::BTreeMap<String, usize> = std::collections::BTreeMap::new();
+    let mut best = (0, 0);
+    let mut start = 0;
+    for (i, e) in failures.iter().enumerate() {
+        while e.timestamp_ms.saturating_sub(failures[start].timestamp_ms) >= window {
+            let a = failures[start].record.actor.to_string();
+            if let Some(c) = in_window.get_mut(&a) {
+                *c -= 1;
+                if *c == 0 {
+                    in_window.remove(&a);
+                }
+            }
+            start += 1;
+        }
+        *in_window.entry(e.record.actor.to_string()).or_default() += 1;
+        if in_window.len() > 1 && i + 1 - start > best.0 {
+            best = (i + 1 - start, in_window.len());
+        }
     }
     best
 }
@@ -212,14 +238,9 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
             }
         }
     }
-    let times: Vec<u64> = all_failures.iter().map(|e| e.timestamp_ms).collect();
-    let p = peak(&times, t.auth_window_ms);
-    let actors = all_failures
-        .iter()
-        .map(|e| e.record.actor.to_string())
-        .collect::<std::collections::BTreeSet<_>>()
-        .len();
-    if p >= t.auth_failures_total && actors > 1 {
+    all_failures.sort_by_key(|e| e.timestamp_ms);
+    let (p, actors) = peak_across_accounts(&all_failures, t.auth_window_ms);
+    if p >= t.auth_failures_total {
         out.push(finding(
             "devmoter.auth_failure_spike",
             Severity::High,

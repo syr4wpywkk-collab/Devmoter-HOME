@@ -84,6 +84,29 @@ fn spraying_across_accounts_is_reported_once() {
 }
 
 #[test]
+fn one_account_with_an_old_failure_elsewhere_is_not_spraying() {
+    let t = Thresholds::default();
+    let mut evs = failures("bob", 1, NOW - 300 * MIN, MIN, 0);
+    evs.extend(failures("alice", 30, NOW - 10 * MIN, 10 * 1000, 1));
+    let f = runtime::detect(&evs, NOW, &t);
+    assert_eq!(rules(&f), vec![("devmoter.auth_failure_spike", "user:alice", Severity::High)]);
+}
+
+#[test]
+fn lockout_refusals_and_cli_vault_rotation() {
+    let t = Thresholds::default();
+    let alice = Principal::user("alice");
+    let mut evs = failures("alice", 5, NOW - 10 * MIN, 1000, 0);
+    evs.extend((0..10).map(|i| ev(10 + i, NOW - 5 * MIN + i, rec(alice.clone(), "identity.login", Outcome::Deny, "locked"))));
+    assert!(runtime::detect(&evs, NOW, &t).is_empty());
+    let rotate = [ev(0, NOW - MIN, rec(Principal::user("owner"), "vault.rotate", Outcome::Allow, "rotated"))];
+    assert_eq!(
+        rules(&runtime::detect(&rotate, NOW, &t)),
+        vec![("devmoter.config_change", "user:owner", Severity::Low)]
+    );
+}
+
+#[test]
 fn permission_defense_module_and_config_changes() {
     let t = Thresholds::default();
     let owner = Principal::user("owner");
