@@ -101,7 +101,7 @@ A use must match the lease's holder, secret, purpose, destination
 its expiry (capped at 24 h and at the secret's own expiry) and budget (max
 1000). It is refused while the vault is locked (423), while a countermeasure
 blocks the service's `secret_access` and while defense state is unreadable.
-A forward also needs the service's `network` to be allowed, and its path may not hold `.`/`..` segments or encoded `.`, `/` or `\\`. The Agent waits for the whole upstream answer (no streaming yet) and only scrubs the value as sent, so lease destinations that echo request headers back in another encoding are out of scope. One use is spent
+A forward also needs the service's `network` to be allowed, and its path may not hold `.`/`..` segments or encoded `.`, `/` or `\`. The Agent waits for the whole upstream answer (no streaming yet) and only scrubs the value as sent, so lease destinations that echo request headers back in another encoding are out of scope. One use is spent
 before the request leaves the host. Leases are `proxy` unless granted
 otherwise (leases from before this field read as `proxy`): the value only goes
 to the destination on the wire. With `delivery: "value"` the service receives
