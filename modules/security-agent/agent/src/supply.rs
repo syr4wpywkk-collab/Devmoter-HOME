@@ -128,44 +128,64 @@ pub fn parse_npm_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, Stri
 }
 
 /// `Cargo.lock` `[[package]]` tables. Path (workspace) crates have no `source` and are skipped.
+/// A missing `version = N` header, a package without name/version or a truncated array is an
+/// error, so a damaged lockfile cannot pass as a smaller inventory.
 pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, String> {
-    let mut out = Vec::new();
-    let mut cur: Option<BTreeMap<String, String>> = None;
-    let mut saw_package = false;
-    let flush = |cur: Option<BTreeMap<String, String>>, out: &mut Vec<Component>| {
-        if let Some(t) = cur {
-            if let (Some(name), Some(version), Some(_)) = (t.get("name"), t.get("version"), t.get("source")) {
-                out.push(Component {
-                    ecosystem: "cargo".into(),
-                    name: name.clone(),
-                    version: version.clone(),
-                    license: None,
-                    integrity: t.get("checksum").cloned(),
-                    lockfile: lockfile.into(),
-                    dev: false,
-                });
-            }
+    let mut tables: Vec<BTreeMap<String, String>> = Vec::new();
+    let mut in_package = false;
+    let mut header = false;
+    let mut in_array = false;
+    for (i, raw) in text.lines().enumerate() {
+        let line = raw.trim();
+        if in_array {
+            in_array = line != "]";
+            continue;
         }
-    };
-    for line in text.lines() {
-        let line = line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
         if line.starts_with('[') {
-            flush(cur.take(), &mut out);
-            if line == "[[package]]" {
-                saw_package = true;
-                cur = Some(BTreeMap::new());
+            in_package = line == "[[package]]";
+            if in_package {
+                tables.push(BTreeMap::new());
             }
             continue;
         }
-        if let (Some(t), Some((k, v))) = (cur.as_mut(), line.split_once(" = ")) {
+        let (k, v) = line.split_once(" = ").ok_or(format!("line {}: not a key = value line", i + 1))?;
+        if v == "[" {
+            in_array = true;
+            continue;
+        }
+        if in_package {
             if let Some(v) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
-                t.insert(k.trim().into(), v.into());
+                tables.last_mut().expect("in a package table").insert(k.trim().into(), v.into());
             }
+        } else if tables.is_empty() && k.trim() == "version" && v.parse::<u32>().is_ok() {
+            header = true;
         }
     }
-    flush(cur, &mut out);
-    if !saw_package && !text.trim().is_empty() && !text.contains("version = ") {
-        return Err("not a Cargo.lock".into());
+    if in_array {
+        return Err("truncated: an array is not closed".into());
+    }
+    if !header {
+        return Err("no `version = N` header; not a Cargo.lock".into());
+    }
+    let mut out = Vec::new();
+    for (n, t) in tables.iter().enumerate() {
+        let (Some(name), Some(version)) = (t.get("name"), t.get("version")) else {
+            return Err(format!("package {} has no name or version", n + 1));
+        };
+        if t.contains_key("source") {
+            out.push(Component {
+                ecosystem: "cargo".into(),
+                name: name.clone(),
+                version: version.clone(),
+                license: None,
+                integrity: t.get("checksum").cloned(),
+                lockfile: lockfile.into(),
+                dev: false,
+            });
+        }
     }
     out.sort();
     out.dedup();
@@ -224,10 +244,13 @@ fn hash(integrity: &str) -> Option<(&'static str, String)> {
 
 /// CycloneDX 1.5 JSON. Components are deduplicated across lockfiles.
 pub fn sbom(components: &[Component], name: &str, timestamp: &str) -> Value {
-    let mut seen = BTreeSet::new();
-    let list: Vec<Value> = components
-        .iter()
-        .filter(|c| seen.insert(c.key()))
+    // One entry per package; optional only when every lockfile that has it marks it dev.
+    let mut merged: BTreeMap<String, Component> = BTreeMap::new();
+    for c in components {
+        merged.entry(c.key()).and_modify(|m| m.dev &= c.dev).or_insert_with(|| c.clone());
+    }
+    let list: Vec<Value> = merged
+        .values()
         .map(|c| {
             let mut v = json!({ "type": "library", "bom-ref": c.purl(), "name": c.name, "version": c.version, "purl": c.purl() });
             if let Some(l) = &c.license {

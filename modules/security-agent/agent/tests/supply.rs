@@ -58,6 +58,12 @@ fn cargo_lock_lists_registry_crates_only() {
     assert_eq!(c.len(), 1);
     assert_eq!(c[0].key(), "cargo:serde@1.0.200");
     assert_eq!(c[0].purl(), "pkg:cargo/serde@1.0.200");
+    assert!(supply::parse_cargo_lock("x", "").is_err(), "empty");
+    assert!(supply::parse_cargo_lock("x", "[[package]]\nname = \"a\"\n").is_err(), "no header");
+    let truncated = &CARGO_LOCK[..CARGO_LOCK.find(" \"serde\",").unwrap()];
+    assert!(supply::parse_cargo_lock("x", truncated).is_err(), "array cut off");
+    let nameless = CARGO_LOCK.replace("name = \"serde\"\n", "");
+    assert!(supply::parse_cargo_lock("x", &nameless).is_err(), "package without a name");
 }
 
 #[test]
@@ -65,6 +71,10 @@ fn sbom_is_cyclonedx_with_hashes_and_licenses() {
     let mut c = supply::parse_npm_lock("package-lock.json", NPM_LOCK).unwrap();
     c.extend(supply::parse_cargo_lock("Cargo.lock", CARGO_LOCK).unwrap());
     c.push(c[2].clone());
+    let mut prod = c[0].clone();
+    prod.dev = false;
+    prod.lockfile = "other/package-lock.json".into();
+    c.push(prod);
     let doc = supply::sbom(&c, "app", "2026-11-30T00:00:00Z");
     assert_eq!(doc["bomFormat"], "CycloneDX");
     assert_eq!(doc["specVersion"], "1.5");
@@ -74,6 +84,8 @@ fn sbom_is_cyclonedx_with_hashes_and_licenses() {
     assert_eq!(react["hashes"][0]["alg"], "SHA-512");
     assert_eq!(react["hashes"][0]["content"], "000102");
     assert_eq!(react["licenses"][0]["expression"], "MIT");
+    let net = list.iter().find(|v| v["name"] == "@scope/net").unwrap();
+    assert!(net.get("scope").is_none(), "a production use in any lockfile wins over dev");
     let serde = list.iter().find(|v| v["name"] == "serde").unwrap();
     assert_eq!(serde["hashes"][0]["alg"], "SHA-256");
     assert_eq!(supply::rfc3339(1_796_022_557_000), "2026-11-30T07:09:17Z");
