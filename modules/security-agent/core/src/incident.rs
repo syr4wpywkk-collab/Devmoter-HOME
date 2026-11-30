@@ -152,7 +152,7 @@ impl Incident {
     /// actions taken and prevention, approved by a human with a second factor.
     pub fn resolve(&mut self, actor: &Principal, mfa: bool, fields: [&str; 4], now: u64) -> Result<&Resolution, TransitionError> {
         Self::human_with_mfa(actor, mfa, Verified)?;
-        let open = matches!(self.state, Contained | Resolving | Verified) || (self.state == AwaitingHuman && self.was_contained());
+        let open = matches!(self.state, Contained | Resolving | Verified | AwaitingHuman) && self.was_contained();
         if !open || fields.iter().any(|f| f.trim().is_empty()) {
             return Err(TransitionError::ResolutionIncomplete);
         }
