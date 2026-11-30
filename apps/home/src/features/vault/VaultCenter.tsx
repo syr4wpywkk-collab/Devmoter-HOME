@@ -214,6 +214,7 @@ export function VaultCenter() {
                   <span>
                     <strong>{t("vault.leaseOf", { holder: l.holder, secret: names.get(l.secretId) ?? l.secretId })}</strong>
                     <span className="dm-muted">{l.purpose} · {l.destinations.join(", ")}</span>
+                    <code>{l.id}</code>
                     <span className="dm-muted">{t("vault.leaseScope", { operations: l.operations.join(", "), paths: l.paths.length ? l.paths.join(", ") : t("vault.leaseAnyPath"), inject: l.inject })}</span>
                     <span className={l.state === "active" ? "dm-muted" : "dm-auth__warn"}>
                       {t(`vault.lease.${l.state}` as MessageKey)} · {t("vault.leaseUses", { uses: l.uses, max: l.maxUses, time: when(l.expiresAt) })}
