@@ -182,7 +182,7 @@ pub fn record_scan(state: &Path, report: &ScanReport) -> Result<(), String> {
     let covered: BTreeSet<(&str, &str)> = report
         .scans
         .iter()
-        .filter(|s| s.coverage == Coverage::Scanned)
+        .filter(|s| s.coverage == Coverage::Scanned && !s.truncated)
         .map(|s| (s.source.as_str(), s.target.as_str()))
         .collect();
     let mut current: BTreeMap<String, Seen> = BTreeMap::new();

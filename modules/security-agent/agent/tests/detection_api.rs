@@ -242,3 +242,18 @@ fn resolution_follows_the_reporting_scanner_and_target_and_bad_history_starts_ov
         vec![("other-repo".to_string(), "f1".to_string())]
     );
 }
+
+#[test]
+fn a_truncated_scan_resolves_nothing() {
+    let e = Env::new("det-trunc");
+    let here = |f: Vec<Finding>| ScanResult::scanned("supply.artifacts", "dist", f, None);
+    detection_api::record_scan(&e.dir, &report(10, vec![here(vec![finding("r", "f1", "supply")])])).unwrap();
+    let mut cut = here(vec![]);
+    cut.truncated = true;
+    let r2 = report(20, vec![cut]);
+    posture::write_report(&e.dir, &r2).unwrap();
+    detection_api::record_scan(&e.dir, &r2).unwrap();
+    let tok = mfa_session(&e, 1_000);
+    let (_, v) = e.call("GET", "/v1/detection", Some(&tok), "", 1_000);
+    assert_eq!(v["scan_history"][0]["resolved_total"], 0, "{v}");
+}
