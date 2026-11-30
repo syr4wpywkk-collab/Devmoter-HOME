@@ -156,7 +156,7 @@ TOTP secrets (which, unlike passwords, must stay recoverable to check codes).
 The `serve` port also answers `/v1/auth/*`, always behind the API bearer token:
 `POST login` (`{"user","password","device"?,"code"?,"remember_device"?,"device_token"?}`, returns the session token once), `GET status`,
 `GET session`, `POST logout`, `GET sessions`, `POST revoke` (`{"id"}` or `{"all":true,"keep_current"?}`)
-`GET activity`, `GET devices` and `POST devices/remove`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
+`GET activity`, `GET devices`, `POST devices/remove` and the passkey routes below. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
 15 minutes lock the account (429); unknown users get the same answer and cost as wrong passwords;
 an active countermeasure on `user:U` refuses logins (403) and revokes its sessions for good (at
 `counter apply` and `counter release` time, and on any use while it is active; `release` refuses
@@ -165,5 +165,25 @@ unreadable `defense.json` refuses logins and sessions (503) until it is repaired
 `identity.json` refuses everything (503). Bodies are capped at 4 KiB. Login activity never records
 passwords or tokens.
 
+### Passkeys (WebAuthn)
+A signed-in user adds a passkey with `POST passkeys/register/options` (returns `publicKey` for
+`navigator.credentials.create`) and `POST passkeys/register` (`{"id","client_data","attestation","name"?}`,
+all base64url); with TOTP on, only a session that passed it may add one. `POST passkey/options`
+and `POST passkey/login` (`{"id","client_data","authenticator_data","signature","user_handle"?,"device"?}`)
+sign in without a user name or password (session method `passkey`, counted as MFA: the
+authenticator verifies the user). Checked: challenge (single use, 5 minutes), `type`, origin,
+RP ID hash, user presence and verification, ES256 or Ed25519 signature, and the sign counter;
+a counter that goes back fails and records `passkey_cloned`. Wrong answers count toward the
+lockout. `GET passkeys` / `POST passkeys/remove` (`{"id"}`) list and remove them; removing one
+ends the other passkey sessions. `account reset --clear-mfa` removes every passkey.
+
+Where browsers offer passkeys: `https://` with a trusted certificate, or `http://localhost`
+(and `*.localhost`). `http://127.0.0.1` and `http://192.168.x.y` are not secure contexts and an
+IP address cannot be an RP ID, so open HOME as `http://localhost:8790` locally, and on a private
+network give it a name with a certificate (e.g. `https://home.devmoter.lan` from a local CA,
+`DEVMOTER_PASSKEY_RP_ID=devmoter.lan`, `DEVMOTER_PASSKEY_ORIGINS=https://home.devmoter.lan`).
+`GET status` reports `passkeys.available`, the RP ID and origins; a misconfigured pair turns
+passkeys off (503) without affecting passwords.
+
 ## Not done yet (later phases)
-Passkeys / WebAuthn, sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.
+Sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.

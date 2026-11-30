@@ -16,3 +16,8 @@ serde.workspace = true
 serde_json.workspace = true
 rpassword = "7"
 zeroize.workspace = true
+
+[dev-dependencies]
+p256 = { workspace = true, features = ["ecdsa", "std"] }
+sha2.workspace = true
+ciborium.workspace = true

@@ -481,6 +481,8 @@ fn trusted_devices_skip_the_code_until_removed_or_expired() {
     assert_eq!(body["session"]["method"], "trusted_device");
     assert_eq!(body["session"]["mfa"], true);
     let session = body["token"].as_str().unwrap().to_string();
+    let add = e.call("POST", "/v1/auth/passkeys/register/options", Some(&session), "{}", at);
+    assert_eq!(add.1["error"], "mfa-required", "a skipped code does not allow adding a passkey");
     assert_eq!(
         login(serde_json::json!({ "device_token": dt }), "wrong password!!", at).1["error"],
         "invalid-credentials"

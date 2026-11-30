@@ -21,5 +21,6 @@ pub mod recovery;
 pub mod secrets;
 pub mod totp;
 pub mod vault;
+pub mod webauthn;
 
 pub use model::*;
