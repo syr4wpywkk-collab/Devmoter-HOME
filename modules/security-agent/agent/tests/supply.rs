@@ -59,7 +59,13 @@ fn cargo_lock_lists_registry_crates_only() {
     assert_eq!(c[0].key(), "cargo:serde@1.0.200");
     assert_eq!(c[0].purl(), "pkg:cargo/serde@1.0.200");
     assert!(supply::parse_cargo_lock("x", "").is_err(), "empty");
-    assert!(supply::parse_cargo_lock("x", "[[package]]\nname = \"a\"\n").is_err(), "no header");
+    let v1 = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[metadata]\n\"checksum serde 1.0.0\" = \"ab\"\n";
+    assert_eq!(supply::parse_cargo_lock("x", v1).unwrap().len(), 1, "lockfile v1 has no header");
+    let unclosed = CARGO_LOCK.replacen(" \"serde\",\n]", " \"serde\",", 1);
+    assert!(
+        supply::parse_cargo_lock("x", &unclosed).is_err(),
+        "a missing ] does not swallow the next package"
+    );
     let truncated = &CARGO_LOCK[..CARGO_LOCK.find(" \"serde\",").unwrap()];
     assert!(supply::parse_cargo_lock("x", truncated).is_err(), "array cut off");
     let nameless = CARGO_LOCK.replace("name = \"serde\"\n", "");

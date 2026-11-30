@@ -128,7 +128,7 @@ pub fn parse_npm_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, Stri
 }
 
 /// `Cargo.lock` `[[package]]` tables. Path (workspace) crates have no `source` and are skipped.
-/// A missing `version = N` header, a package without name/version or a truncated array is an
+/// No header and no packages, a package without name/version or an unclosed array is an
 /// error, so a damaged lockfile cannot pass as a smaller inventory.
 pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, String> {
     let mut tables: Vec<BTreeMap<String, String>> = Vec::new();
@@ -138,7 +138,11 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if in_array {
-            in_array = line != "]";
+            if line == "]" {
+                in_array = false;
+            } else if !(line.starts_with('"') && line.trim_end_matches(',').ends_with('"')) {
+                return Err(format!("line {}: an array is not closed", i + 1));
+            }
             continue;
         }
         if line.is_empty() || line.starts_with('#') {
@@ -167,8 +171,9 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
     if in_array {
         return Err("truncated: an array is not closed".into());
     }
-    if !header {
-        return Err("no `version = N` header; not a Cargo.lock".into());
+    // Lockfile v1 has no `version = N` header, only packages.
+    if !header && tables.is_empty() {
+        return Err("no `version = N` header or packages; not a Cargo.lock".into());
     }
     let mut out = Vec::new();
     for (n, t) in tables.iter().enumerate() {
