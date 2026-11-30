@@ -197,3 +197,21 @@ button { font: inherit; color: inherit; }
   .dm-tabbar [aria-current="page"] { color: var(--accent); }
   .dm-palette { margin-top: 8vh; }
 }
+
+.dm-login { min-height: 100vh; display: grid; place-items: center; padding: 24px 16px; background: var(--bg); }
+.dm-login__form { width: min(360px, 100%); display: grid; gap: 16px; padding: 24px; background: var(--surface); border: 1px solid var(--border); border-radius: var(--radius); }
+.dm-login__form h1 { margin: 0; font-size: 20px; }
+.dm-login__form .dm-button { height: 40px; }
+.dm-login__notice { margin: 0; padding: 8px 12px; border-radius: var(--radius-sm); background: var(--warning-soft); color: var(--text); font-size: 13px; }
+.dm-login__error { margin: 0; color: var(--danger); font-size: 13px; }
+.dm-login__recovery { font-size: 13px; color: var(--text-2); justify-self: center; }
+.dm-field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
+.dm-field input { height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; font-weight: 400; }
+.dm-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dm-auth h3 { margin: 8px 0 0; font-size: 14px; }
+.dm-auth__list { list-style: none; margin: 0; padding: 0; display: grid; }
+.dm-auth__list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
+.dm-auth__list li > span { display: grid; gap: 2px; min-width: 0; }
+.dm-auth__activity li.is-failed > span { color: var(--danger); }
+.dm-auth__danger { justify-self: start; color: var(--danger); }
+.dm-num { font-variant-numeric: tabular-nums; }

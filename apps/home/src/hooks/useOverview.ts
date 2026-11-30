@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { HomeOverview } from "@devmoter/contracts";
-import { fetchOverview } from "../services/home-api.ts";
+import { fetchOverview, HomeApiError } from "../services/home-api.ts";
 
 export type Connection = "connecting" | "connected" | "disconnected";
 
@@ -15,7 +15,7 @@ const INTERVAL_MS = 10_000;
 const TIMEOUT_MS = 8_000;
 
 /** Polls the local HOME API. On failure the last data is dropped: stale values must not look live. */
-export function useOverview(): OverviewState {
+export function useOverview(onUnauthorized?: () => void): OverviewState {
   const [state, setState] = useState<Omit<OverviewState, "refresh">>({ connection: "connecting", data: null, updatedAt: null });
   const inFlight = useRef<AbortController | null>(null);
 
@@ -27,12 +27,13 @@ export function useOverview(): OverviewState {
     try {
       const data = await fetchOverview(controller.signal);
       setState({ connection: "connected", data, updatedAt: new Date().toISOString() });
-    } catch {
+    } catch (error) {
+      if (error instanceof HomeApiError && error.status === 401) onUnauthorized?.();
       if (inFlight.current === controller) setState({ connection: "disconnected", data: null, updatedAt: null });
     } finally {
       clearTimeout(timer);
     }
-  }, []);
+  }, [onUnauthorized]);
 
   useEffect(() => {
     void load();

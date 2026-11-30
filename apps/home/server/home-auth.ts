@@ -1,0 +1,242 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { randomBytes } from "node:crypto";
+import type { HomeAuthMode, HomeAuthSession, HomeAuthStatus, HomeLoginActivity } from "@devmoter/contracts";
+import { sendJson } from "./http.ts";
+import { parseLoopbackUrl } from "./loopback.ts";
+import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
+
+export const HOME_AUTH_ENV = "DEVMOTER_HOME_AUTH";
+export const SESSION_COOKIE = "devmoter_home_session";
+export const DEVICE_COOKIE = "devmoter_home_device";
+const MAX_BODY = 4 * 1024;
+const DEVICE_MAX_AGE_S = 400 * 24 * 60 * 60;
+const TOKEN = /^dsasess_[A-Za-z0-9_-]{16,128}$/;
+const DEVICE = /^home-[A-Za-z0-9_-]{16,59}$/;
+
+export type AuthFetcher = (
+  url: URL,
+  init: { method: "GET" | "POST"; signal: AbortSignal; redirect: "manual"; headers: Record<string, string>; body?: string }
+) => Promise<Response>;
+
+type AgentReply = { status: number; body: Record<string, unknown> } | { status: "unreachable" };
+
+export function readAuthMode(env: NodeJS.ProcessEnv): HomeAuthMode {
+  return env[HOME_AUTH_ENV]?.trim() === "required" ? "required" : "off";
+}
+
+export function parseCookies(header: string | undefined): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const part of (header ?? "").split(";")) {
+    const i = part.indexOf("=");
+    if (i > 0) out.set(part.slice(0, i).trim(), part.slice(i + 1).trim());
+  }
+  return out;
+}
+
+const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : "");
+const str = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
+
+function parseSession(v: unknown, device: string | null): HomeAuthSession | null {
+  if (!v || typeof v !== "object") return null;
+  const s = v as Record<string, unknown>;
+  const state = s.state === "active" || s.state === "expired" || s.state === "revoked" ? s.state : null;
+  if (typeof s.id !== "string" || typeof s.user !== "string" || !state) return null;
+  return {
+    id: str(s.id),
+    user: str(s.user, 64),
+    method: str(s.method, 32),
+    mfa: s.mfa === true,
+    thisDevice: device !== null && s.device_id === device,
+    issuedAt: iso(s.issued_at),
+    expiresAt: iso(s.expires_at),
+    lastSeen: iso(s.last_seen),
+    state,
+    current: s.current === true
+  };
+}
+
+/** Same-site browser requests only: a cross-site form or fetch cannot carry JSON with a matching Origin. */
+function sameOrigin(req: IncomingMessage): boolean {
+  if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return false;
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).host === req.headers.host;
+  } catch {
+    return false;
+  }
+}
+
+async function readBody(req: IncomingMessage): Promise<string | null> {
+  if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) return null;
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    size += (chunk as Buffer).length;
+    if (size > MAX_BODY) return null;
+    chunks.push(chunk as Buffer);
+  }
+  return Buffer.concat(chunks).toString("utf8");
+}
+
+export interface HomeAuth {
+  mode: HomeAuthMode;
+  /** For mode "required": the caller's valid session, "none" (401) or "unavailable" (503, fail closed). */
+  check(req: IncomingMessage): Promise<HomeAuthSession | "none" | "unavailable">;
+  /** Handles `<prefix>/auth/*`; `sub` is the part after `/auth`. */
+  handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void>;
+}
+
+/**
+ * HOME login on top of the Security Agent's `/v1/auth` API. HOME holds no
+ * password or session state itself: it forwards to the agent with the
+ * owner-only API token and keeps the session token in an HttpOnly,
+ * SameSite=Strict cookie the UI never sees.
+ */
+export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (url, init) => fetch(url, init), timeoutMs = 3000): HomeAuth {
+  const mode = readAuthMode(env);
+
+  async function agent(method: "GET" | "POST", path: string, session: string | null, body?: string): Promise<AgentReply | "not-connected"> {
+    if (!env[SECURITY_URL_ENV]) return "not-connected";
+    const base = parseLoopbackUrl(env[SECURITY_URL_ENV]);
+    const token = base ? await readToken(env) : null;
+    if (!base || !token) return { status: "unreachable" };
+    const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${token}` };
+    if (session) headers["x-devmoter-session"] = session;
+    if (body !== undefined) headers["content-type"] = "application/json";
+    try {
+      const response = await fetcher(new URL(path, base), { method, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", headers, body });
+      const text = await readCapped(response);
+      const parsed: unknown = text ? JSON.parse(text) : null;
+      if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { status: "unreachable" };
+      return { status: response.status, body: parsed as Record<string, unknown> };
+    } catch {
+      return { status: "unreachable" };
+    }
+  }
+
+  const cookies = (req: IncomingMessage) => parseCookies(req.headers.cookie);
+  const sessionToken = (req: IncomingMessage) => {
+    const v = cookies(req).get(SESSION_COOKIE);
+    return v && TOKEN.test(v) ? v : null;
+  };
+  const deviceId = (req: IncomingMessage) => {
+    const v = cookies(req).get(DEVICE_COOKIE);
+    return v && DEVICE.test(v) ? v : null;
+  };
+  const secure = (req: IncomingMessage) => (req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "");
+  const cookie = (req: IncomingMessage, name: string, value: string, maxAge: number) =>
+    `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req)}`;
+
+  async function current(req: IncomingMessage): Promise<{ session: HomeAuthSession; failed: number | null } | "none" | "unavailable"> {
+    const token = sessionToken(req);
+    if (!token) return "none";
+    const reply = await agent("GET", "/v1/auth/session", token);
+    if (reply === "not-connected" || reply.status === "unreachable" || reply.status >= 500) return "unavailable";
+    if (reply.status !== 200) return "none";
+    const session = parseSession(reply.body.session, deviceId(req));
+    if (!session) return "unavailable";
+    const failed = typeof reply.body.failed_logins_24h === "number" ? reply.body.failed_logins_24h : null;
+    return { session, failed };
+  }
+
+  async function check(req: IncomingMessage) {
+    const c = await current(req);
+    return typeof c === "string" ? c : c.session;
+  }
+
+  async function status(req: IncomingMessage): Promise<HomeAuthStatus> {
+    const s = await agent("GET", "/v1/auth/status", null);
+    const agentState: HomeAuthStatus["agent"] = s === "not-connected" ? "not-connected" : s.status === 200 ? "connected" : "unreachable";
+    const configured = s !== "not-connected" && s.status === 200 && s.body.configured === true;
+    const c = agentState === "connected" ? await current(req) : "none";
+    return {
+      mode,
+      agent: agentState,
+      configured,
+      session: typeof c === "string" ? null : c.session,
+      failedLogins24h: typeof c === "string" ? null : c.failed
+    };
+  }
+
+  function relay(res: ServerResponse, reply: AgentReply | "not-connected", map?: (body: Record<string, unknown>) => unknown) {
+    if (reply === "not-connected") return sendJson(res, 503, { error: "agent-not-connected" });
+    if (reply.status === "unreachable") return sendJson(res, 503, { error: "agent-unreachable" });
+    const error = typeof reply.body.error === "string" ? reply.body.error.slice(0, 64) : null;
+    if (reply.status !== 200) {
+      const extra = typeof reply.body.retry_after_ms === "number" ? { retryAfterMs: reply.body.retry_after_ms } : {};
+      return sendJson(res, reply.status >= 500 ? 503 : reply.status, { error: error ?? "auth-failed", ...extra });
+    }
+    sendJson(res, 200, map ? map(reply.body) : { ok: true });
+  }
+
+  async function handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void> {
+    const method = req.method === "HEAD" ? "GET" : req.method;
+    const route = `${method} ${sub}`;
+    if (route === "GET /status") return sendJson(res, 200, await status(req));
+    if (method === "POST" && !sameOrigin(req)) return sendJson(res, 403, { error: "cross-origin-refused" });
+
+    if (route === "POST /login") {
+      const raw = await readBody(req);
+      if (raw === null) return sendJson(res, 413, { error: "body-too-large" });
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return sendJson(res, 400, { error: "invalid-json" });
+      }
+      if (typeof input?.user !== "string" || typeof input.password !== "string") return sendJson(res, 400, { error: "invalid-request" });
+      const device = deviceId(req) ?? `home-${randomBytes(16).toString("base64url")}`;
+      const reply = await agent("POST", "/v1/auth/login", null, JSON.stringify({ user: input.user, password: input.password, device }));
+      if (reply !== "not-connected" && reply.status === 200) {
+        const token = reply.body.token;
+        const session = parseSession(reply.body.session, device);
+        if (typeof token !== "string" || !TOKEN.test(token) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
+        const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
+        res.setHeader("Set-Cookie", [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)]);
+        return sendJson(res, 200, { session });
+      }
+      return relay(res, reply);
+    }
+
+    const token = sessionToken(req);
+    if (route === "POST /logout") {
+      if (token) await agent("POST", "/v1/auth/logout", token, "{}");
+      res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, "", 0));
+      return sendJson(res, 200, { ok: true });
+    }
+    if (!token) return sendJson(res, 401, { error: "login-required" });
+    const device = deviceId(req);
+    if (route === "GET /sessions") {
+      return relay(res, await agent("GET", "/v1/auth/sessions", token), (b) => ({
+        sessions: (Array.isArray(b.sessions) ? b.sessions : []).map((s) => parseSession(s, device)).filter(Boolean)
+      }));
+    }
+    if (route === "GET /activity") {
+      return relay(res, await agent("GET", "/v1/auth/activity", token), (b) => ({
+        activity: (Array.isArray(b.activity) ? b.activity : []).flatMap((a): HomeLoginActivity[] => {
+          if (!a || typeof a !== "object") return [];
+          const r = a as Record<string, unknown>;
+          return [{ at: iso(r.at), method: str(r.method, 32), success: r.success === true, event: str(r.event, 64) }];
+        })
+      }));
+    }
+    if (route === "POST /revoke") {
+      const raw = await readBody(req);
+      if (raw === null) return sendJson(res, 413, { error: "body-too-large" });
+      let input: Record<string, unknown>;
+      try {
+        input = JSON.parse(raw) as Record<string, unknown>;
+      } catch {
+        return sendJson(res, 400, { error: "invalid-json" });
+      }
+      const body =
+        typeof input?.id === "string" ? { id: input.id } : input?.others === true ? { all: true, keep_current: true } : null;
+      if (!body) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/auth/revoke", token, JSON.stringify(body)), (b) => ({ revoked: Number(b.revoked) || 0 }));
+    }
+    sendJson(res, 404, { error: "not-found" });
+  }
+
+  return { mode, check, handle };
+}

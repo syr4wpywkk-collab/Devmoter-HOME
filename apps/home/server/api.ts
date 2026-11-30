@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import type { ModuleRegistry } from "@devmoter/module-registry";
 import { EventLog } from "./events.ts";
+import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson } from "./http.ts";
 import { isLoopbackHost } from "./loopback.ts";
 import { MetricsCollector } from "./metrics.ts";
@@ -16,13 +17,14 @@ export interface HomeApiOptions {
   env: NodeJS.ProcessEnv;
   bind: { host: string; port: number | null };
   fetch?: Fetcher;
+  authFetch?: AuthFetcher;
   statusTtlMs?: number;
   now?: () => Date;
 }
 
 export interface HomeApi {
   overview(): Promise<HomeOverview>;
-  /** Handles HOME API routes; returns false for any other path. Read-only: GET and HEAD only. */
+  /** Handles HOME API routes; returns false for any other path. Read-only (GET/HEAD) except `/auth/*`. */
   handle(req: IncomingMessage, res: ServerResponse): Promise<boolean>;
 }
 
@@ -38,6 +40,8 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   const events = new EventLog(50, now);
   events.add({ code: "home.started" });
   if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
+
+  const auth = createHomeAuth(options.env, options.authFetch);
 
   const ttl = options.statusTtlMs ?? 5000;
   let cached: { at: number; reports: Promise<ModuleStatusReport[]> } | null = null;
@@ -88,6 +92,15 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     if (pathname !== HOME_API_PREFIX && !pathname.startsWith(`${HOME_API_PREFIX}/`)) return false;
     applySecurityHeaders(res, { csp: false });
     if (rejectForeignHost(req, res)) return true;
+    if (pathname.startsWith(`${HOME_API_PREFIX}/auth/`)) {
+      if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "POST") {
+        res.setHeader("Allow", "GET, HEAD, POST");
+        sendJson(res, 405, { error: "method-not-allowed" });
+        return true;
+      }
+      await auth.handle(req, res, pathname.slice(`${HOME_API_PREFIX}/auth`.length));
+      return true;
+    }
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.setHeader("Allow", "GET, HEAD");
       sendJson(res, 405, { error: "method-not-allowed" });
@@ -96,6 +109,17 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     if (pathname === `${HOME_API_PREFIX}/health`) {
       sendJson(res, 200, { ok: true, version: runtime.version });
       return true;
+    }
+    if (auth.mode === "required") {
+      const session = await auth.check(req);
+      if (session === "none") {
+        sendJson(res, 401, { error: "login-required" });
+        return true;
+      }
+      if (session === "unavailable") {
+        sendJson(res, 503, { error: "auth-unavailable" });
+        return true;
+      }
     }
     if (pathname === `${HOME_API_PREFIX}/overview`) {
       try {

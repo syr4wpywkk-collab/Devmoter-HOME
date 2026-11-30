@@ -1,3 +1,4 @@
+import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useCallback, useRef, useState } from "react";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -38,7 +39,8 @@ const CHIP: Record<ReturnType<typeof securitySummary>, MessageKey> = {
   ok: "security.chip.ok"
 };
 
-export function Header({ connection, security, notices, onOpenPalette, onOpenDrawer }: {
+export function Header({ auth, connection, security, notices, onOpenPalette, onOpenDrawer }: {
+  auth: HomeAuthStatus | null;
   connection: Connection;
   security?: SecurityPosture;
   notices: Notice[];
@@ -93,8 +95,17 @@ export function Header({ connection, security, notices, onOpenPalette, onOpenDra
           <Icon name="settings" />
         </a>
         <Popover id="dm-user" label={t("header.user")} icon="user">
-          <p><strong>{t("header.userLocal")}</strong></p>
-          <p className="dm-muted">{t("header.userDetail")}</p>
+          {auth?.session ? (
+            <>
+              <p><strong>{t("header.userSignedIn", { user: auth.session.user })}</strong></p>
+              <a className="dm-button" href={routeHref("settings")}>{t("auth.title")}</a>
+            </>
+          ) : (
+            <>
+              <p><strong>{t("header.userLocal")}</strong></p>
+              <p className="dm-muted">{t("header.userDetail")}</p>
+            </>
+          )}
         </Popover>
       </div>
     </header>
