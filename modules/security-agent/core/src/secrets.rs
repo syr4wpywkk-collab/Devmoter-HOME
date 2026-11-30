@@ -200,6 +200,9 @@ const SECRET_PREFIXES: &[&str] = &[
     "dsacap_",
     "dsarec_",
     "dsasess_",
+    "dsasvc_",
+    "dsadev_",
+    "dmb_",
 ];
 
 fn is_token_char(c: char) -> bool {
