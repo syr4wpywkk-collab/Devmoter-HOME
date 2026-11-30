@@ -245,3 +245,94 @@ fn restore_test_records_result_and_doctor_reports_it() {
     );
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn account_reset_needs_the_recovery_key_and_ends_every_session() {
+    use dsa_core::accounts::{IdentityStore, Totp};
+    use dsa_core::crypto::{now_ms, password_verify};
+    use dsa_core::identity::{AuthMethod, Domain, SessionPolicy};
+    let dir = state();
+    let sec = dir.join("security");
+    std::fs::create_dir_all(&sec).unwrap();
+    let store_path = sec.join("identity.json");
+    let now = now_ms();
+    let mut s = IdentityStore::default();
+    s.set_password("owner", "the old password", now).unwrap();
+    s.users.get_mut("owner").unwrap().totp = Some(Totp {
+        secret: "JBSWY3DPEHPK3PXP".into(),
+        enrolled_at: now,
+        last_step: None,
+    });
+    let (_, token) = s
+        .registry
+        .issue(dsa_core::Principal::user("owner"), AuthMethod::Mfa, true, None, now, SessionPolicy::default())
+        .unwrap();
+    for _ in 0..5 {
+        s.note_failure("owner", now);
+    }
+    s.save(&store_path, now).unwrap();
+
+    let reset = |key: Option<&Path>, extra: &[&str]| {
+        let mut c = Command::new(bin());
+        let mut a = vec!["account", "reset", "--user", "owner"];
+        a.extend_from_slice(extra);
+        c.args(&a)
+            .env_clear()
+            .env("DEVMOTER_RECOVERY_DIR", &dir)
+            .env("DEVMOTER_SECURITY_DIR", &sec)
+            .env("DEVMOTER_RECOVERY_NEW_PASSWORD_FILE", dir.join("newpw"))
+            .env("PATH", "");
+        if let Some(k) = key {
+            c.env("DEVMOTER_RECOVERY_KEY_FILE", k);
+        }
+        c.output().unwrap()
+    };
+    std::fs::write(dir.join("newpw"), "a brand new password\n").unwrap();
+    let key = extract_key(&run(&dir, &["key", "init"], None));
+    let bad = dir.join("bad");
+    std::fs::write(&bad, "dsarec_AAAAA-AAAAA-AAAAA").unwrap();
+    assert!(!reset(Some(&bad), &["--clear-mfa"]).status.success());
+    assert!(
+        IdentityStore::load(&store_path).unwrap().users["owner"].totp.is_some(),
+        "bad key changes nothing"
+    );
+
+    let doc = stdout(
+        &Command::new(bin())
+            .arg("doctor")
+            .env_clear()
+            .env("DEVMOTER_RECOVERY_DIR", &dir)
+            .env("DEVMOTER_SECURITY_DIR", &sec)
+            .env("PATH", "")
+            .output()
+            .unwrap(),
+    );
+    assert!(doc.contains("sign-in account: owner (mfa on, LOCKED)"), "{doc}");
+
+    let good = dir.join("good");
+    std::fs::write(&good, &key).unwrap();
+    let o = reset(Some(&good), &["--clear-mfa"]);
+    assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    assert!(stdout(&o).contains("sessions ended: 1; mfa: removed"));
+
+    let mut after = IdentityStore::load(&store_path).unwrap();
+    let u = &after.users["owner"];
+    assert!(password_verify(b"a brand new password", &u.password) && !password_verify(b"the old password", &u.password));
+    assert!(u.totp.is_none());
+    assert!(after.locked_until("owner", now_ms()).is_none(), "lockout cleared");
+    assert!(after.registry.validate(&token, Domain::Normal, now_ms()).is_err(), "old session ended");
+
+    let gen = reset(Some(&good), &["--generate"]);
+    assert!(gen.status.success());
+    let shown = stdout(&gen).lines().map(str::trim).find(|l| l.chars().count() == 24).unwrap().to_string();
+    assert!(password_verify(
+        shown.as_bytes(),
+        &IdentityStore::load(&store_path).unwrap().users["owner"].password
+    ));
+    let log: String = std::fs::read_dir(dir.join("audit"))
+        .unwrap()
+        .map(|e| std::fs::read_to_string(e.unwrap().path()).unwrap_or_default())
+        .collect();
+    assert!(log.contains("account.reset") && !log.contains("brand new") && !log.contains(&shown));
+    std::fs::remove_dir_all(dir).unwrap();
+}

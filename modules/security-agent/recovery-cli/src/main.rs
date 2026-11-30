@@ -3,10 +3,12 @@
 //!
 //! Unauthenticated: guide, doctor, password, passphrase.
 //! Recovery-authenticated (recovery key prompt): key add/rotate/revoke,
-//! backup, restore, restore test. `key init` only works while no key exists.
+//! account reset, backup, restore. `key init` only works while no key exists.
 
+use dsa_core::accounts::{self, IdentityStore};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
+use dsa_core::identity::AuthMethod;
 use dsa_core::recovery::RecoveryKeyStore;
 use dsa_core::secrets::{entropy_bits, generate_passphrase, generate_password, PasswordPolicy};
 use dsa_core::{Principal, PrincipalKind};
@@ -23,9 +25,11 @@ const GUIDE: &str = "DevMoter recovery guide (works offline, without HOME/FAST/B
                                    privileged commands prompt for it.
   4. Verify backups:               devmoter-recovery backup verify --repo PATH
      Prove a restore works:        devmoter-recovery restore test --repo PATH [--snapshot ID]
+  4. Locked out of sign-in (lost password or authenticator):
+                                   devmoter-recovery account reset --user NAME [--clear-mfa] [--generate]
   5. Preview a restore:            devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
 
-Privileged recovery (key rotation, restore) needs the recovery key.
+Privileged recovery (key rotation, account reset, restore) needs the recovery key.
 Nothing here deletes data; restores go to a new directory.
 ";
 
@@ -35,6 +39,15 @@ fn state_dir() -> PathBuf {
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".devmoter").join("recovery")
+}
+
+/// The Security Agent's state dir, where `identity.json` lives.
+fn security_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DEVMOTER_SECURITY_DIR") {
+        return PathBuf::from(d);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join(".devmoter").join("security")
 }
 
 struct Ctx {
@@ -179,11 +192,92 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
         Some(r) => println!("last restore test: FAILED at {} ({})", r["at"], r["error"].as_str().unwrap_or("?")),
         None => println!("last restore test: never (run `restore test`; untested backups are not counted as recoverable)"),
     }
+    let store = security_dir().join("identity.json");
+    match IdentityStore::load(&store) {
+        Ok(s) if s.users.is_empty() => println!("sign-in accounts: none"),
+        Ok(s) => {
+            let now = now_ms();
+            for (name, u) in &s.users {
+                let mfa = if u.totp.is_some() { "mfa on" } else { "mfa off" };
+                let locked = if s.locked_until(name, now).is_some() { ", LOCKED" } else { "" };
+                println!("sign-in account: {name} ({mfa}{locked})");
+            }
+        }
+        Err(e) => println!("sign-in accounts: {e} (sign-in is refused until repaired)"),
+    }
     let rustic = Command::new("rustic").arg("--version").output().ok().filter(|o| o.status.success());
     match rustic {
         Some(o) => println!("backup engine: {}", String::from_utf8_lossy(&o.stdout).trim()),
         None => println!("backup engine: rustic not found (backup/restore unavailable; nothing is reported as backed up)"),
     }
+    Ok(())
+}
+
+fn new_password(generate: bool) -> Result<String, String> {
+    if generate {
+        return generate_password(PasswordPolicy {
+            length: 24,
+            ..Default::default()
+        });
+    }
+    if let Some(p) = std::env::var_os("DEVMOTER_RECOVERY_NEW_PASSWORD_FILE") {
+        let s = std::fs::read_to_string(p).map_err(|e| e.to_string())?;
+        return Ok(s.trim_end_matches(['\r', '\n']).to_string());
+    }
+    let p = rpassword::prompt_password("New sign-in password: ").map_err(|e| e.to_string())?;
+    if rpassword::prompt_password("Repeat password: ").map_err(|e| e.to_string())? != p {
+        return Err("passwords differ".into());
+    }
+    Ok(p)
+}
+
+/// Gets an owner back in when the password or the authenticator is lost,
+/// without HOME or the agent running: new password, lockout cleared, every
+/// session of the account ended, and optionally the second factor removed.
+fn account_reset(ctx: &Ctx, args: &[String]) -> Result<(), String> {
+    let user = flag(args, "--user").ok_or("--user required")?;
+    let clear_mfa = has(args, "--clear-mfa");
+    let generate = has(args, "--generate");
+    let path = security_dir().join("identity.json");
+    if !IdentityStore::load(&path)?.users.contains_key(&user) {
+        return Err(format!("no sign-in account {user} in {}", path.display()));
+    }
+    let (_, used, _key_lock) = ctx.require_recovery_auth("account.reset")?;
+    let password = new_password(generate)?;
+    let now = now_ms();
+    let _guard = accounts::lock(&path);
+    let mut store = IdentityStore::load(&path)?;
+    if !store.users.contains_key(&user) {
+        return Err(format!("no sign-in account {user}"));
+    }
+    store.set_password(&user, &password, now)?;
+    let had_mfa = store.users.get_mut(&user).is_some_and(|u| {
+        let had = u.totp.is_some();
+        if clear_mfa {
+            u.totp = None;
+            u.totp_pending = None;
+        }
+        had
+    });
+    store.failures.remove(&user);
+    let who = accounts::user_principal(&user);
+    let revoked = store.registry.revoke_all(&who, now);
+    store.registry.record(who, AuthMethod::Recovery, "recovery_reset", None, now);
+    if generate {
+        show_key(&format!("New sign-in password for {user}; it is shown only once:"), &password)?;
+    }
+    store.save(&path, now)?;
+    let mfa = match (had_mfa, clear_mfa) {
+        (true, true) => "removed",
+        (true, false) => "kept",
+        _ => "off",
+    };
+    ctx.audit(
+        "account.reset",
+        Outcome::Allow,
+        &format!("user={user} sessions_revoked={revoked} mfa={mfa} (authorised by {used})"),
+    );
+    println!("password reset for {user}; sessions ended: {revoked}; mfa: {mfa}");
     Ok(())
 }
 
@@ -338,6 +432,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 .map_err(|e| e.to_string())?;
             println!("audit chain ok: {} events", r.events);
         }
+        ["account", "reset"] => account_reset(&ctx, &args)?,
         ["backup", "verify"] => rustic(&["check", "--read-data"], &flag(&args, "--repo").ok_or("--repo required")?)?,
         ["backup", "list"] => rustic(&["snapshots"], &flag(&args, "--repo").ok_or("--repo required")?)?,
         ["backup", "create"] => {
