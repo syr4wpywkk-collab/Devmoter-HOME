@@ -115,6 +115,37 @@ export interface SecurityFinding {
   fingerprint: string;
 }
 
+/** One active offline recovery key's lifecycle; never the key itself. */
+export interface RecoveryKeyLifecycle {
+  id: string;
+  createdAt: string;
+  lastTestedAt: string | null;
+  rotationDue: boolean;
+  testDue: boolean;
+}
+
+/** What the offline recovery CLI last recorded for a backup or restore test. */
+export interface RecoveryRun {
+  at: string;
+  ok: boolean;
+}
+
+export const BACKUP_SCHEDULES = ["hourly", "daily", "weekly"] as const;
+export type BackupSchedule = (typeof BACKUP_SCHEDULES)[number];
+
+export interface SecurityRecoveryStatus {
+  keysActive: number;
+  backupEngine: boolean;
+  keys: RecoveryKeyLifecycle[];
+  lastBackup: RecoveryRun | null;
+  schedule: BackupSchedule | null;
+  /** Scheduled, but no successful backup within two intervals. */
+  backupOverdue: boolean;
+  lastRestoreTest: RecoveryRun | null;
+  /** Contained incidents still waiting for an approved resolution. */
+  incidentsUnresolved: number;
+}
+
 export interface SecurityAgentReport {
   version: string;
   /** When the last scan finished; null when the agent has never scanned. */
@@ -124,7 +155,7 @@ export interface SecurityAgentReport {
   findings: SecurityFinding[];
   findingTotal: number;
   audit: { state: "ok" | "missing" | "broken"; events: number };
-  recovery: { keysActive: number; backupEngine: boolean };
+  recovery: SecurityRecoveryStatus;
   mechanisms: { id: MechanismId; status: MechanismStatus }[];
 }
 

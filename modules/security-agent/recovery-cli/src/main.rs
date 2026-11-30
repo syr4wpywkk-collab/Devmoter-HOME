@@ -171,9 +171,17 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
     println!("state dir: {}", ctx.dir.display());
     let keys = ctx.load_keys()?;
     println!("recovery keys: {} active", keys.active());
+    let now = now_ms();
     for r in keys.keys.values().filter(|r| r.revoked_at.is_none()) {
         let tested = r.last_tested_at.map(|t| format!("last tested {t}")).unwrap_or_else(|| "never tested".into());
-        println!("  {} ({tested})", r.id);
+        let mut due = String::new();
+        if r.rotation_due(now) {
+            due.push_str(", ROTATE (older than a year): devmoter-recovery key rotate");
+        }
+        if r.test_due(now) {
+            due.push_str(", TEST due: devmoter-recovery key test");
+        }
+        println!("  {} (issued {}, {tested}{due})", r.id, r.created_at);
     }
     let audit_dir = ctx.dir.join("audit");
     if audit_dir.exists() {

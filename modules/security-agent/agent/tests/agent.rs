@@ -171,6 +171,7 @@ fn posture_report_roundtrip_and_audit_state() {
     assert!(p.last_scan.is_none());
     assert_eq!(p.audit.state, AuditState::Missing);
     assert_eq!(p.recovery.keys_active, 0);
+    assert!(p.recovery.keys.is_empty() && p.recovery.last_backup.is_none() && !p.recovery.backup_overdue);
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: "0".into(),
@@ -364,5 +365,62 @@ fn check_api_reflects_defense_state() {
     std::fs::write(&path, b"{not json").unwrap();
     assert_eq!(q(&path, "principal=service:base&op=mutation").status, 403);
     assert_eq!(q(&path, "principal=service:base&op=read").status, 200);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn posture_reports_the_recovery_lifecycle() {
+    use dsa_core::recovery::{RecoveryKeyStore, ROTATE_AFTER_MS};
+    let dir = std::env::temp_dir().join(format!("dsa-agent-{}", dsa_core::crypto::random_id("t").unwrap()));
+    let rec = dir.join("rec");
+    std::fs::create_dir_all(&rec).unwrap();
+    let now = 2_000_000_000_000u64;
+    let mut store = RecoveryKeyStore::default();
+    let (old, _) = store.issue(now - ROTATE_AFTER_MS - 1).unwrap();
+    let (fresh, key) = store.issue(now - 1000).unwrap();
+    store.verify(&key, now - 10, true).unwrap();
+    let (gone, _) = store.issue(now).unwrap();
+    store.revoke(&gone, now);
+    std::fs::write(rec.join("recovery-keys.json"), serde_json::to_vec(&store).unwrap()).unwrap();
+    std::fs::write(rec.join("schedule.json"), r#"{"every":"daily","repo":"/r"}"#).unwrap();
+    std::fs::write(rec.join("backup-status.json"), format!(r#"{{"at":{},"error":null}}"#, now - 3_600_000)).unwrap();
+    std::fs::write(rec.join("restore-test.json"), r#"{"at":5,"error":"rustic missing"}"#).unwrap();
+
+    let r = posture::recovery_status(&rec, &dir, true, now);
+    assert_eq!(r.keys_active, 2);
+    let due: Vec<(&str, bool, bool)> = r.keys.iter().map(|k| (k.id.as_str(), k.rotation_due, k.test_due)).collect();
+    assert!(
+        due.contains(&(old.as_str(), true, true)) && due.contains(&(fresh.as_str(), false, false)),
+        "{due:?}"
+    );
+    assert!(!r.keys.iter().any(|k| k.id == gone), "revoked keys are not listed");
+    assert_eq!(r.schedule.as_deref(), Some("daily"));
+    assert!(r.last_backup.as_ref().is_some_and(|b| b.ok) && !r.backup_overdue);
+    assert!(r.last_restore_test.as_ref().is_some_and(|t| !t.ok));
+    let json = serde_json::to_string(&r).unwrap();
+    assert!(!json.contains("argon2") && !json.contains(&key), "no key material in the posture");
+
+    assert!(
+        posture::recovery_status(&rec, &dir, true, now + 3 * 86_400_000).backup_overdue,
+        "two missed intervals"
+    );
+    std::fs::write(rec.join("backup-status.json"), format!(r#"{{"at":{now},"error":"disk full"}}"#)).unwrap();
+    assert!(posture::recovery_status(&rec, &dir, true, now).backup_overdue, "a failed run is overdue");
+
+    use dsa_core::incident::{Incident, IncidentState};
+    use dsa_core::Principal;
+    let owner = Principal::user("owner");
+    let mut i = Incident::detect("inc-1", "t", dsa_core::Severity::High, "fast", now);
+    for s in [IncidentState::Validating, IncidentState::Confirmed, IncidentState::Contained] {
+        i.transition(&owner, true, s, now, "").unwrap();
+    }
+    let open = Incident::detect("inc-2", "t", dsa_core::Severity::Low, "base", now);
+    let all: std::collections::BTreeMap<String, Incident> = [("inc-1".to_string(), i), ("inc-2".to_string(), open)].into();
+    std::fs::write(dir.join("incidents.json"), serde_json::to_vec(&all).unwrap()).unwrap();
+    assert_eq!(
+        posture::recovery_status(&rec, &dir, true, now).incidents_unresolved,
+        1,
+        "only contained incidents need a resolution"
+    );
     std::fs::remove_dir_all(dir).unwrap();
 }
