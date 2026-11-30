@@ -124,6 +124,34 @@ pub fn verify(dir: &str, m: &Manifest) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
+/// The scan's `supply.artifacts` results: one per recorded directory, so a directory's findings
+/// keep their Detection Center keys when another is recorded, and stay open (not resolved) once
+/// it is forgotten.
+pub fn scan_each(state: &Path) -> Vec<ScanResult> {
+    let manifests = match load(state) {
+        Ok(m) => m,
+        Err(e) => return vec![ScanResult::failed("supply.artifacts", "artifacts", &e)],
+    };
+    if manifests.dirs.is_empty() {
+        return vec![ScanResult::not_scanned(
+            "supply.artifacts",
+            "artifacts",
+            "no artifact manifest; run `supply artifacts record DIR`",
+        )];
+    }
+    manifests
+        .dirs
+        .iter()
+        .map(|(dir, m)| match verify(dir, m) {
+            Ok(mut f) => {
+                f.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.target.cmp(&b.target)));
+                ScanResult::scanned("supply.artifacts", dir, f, None)
+            }
+            Err(e) => ScanResult::failed("supply.artifacts", dir, &e),
+        })
+        .collect()
+}
+
 /// `supply.artifacts`: `not_scanned` until a manifest is recorded; a directory that cannot be
 /// hashed (gone, unreadable) fails the scan.
 pub fn scan(state: &Path) -> ScanResult {
@@ -134,8 +162,7 @@ pub fn scan(state: &Path) -> ScanResult {
     if manifests.dirs.is_empty() {
         return ScanResult::not_scanned("supply.artifacts", "artifacts", "no artifact manifest; run `supply artifacts record DIR`");
     }
-    // A fixed target keeps findings' Detection Center keys when a directory is recorded or forgotten.
-    let dirs = manifests.dirs.keys().cloned().collect::<Vec<_>>().join(", ");
+    let target = manifests.dirs.keys().cloned().collect::<Vec<_>>().join(", ");
     let mut findings = Vec::new();
     let mut errors = Vec::new();
     for (dir, m) in &manifests.dirs {
@@ -146,8 +173,7 @@ pub fn scan(state: &Path) -> ScanResult {
     }
     // Truncation keeps the first findings, so the changed files come first.
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.target.cmp(&b.target)));
-    let mut r = ScanResult::scanned("supply.artifacts", "artifacts", findings, None);
-    r.note = Some(format!("directories: {dirs}"));
+    let mut r = ScanResult::scanned("supply.artifacts", &target, findings, None);
     if !errors.is_empty() {
         r.coverage = dsa_core::detection::Coverage::Failed;
         r.note = Some(errors.join("; "));

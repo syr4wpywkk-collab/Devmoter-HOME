@@ -48,7 +48,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
     scans.extend(supply::scan(&root, &state_dir(), now_ms()));
     scans.extend(dsa_rules::scan(&state_dir(), now_ms()));
-    scans.push(artifacts::scan(&state_dir()));
+    scans.extend(artifacts::scan_each(&state_dir()));
     let hermes = std::env::var_os("HERMES_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".hermes"));
     let owner_token = std::fs::read_to_string(state_dir().join("api-token")).ok();
     scans.push(secret_rules::ai_context(
