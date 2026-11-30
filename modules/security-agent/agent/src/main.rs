@@ -9,7 +9,7 @@
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
+use devmoter_security::{defense_cli, dsa_rules, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -45,6 +45,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     ];
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
     scans.extend(supply::scan(&root, &state_dir(), now_ms()));
+    scans.extend(dsa_rules::scan(&state_dir(), now_ms()));
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),

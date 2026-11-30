@@ -241,5 +241,14 @@ the inventory, `supply sbom [--out FILE]` writes a CycloneDX 1.5 SBOM (purl, SHA
 from the lockfile, license expression) and `supply diff` shows what was added or removed
 since the last approval. Nothing is fetched or sent.
 
+## DevMoter rules over permissions and the audit log
+
+`scan` reads `permissions.json` and the audit log (read-only) and adds two results:
+
+- `dsa_rule.permissions`: an AI principal that issued its own grant (`devmoter.agent_self_permission_change`), holds authority another agent did not delegate (`devmoter.agent_takes_other_agent_permission`), reaches another module (`devmoter.cross_module_access`), and MCP servers that can grant/revoke/delegate or issued a grant (`devmoter.mcp_permission_boundary`).
+- `dsa_rule.audit`: AI principals that changed or tried to change a defense (countermeasures, permissions, policies, rules, supply-chain approvals, isolation, backups) (`devmoter.ai_defense_rule_change`), MCP servers refused at the boundary, and one approval used for several operations or more than once (`devmoter.approval_mismatch`). Repeats collapse into one finding per actor and operation.
+
+No store or log yet → `not_scanned`; an unreadable store or an audit chain that does not verify → `failed`.
+
 ## Not done yet (later phases)
 Sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.
