@@ -218,6 +218,113 @@ pub fn crowdsec(runner: &dyn Runner, root: &Path) -> ScanResult {
     }
 }
 
+const CROWDSEC_CONFIG: &str = "local crowdsec config";
+
+/// Looks up a `cscli config show -o json` key, which is the Go field name;
+/// the YAML name is accepted too.
+fn cs_key<'a>(v: &'a Value, go: &str, yaml: &str) -> &'a Value {
+    if v.get(go).is_some() {
+        &v[go]
+    } else {
+        &v[yaml]
+    }
+}
+
+fn cs_finding(rule: &str, severity: Severity, message: &str) -> Finding {
+    let rule_id = format!("crowdsec.{rule}");
+    Finding {
+        fingerprint: fingerprint(&rule_id, CROWDSEC_CONFIG, ""),
+        rule_id,
+        source: "crowdsec".into(),
+        severity,
+        target: CROWDSEC_CONFIG.into(),
+        line: None,
+        message: message.into(),
+    }
+}
+
+/// Console options enabled in `console.yaml`; a missing file means CrowdSec's
+/// defaults (custom and tainted scenarios shared).
+fn console_options(console_yaml: Option<&str>) -> Vec<&'static str> {
+    let Some(text) = console_yaml else {
+        return vec!["share_custom", "share_tainted"];
+    };
+    ["share_custom", "share_tainted", "share_manual_decisions", "share_context"]
+        .into_iter()
+        .filter(|opt| {
+            text.lines().any(|l| {
+                let l = l.split('#').next().unwrap_or("").trim();
+                l.split_once(':')
+                    .is_some_and(|(k, v)| k.trim() == *opt && v.trim().eq_ignore_ascii_case("true"))
+            })
+        })
+        .collect()
+}
+
+/// Checks that CrowdSec stays local-only: no Central API credentials (which
+/// console enrolment needs), no signal sharing, no community or console
+/// blocklists, no console sharing. Unset CAPI switches default to on.
+pub fn check_crowdsec_config(config_json: &str, console_yaml: Option<&str>) -> Result<Vec<Finding>, String> {
+    let cfg: Value = serde_json::from_str(config_json.trim()).map_err(|e| e.to_string())?;
+    let server = cs_key(cs_key(&cfg, "API", "api"), "Server", "server");
+    if server.is_null() {
+        return Ok(vec![]);
+    }
+    let online = cs_key(server, "OnlineClient", "online_client");
+    let creds = cs_key(online, "CredentialsFilePath", "credentials_path").as_str().unwrap_or("");
+    if online.is_null() || creds.trim().is_empty() {
+        return Ok(vec![]);
+    }
+    let on = |v: &Value| v.as_bool().unwrap_or(true);
+    let pull = cs_key(online, "PullConfig", "pull");
+    let mut out = vec![cs_finding(
+        "central_api_enabled",
+        Severity::High,
+        "Central API (online_client) is configured; console enrolment is possible",
+    )];
+    if on(cs_key(online, "Sharing", "sharing")) {
+        out.push(cs_finding("signal_sharing", Severity::High, "alerts are shared with the Central API"));
+    }
+    if on(cs_key(pull, "Community", "community")) {
+        out.push(cs_finding("community_blocklist", Severity::Medium, "community blocklist is pulled"));
+    }
+    if on(cs_key(pull, "Blocklists", "blocklists")) {
+        out.push(cs_finding("external_blocklists", Severity::Medium, "console blocklists are pulled"));
+    }
+    let opts = console_options(console_yaml);
+    if !opts.is_empty() {
+        out.push(cs_finding(
+            "console_sharing",
+            Severity::High,
+            &format!("console sharing enabled: {}", opts.join(", ")),
+        ));
+    }
+    Ok(out)
+}
+
+/// Reads the local CrowdSec configuration through `cscli config show` (no
+/// network call) and reports anything that is not local-only.
+pub fn crowdsec_local_only(runner: &dyn Runner, root: &Path) -> ScanResult {
+    let Some(bin) = runner.find("cscli") else {
+        return ScanResult::not_scanned("crowdsec", CROWDSEC_CONFIG, "cscli not installed");
+    };
+    let out = match runner.run(&bin, &["config", "show", "-o", "json"], root) {
+        Ok(out) if out.status.success() => out,
+        Ok(_) => return ScanResult::failed("crowdsec", CROWDSEC_CONFIG, "cscli could not read its config"),
+        Err(e) => return ScanResult::failed("crowdsec", CROWDSEC_CONFIG, &e.to_string()),
+    };
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let console_path = serde_json::from_str::<Value>(stdout.trim()).ok().and_then(|cfg| {
+        let server = cs_key(cs_key(&cfg, "API", "api"), "Server", "server");
+        cs_key(server, "ConsoleConfigPath", "console_path").as_str().map(PathBuf::from)
+    });
+    let console = console_path.and_then(|p| std::fs::read_to_string(p).ok());
+    match check_crowdsec_config(&stdout, console.as_deref()) {
+        Ok(f) => ScanResult::scanned("crowdsec", CROWDSEC_CONFIG, f, None),
+        Err(_) => ScanResult::failed("crowdsec", CROWDSEC_CONFIG, "unreadable cscli config"),
+    }
+}
+
 /// DevMoter rules that need only git and the OS.
 pub fn devmoter_rules(runner: &dyn Runner, root: &Path, home_dirs: &[&str], listeners: Option<Vec<Listener>>) -> Vec<ScanResult> {
     let target = root.display().to_string();

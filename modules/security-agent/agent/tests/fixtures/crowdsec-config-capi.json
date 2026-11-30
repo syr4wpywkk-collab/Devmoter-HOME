@@ -1,0 +1,15 @@
+{
+  "Common": {"daemonize": true, "log_media": "file"},
+  "Cscli": {"output": "json"},
+  "API": {
+    "Client": {"InsecureSkipVerify": false, "CredentialsFilePath": "/etc/crowdsec/local_api_credentials.yaml", "Credentials": {"url": "http://127.0.0.1:8080/", "login": "localhost"}},
+    "Server": {
+      "Enable": true,
+      "ListenURI": "127.0.0.1:8080",
+      "OnlineClient": {"CredentialsFilePath": "/etc/crowdsec/online_api_credentials.yaml", "Credentials": null, "PullConfig": {"Community": null, "Blocklists": null}, "Sharing": null},
+      "ConsoleConfigPath": "/nonexistent/crowdsec/console.yaml",
+      "ConsoleConfig": null
+    },
+    "CTI": null
+  }
+}
