@@ -233,11 +233,17 @@ pub fn incident(args: &[String]) -> Result<(), String> {
             let report = inc.report(&measures_for(&id));
             match flag(args, "--out") {
                 Some(out) => {
+                    use std::io::Write;
+                    use std::os::unix::fs::OpenOptionsExt;
                     let out = PathBuf::from(out);
-                    if out.exists() {
-                        return Err(format!("{} exists; reports never overwrite files", out.display()));
-                    }
-                    write_private(&out, report.as_bytes(), 0o600)?;
+                    // create_new is O_EXCL: it also refuses an existing or dangling symlink.
+                    let mut f = std::fs::OpenOptions::new()
+                        .write(true)
+                        .create_new(true)
+                        .mode(0o600)
+                        .open(&out)
+                        .map_err(|e| format!("{}: {e}; reports never overwrite files", out.display()))?;
+                    f.write_all(report.as_bytes()).map_err(|e| e.to_string())?;
                     println!("{}", out.display());
                 }
                 None => print!("{report}"),

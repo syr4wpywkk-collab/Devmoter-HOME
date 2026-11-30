@@ -170,6 +170,10 @@ fn incidents_close_only_after_an_approved_resolution_and_report_it() {
         assert!(report.contains(want), "{want} missing from:\n{report}");
     }
     assert!(fails(&cli(&dir, &["incident", "report", "--id", &inc, "--out", out.to_str().unwrap()])).contains("never overwrite"));
+    let dangling = dir.join("dangling.md");
+    std::os::unix::fs::symlink(dir.join("nowhere"), &dangling).unwrap();
+    assert!(fails(&cli(&dir, &["incident", "report", "--id", &inc, "--out", dangling.to_str().unwrap()])).contains("never overwrite"));
+    assert!(!dir.join("nowhere").exists(), "a dangling symlink is not followed");
     ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", "recovered"]));
     ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", "closed"]));
     std::fs::remove_dir_all(dir).unwrap();
