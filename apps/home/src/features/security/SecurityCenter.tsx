@@ -167,11 +167,19 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
         {rotate ? <StatusBadge tone="warning" label={t("securityCenter.keyRotate")} /> : null}
         {test && !rotate ? <StatusBadge tone="warning" label={t("securityCenter.keyTest")} /> : null}
       </li>
-      {recovery.keysActive === 0 || rotate || test ? (
+      {recovery.keysActive === 0 ? (
         <li>
-          <code>{recovery.keysActive === 0 ? "devmoter-recovery key init" : rotate ? "devmoter-recovery key rotate" : "devmoter-recovery key test"}</code>
+          <code>devmoter-recovery key init</code>
         </li>
       ) : null}
+      {recovery.keys
+        .filter((k) => k.rotationDue || k.testDue)
+        .map((k) => (
+          <li key={k.id}>
+            <span>{t(k.rotationDue ? "securityCenter.keyRotateHint" : "securityCenter.keyTestHint", { id: k.id })}</span>
+            <code>{k.rotationDue ? "devmoter-recovery key rotate" : "devmoter-recovery key test"}</code>
+          </li>
+        ))}
       <li>
         <span>{t("securityCenter.backupEngine")}</span>
         <StatusBadge tone={recovery.backupEngine ? "success" : "muted"} label={recovery.backupEngine ? t("common.present") : t("common.absent")} />
@@ -201,7 +209,12 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
               count: recovery.incidentsUnresolved
             })}
           </span>
-          <code>devmoter-security incident resolve</code>
+          <code>devmoter-security incident list</code>
+        </li>
+      ) : null}
+      {recovery.incidentsUnresolved > 0 ? (
+        <li>
+          <code>devmoter-security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
         </li>
       ) : null}
     </>
