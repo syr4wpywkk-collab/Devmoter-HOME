@@ -11,7 +11,7 @@ use dsa_core::identity::Session;
 use dsa_core::vault::{Unlocked, VaultFile};
 use dsa_core::Principal;
 use serde_json::{json, Value};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Mutex, MutexGuard};
 use zeroize::Zeroizing;
 
@@ -27,6 +27,8 @@ pub struct Held {
     pub generation: u32,
     pub last_used: u64,
     pub idle_ms: u64,
+    pub vault: PathBuf,
+    pub store: PathBuf,
 }
 
 #[derive(Default)]
@@ -60,10 +62,22 @@ fn expired(h: &Held, now: u64) -> bool {
     now.saturating_sub(h.last_used) > h.idle_ms || h.unlocked.is_locked(now)
 }
 
-/// Drops the key once idle; called by every vault request and the auto-lock timer.
+/// The unlocking session is still live and the key on disk is still the one held.
+fn still_valid(h: &Held, now: u64) -> bool {
+    let generation_ok = VaultFile::load(&h.vault).is_ok_and(|f| f.key_generation == h.generation);
+    let session_ok = crate::identity::IdentityStore::load(&h.store).is_ok_and(|st| {
+        st.registry
+            .sessions()
+            .any(|x| x.id == h.session && x.revoked_at.is_none() && now < x.expires_at)
+    });
+    generation_ok && session_ok
+}
+
+/// Drops the key once idle, once its session ended or once the key was rotated;
+/// called by every vault request and the auto-lock timer.
 pub fn auto_lock(now: u64) -> bool {
     let mut s = state();
-    if s.held.as_ref().is_some_and(|h| expired(h, now)) {
+    if s.held.as_ref().is_some_and(|h| expired(h, now) || !still_valid(h, now)) {
         s.held = None;
         return true;
     }
@@ -129,7 +143,7 @@ fn status_view(path: &Path, now: u64) -> Value {
 }
 
 /// Returns the response and an audit `(operation, outcome-allowed, result)`.
-pub fn handle(path: &Path, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
+pub fn handle(path: &Path, store: &Path, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
     match (method, route) {
         ("GET", "/v1/vault/status") => (respond(200, status_view(path, now)), None),
         ("POST", "/v1/vault/lock") => {
@@ -165,6 +179,8 @@ pub fn handle(path: &Path, me: &Session, method: &str, route: &str, body: &Value
                         generation: file.key_generation,
                         last_used: now,
                         idle_ms: idle_ms(),
+                        vault: path.to_path_buf(),
+                        store: store.to_path_buf(),
                     });
                     drop(s);
                     (respond(200, status_view(path, now)), Some(("vault_unlock", true, "unlocked".into())))

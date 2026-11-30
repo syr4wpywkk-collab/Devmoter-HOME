@@ -135,11 +135,16 @@ fn the_vault_unlocks_for_a_session_and_locks_itself() {
     v2.rotate_data_key(&mut u2, VAULT_PASS.as_bytes(), t + 11).unwrap();
     drop(u2);
     v2.save(&e.vault).unwrap();
-    assert!(
-        vault_api::with_unlocked(&e.vault, t + 12, |_, _| ()).is_none(),
-        "the key was rotated underneath"
-    );
+    assert!(vault_api::auto_lock(t + 12), "the key was rotated underneath");
     assert!(e.locked(&token, t + 13));
+
+    let other = e.login(t + 14);
+    e.unlock(&other, VAULT_PASS, t + 15);
+    let (_, me) = e.call("GET", "/v1/auth/session", Some(&other), "", t + 16);
+    let id = me["session"]["id"].as_str().unwrap().to_string();
+    let body = json!({ "id": id }).to_string();
+    assert_eq!(e.call("POST", "/v1/auth/revoke", Some(&token), &body, t + 17).0, 200);
+    assert!(vault_api::auto_lock(t + 18), "the unlocking session was revoked elsewhere");
 
     e.unlock(&token, VAULT_PASS, t + 20);
     let mut st = DefenseState::default();

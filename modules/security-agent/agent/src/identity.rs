@@ -296,7 +296,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
     let mine = |s: &&Session| s.principal == me.principal;
     if path.starts_with("/v1/vault/") {
         let vault = paths.store.with_file_name("vault.json");
-        let (r, event) = crate::vault_api::handle(&vault, me, method, path, body, now);
+        let (r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, now);
         if let Some((op, ok, result)) = event {
             audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
         }
