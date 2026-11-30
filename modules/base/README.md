@@ -57,6 +57,8 @@ API キー（`npm run keys -- create <名前>`）と操作監査ログ（`npm ru
 
 `DEVMOTER_SECURITY_AGENT_URL` と `DEVMOTER_SECURITY_AGENT_TOKEN_FILE` を設定すると、DevMoter Security Agent の対処（安全モードなど）が有効な間はクエリとコマンドを拒否します（Agent に届かないときは、読み取り専用の SQLite・DuckDB・Valkey 以外を拒否）。詳細は `docs/api/v1.md` の「Security Agent 連携」。
 
+HOME 統合向けには `/v1/integration/health`、`/v1/integration/readiness`、`/v1/integration/capabilities` を返します。モジュール manifest は `devmoter.module.json` です。共有データ基盤の永続化・版管理・同時書き込み整合性・バックアップ/復旧は実装されていますが、cross-product の project/session/memory 契約は Integration Core で未確定のため `not-integrated` として扱います（`docs/integration-contract-requirements.md`）。
+
 ## エンジンのビルド
 
 4エンジンは、固定した上流コミットのソースから `build/<アーキテクチャ>/<エンジン>/` にビルドします。`engines/` には何も書き込みません。

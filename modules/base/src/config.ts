@@ -9,7 +9,8 @@
 //     { "name": "cache", "engine": "valkey", "socketPath": "/run/valkey/valkey.sock", "db": 0 }
 //   ],
 //   "auth": { "keysFile": "data/api-keys.json" },
-//   "audit": { "file": "data/audit.log" }
+//   "audit": { "file": "data/audit.log" },
+//   "data": { "file": "data/shared.sqlite", "backupDir": "data/backups" }
 // }
 //
 // Relative file paths are resolved against the directory of the configuration file.
@@ -72,6 +73,8 @@ export interface Config {
   auth?: { keysFile: string };
   /** Requests and key changes are recorded when set. */
   audit?: { file: string };
+  /** Validated shared product data is served when set. */
+  data?: { file: string; backupDir: string };
 }
 
 export class ConfigError extends Error {
@@ -105,7 +108,7 @@ export function loopbackAddress(host: string): string {
 
 export function parseConfig(value: unknown, baseDir: string, configFile?: string): Config {
   if (!isRecord(value)) throw new ConfigError('the configuration must be a JSON object');
-  onlyKeys(value, ['server', 'databases', 'auth', 'audit'], 'configuration');
+  onlyKeys(value, ['server', 'databases', 'auth', 'audit', 'data'], 'configuration');
 
   const server = value.server ?? {};
   if (!isRecord(server)) throw new ConfigError('server: must be an object');
@@ -193,6 +196,16 @@ export function parseConfig(value: unknown, baseDir: string, configFile?: string
   };
   const keysFile = fileSetting('auth', 'keysFile');
   const auditFile = fileSetting('audit', 'file');
+  let data: { file: string; backupDir: string } | undefined;
+  if (value.data !== undefined) {
+    if (!isRecord(value.data)) throw new ConfigError('data: must be an object');
+    onlyKeys(value.data, ['file', 'backupDir'], 'data');
+    const file = value.data.file;
+    const backupDir = value.data.backupDir;
+    if (typeof file !== 'string' || file === '' || file.includes('\0')) throw new ConfigError('data.file: must be a file path');
+    if (typeof backupDir !== 'string' || backupDir === '' || backupDir.includes('\0')) throw new ConfigError('data.backupDir: must be a directory path');
+    data = { file: path.resolve(baseDir, file), backupDir: path.resolve(baseDir, backupDir) };
+  }
   // Each of these files has one writer with its own format; two settings naming one file would have one destroy the other.
   const used = new Map<string, string>();
   const claim = (file: string | undefined, setting: string) => {
@@ -205,7 +218,14 @@ export function parseConfig(value: unknown, baseDir: string, configFile?: string
   databases.forEach((database, index) => claim('file' in database ? database.file : undefined, `databases[${index}].file`));
   claim(keysFile, 'auth.keysFile');
   claim(auditFile, 'audit.file');
-  return { server: { host, port }, databases, ...(keysFile === undefined ? {} : { auth: { keysFile } }), ...(auditFile === undefined ? {} : { audit: { file: auditFile } }) };
+  claim(data?.file, 'data.file');
+  return {
+    server: { host, port },
+    databases,
+    ...(keysFile === undefined ? {} : { auth: { keysFile } }),
+    ...(auditFile === undefined ? {} : { audit: { file: auditFile } }),
+    ...(data === undefined ? {} : { data }),
+  };
 }
 
 export async function loadConfig(file: string): Promise<Config> {

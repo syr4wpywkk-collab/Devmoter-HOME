@@ -21,7 +21,11 @@ import { commandOperation, sqlOperation, type AuditEvent, type AuditLog } from '
 import type { KeyStore } from '../auth/keys.ts';
 import type { Logger } from '../logging/logger.ts';
 import type { DefenseGate } from '../security/defense.ts';
+import { routeData } from '../data/http.ts';
+import type { DataService } from '../data/service.ts';
+import { DataStoreError } from '../data/store.ts';
 import { EngineError, type Adapter, type CommandArg, type EngineErrorCode, type EngineName, type QueryParam } from '../engines/types.ts';
+import { integrationCapabilitiesReport, integrationHealthReport, integrationReadinessReport } from '../integration/reports.ts';
 
 export interface Database {
   name: string;
@@ -40,6 +44,10 @@ export interface ApiOptions {
   auth?: Pick<KeyStore, 'verify'>;
   /** When set, every request except /v1/health is recorded. */
   audit?: AuditLog;
+  /** Validated shared product-data service; when absent /v1/data reports that it is not configured. */
+  data?: DataService;
+  /** Body limit for the product-data API; the database query API keeps maxBodyBytes. */
+  maxDataBodyBytes?: number;
   /**
    * When set, queries and commands are refused while a Security Agent countermeasure blocks them.
    * Read-only SQLite, DuckDB and Valkey databases are checked as reads; everything else (PostgreSQL's
@@ -54,7 +62,7 @@ export const DEFENSE_PRINCIPAL = 'service:base';
 export const DEFAULT_MAX_BODY_BYTES = 1024 * 1024;
 export const DEFAULT_MAX_CONCURRENT_QUERIES = 8;
 
-class HttpError extends Error {
+export class HttpError extends Error {
   readonly status: number;
   readonly code: string;
   readonly headers: Record<string, string>;
@@ -100,7 +108,7 @@ function exactIntegersOnly(_key: string, value: unknown, context?: { source?: st
   return value;
 }
 
-async function readJsonBody(request: http.IncomingMessage, maxBytes: number): Promise<unknown> {
+export async function readJsonBody(request: http.IncomingMessage, maxBytes: number): Promise<unknown> {
   const type = (request.headers['content-type'] ?? '').split(';')[0]?.trim().toLowerCase();
   if (type !== 'application/json') throw new HttpError(415, 'unsupported_media_type', 'the request body must be application/json');
   if (Number(request.headers['content-length'] ?? 0) > maxBytes) throw new HttpError(413, 'body_too_large', `the request body is larger than ${maxBytes} bytes`);
@@ -143,6 +151,7 @@ function parseCommandBody(body: unknown): { command: CommandArg[]; timeoutMs: nu
 export function createApiServer(options: ApiOptions): http.Server {
   const databases = new Map(options.databases.map((database) => [database.name, database]));
   const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
+  const maxDataBodyBytes = options.maxDataBodyBytes ?? 4 * 1024 * 1024;
   const maxConcurrentQueries = options.maxConcurrentQueries ?? DEFAULT_MAX_CONCURRENT_QUERIES;
   let runningQueries = 0;
 
@@ -182,7 +191,8 @@ export function createApiServer(options: ApiOptions): http.Server {
       throw new HttpError(403, 'cross_origin_forbidden', 'requests from web pages are not accepted');
     }
 
-    const pathname = (request.url ?? '/').split('?')[0] ?? '/';
+    const url = new URL(request.url ?? '/', 'http://localhost');
+    const pathname = url.pathname;
     const segments = pathname.split('/').slice(1);
     const allow = (...methods: string[]) => {
       if (!methods.includes(request.method ?? '')) {
@@ -194,6 +204,23 @@ export function createApiServer(options: ApiOptions): http.Server {
       log.route = 'health';
       allow('GET');
       return { status: 'ok' };
+    }
+    if (pathname === '/v1/integration/health') {
+      log.route = 'integration.health';
+      allow('GET');
+      return integrationHealthReport();
+    }
+    if (pathname === '/v1/integration/readiness') {
+      log.route = 'integration.readiness';
+      allow('GET');
+      const readiness = await integrationReadinessReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined });
+      if (!readiness.ready) reply.status = 503;
+      return readiness.report;
+    }
+    if (pathname === '/v1/integration/capabilities') {
+      log.route = 'integration.capabilities';
+      allow('GET');
+      return integrationCapabilitiesReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined });
     }
     await authenticate(request, log);
     if (pathname === '/v1/health/engines') {
@@ -215,6 +242,31 @@ export function createApiServer(options: ApiOptions): http.Server {
       log.route = 'databases.list';
       allow('GET');
       return { databases: [...databases.values()].map(describe) };
+    }
+    if (segments[0] === 'v1' && segments[1] === 'data') {
+      if (!options.data) throw new HttpError(503, 'data_store_not_configured', 'the shared data store is not configured');
+      if (options.defense) {
+        const reads = request.method === 'GET' || request.method === 'HEAD';
+        const decision = await options.defense.check(DEFENSE_PRINCIPAL, reads ? 'read' : 'mutation');
+        if (!decision.allowed) {
+          log.defense = 'denied';
+          throw new HttpError(403, 'blocked_by_security_agent', `the DevMoter Security Agent blocked this operation: ${decision.reason}`);
+        }
+      }
+      const routed = await routeData(options.data, {
+        method: request.method ?? '',
+        segments,
+        query: url.searchParams,
+        readBody: (bytes) => readJsonBody(request, bytes),
+        assertMethod: allow,
+        setRoute: (routeName, operation) => {
+          log.route = routeName;
+          if (operation !== undefined) log.operation = operation;
+        },
+        maxBodyBytes: maxDataBodyBytes,
+      });
+      if (routed !== undefined && routed !== null) return routed;
+      if (routed === null) throw new HttpError(404, 'not_found', 'no such endpoint');
     }
     if (segments[0] === 'v1' && segments[1] === 'databases' && segments[2] !== undefined && segments.length === 3) {
       log.route = 'databases.get';
@@ -323,6 +375,7 @@ export function createApiServer(options: ApiOptions): http.Server {
         };
         if (error instanceof HttpError) return fail(error.status, error.code, error.message, error.headers);
         if (error instanceof EngineError) return fail(ENGINE_ERROR_STATUS[error.code], error.code, error.message);
+        if (error instanceof DataStoreError) return fail(error.status, error.code, error.message);
         options.logger.error('unhandled error in request', { requestId, err: error });
         return fail(500, 'internal_error', 'an internal error occurred');
       })
