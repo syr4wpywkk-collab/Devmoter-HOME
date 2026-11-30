@@ -422,9 +422,13 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         Some("init" | "passwd") => Some(crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?),
         _ => None,
     };
-    let _guard = lock(&path);
+    let mut guard = Some(lock(&path));
     let now = dsa_core::crypto::now_ms();
     let mut store = IdentityStore::load(&path)?;
+    if matches!(sub, Some("users" | "sessions" | "activity")) {
+        // Read-only: release before printing, so a stalled pager cannot hold up the API.
+        guard.take();
+    }
     let user = flag(args, "--user");
     let audit_dir = crate::state_dir().join("audit");
     let paths = AuthPaths {
