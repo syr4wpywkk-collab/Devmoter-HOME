@@ -81,19 +81,6 @@ rule:
                     any:
                       - kind: identifier
                       - kind: member_expression
-                    regex: '(?i)(^|\.)token$'
-                - has:
-                    field: right
-                    any:
-                      - kind: identifier
-                      - kind: member_expression
-                    regex: '(?i)(^|\.)token$'
-            - all:
-                - has:
-                    field: left
-                    any:
-                      - kind: identifier
-                      - kind: member_expression
                     regex: '(?i)(secret|signature|hmac|digest|api_?key|password|(auth|access|bearer|refresh|api|csrf|session|expected|provided|device|admin)_?token)$'
                 - has:
                     field: right
