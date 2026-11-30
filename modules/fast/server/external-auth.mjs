@@ -36,7 +36,7 @@ function publicIdentity(identity) {
 }
 
 export class ExternalAuth {
-  constructor({ configDir, githubClientId = "", fetchImpl = globalThis.fetch, sessionTtlMs = OWNER_SESSION_DEFAULT_TTL_MS, publicOrigin = "", pairedDeviceActive = async () => false, pairedDeviceMatches = async () => false, verifySession = async () => false }) {
+  constructor({ configDir, githubClientId = "", fetchImpl = globalThis.fetch, sessionTtlMs = OWNER_SESSION_DEFAULT_TTL_MS, publicOrigin = "", pairedDeviceActive = async () => false, pairedDeviceMatches = async () => false, verifySession = async () => false, endSession = async () => {} }) {
     this.configDir = configDir;
     this.githubClientId = String(githubClientId || "").trim();
     this.fetchImpl = fetchImpl;
@@ -45,6 +45,7 @@ export class ExternalAuth {
     this.pairedDeviceMatches = pairedDeviceMatches;
     // Sessions opened with a Security Agent account live only while the Agent accepts them.
     this.verifySession = verifySession;
+    this.endSession = endSession;
     this.sessionTtlMs = sessionTtlMs;
     this.identities = createOwnerIdentityStore({ configDir });
     this.sessions = new OwnerSessionStore({ configDir, ttlMs: sessionTtlMs });
@@ -85,7 +86,12 @@ export class ExternalAuth {
     const result = await this.sessions.create({ ownerId: owner, host: this.host(req), identity: publicIdentity(identity), assurance });
     await this.recordSignIn().catch(() => {});
     // Rotation prevents retaining an old owner bearer after reauthentication.
-    const old = this.token(req); if (old) await this.sessions.revoke(old);
+    const old = this.token(req);
+    if (old) {
+      const previous = await this.sessions.get(old, this.host(req));
+      await this.sessions.revoke(old);
+      if (previous?.provider === "devmoter") await this.endSession(previous);
+    }
     return { ok: true, identity: result.session.identity, session: result.session, cookie: cookie(req, result.token, Math.floor(this.sessionTtlMs / 1000), this.publicOrigin) };
   }
   // Only a counter: decides when the login screen offers Passkey registration.

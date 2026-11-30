@@ -169,6 +169,7 @@ const externalAuth = new ExternalAuth({
   sessionTtlMs: AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
   pairedDeviceActive: id => systemFeatures.isDeviceActive(id),
   verifySession: async session => Boolean(await securityAgentGate?.signIn.verify(session.id)),
+  endSession: async session => securityAgentGate?.signIn.logout(session.id),
   pairedDeviceMatches: async (id, req) => (await systemFeatures.authenticate(req, { optional: true }))?.id === id
 });
 const oidcAuth = new OidcAuth({
@@ -1623,8 +1624,6 @@ async function externalAuthRoute(req, res, url) {
         json(res, reply.status, { error: reply.error }); return true;
       }
       const assurance = reply.mfa ? "mfa" : "password";
-      const previous = await externalAuth.session(req);
-      if (previous?.provider === "devmoter") await securityAgentGate.signIn.logout(previous.id);
       const result = await externalAuth.createSession(req, { provider: "devmoter", subject: reply.user, login: reply.user, name: reply.user }, { assurance });
       securityAgentGate.signIn.bind(result.session.id, reply);
       await auditSignInSuccess(req, "devmoter", assurance);

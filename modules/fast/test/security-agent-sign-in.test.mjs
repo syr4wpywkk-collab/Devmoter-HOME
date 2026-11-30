@@ -117,3 +117,18 @@ test("ExternalAuth accepts a devmoter session only while it verifies", async t =
   const plain = new ExternalAuth({ configDir: dir });
   assert.equal(await plain.session(withCookie), null, "no verifier: refused");
 });
+
+test("ExternalAuth ends the Agent session when another sign-in replaces a devmoter session", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-auth-agent-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const ended = [];
+  const auth = new ExternalAuth({ configDir: dir, verifySession: async () => true, endSession: async s => ended.push(s.id) });
+  const req = { headers: { host: "devmoter.test" }, socket: {} };
+  const first = await auth.createSession(req, { provider: "devmoter", subject: "owner", login: "owner", name: "owner" }, { assurance: "mfa" });
+  const token = /devmoter_session=([^;]+)/.exec(first.cookie)[1];
+  const withCookie = { headers: { host: "devmoter.test", cookie: `devmoter_session=${token}` }, socket: {} };
+  await auth.createSession(withCookie, { provider: "passkey", subject: "owner", login: "owner", name: "owner" }, { assurance: "mfa" });
+  assert.deepEqual(ended, [first.session.id]);
+  await auth.createSession(req, { provider: "passkey", subject: "owner", login: "owner", name: "owner" });
+  assert.equal(ended.length, 1, "only devmoter sessions");
+});
