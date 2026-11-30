@@ -1564,7 +1564,7 @@ async function authStatus(req) {
   return { ...base, authenticated: ownerAuthenticated && !stepUp, ownerAuthenticated, stepUpRequired: stepUp,
     mode: PASSKEY_REQUIRED ? "passkey-step-up" : "normal",
     localRecovery: localRecoveryStatus(req),
-    securityAgentSignIn: Boolean(securityAgentGate),
+    securityAgentSignIn: Boolean(securityAgentGate?.signIn.enabled),
     mobileQrLogin: MOBILE_QR_LOGIN,
     passkeySuggested: ownerAuthenticated && !stepUp && !pk.credentialCount && passkeyRegistrableHere(req, pk) && await externalAuth.signInCount() >= 2,
     providers: {
@@ -1615,7 +1615,7 @@ async function externalAuthRoute(req, res, url) {
       jsonWithCookie(res, 200, { ok: true, identity: result.identity }, result.cookie); return true;
     }
     if (req.method === "POST" && url.pathname === "/api/auth/agent/login") {
-      if (!securityAgentGate) throw Object.assign(new Error("DevMoter account sign-in is not configured"), { status: 404 });
+      if (!securityAgentGate?.signIn.enabled) throw Object.assign(new Error("DevMoter account sign-in is not configured"), { status: 404 });
       const payload = await readJson(req, 64 * 1024);
       const reply = await securityAgentGate.signIn.login({ user: payload?.user, password: payload?.password, code: payload?.code });
       if (!reply.ok) {

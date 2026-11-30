@@ -40,8 +40,11 @@ test("signs in with the service token, keeps the Agent token server-side, and re
     return [404, {}];
   });
   let clock = 0;
-  const s = createAgentSignIn({ url: a.url, token: TOKEN, recheckMs: 1000, now: () => clock });
+  const s = createAgentSignIn({ url: a.url, token: TOKEN, owner: "owner", recheckMs: 1000, now: () => clock });
 
+  assert.deepEqual(await s.login({ user: "guest", password: "pw", code: "123456" }), { ok: false, status: 401, error: "invalid-credentials" });
+  assert.equal(a.seen.length, 0, "other Agent users are refused before the Agent");
+  assert.equal(createAgentSignIn({ url: a.url, token: TOKEN }).enabled, false, "off until the owner's account is named");
   assert.deepEqual(await s.login({ user: "owner", password: "bad" }), { ok: false, status: 401, error: "invalid-credentials" });
   assert.deepEqual(await s.login({ user: "owner", password: "pw" }), { ok: false, status: 401, error: "mfa-required" });
   const r = await s.login({ user: "owner", password: "pw", code: "123456" });
@@ -70,15 +73,15 @@ test("signs in with the service token, keeps the Agent token server-side, and re
 });
 
 test("an unreachable or misconfigured Agent fails closed", async t => {
-  const down = createAgentSignIn({ url: "http://127.0.0.1:9", token: TOKEN, timeoutMs: 500 });
+  const down = createAgentSignIn({ url: "http://127.0.0.1:9", token: TOKEN, owner: "o", timeoutMs: 500 });
   assert.deepEqual(await down.login({ user: "o", password: "p" }), { ok: false, status: 503, error: "security-agent-unavailable" });
-  const remote = createAgentSignIn({ url: "http://example.com", token: TOKEN });
+  const remote = createAgentSignIn({ url: "http://example.com", token: TOKEN, owner: "o" });
   assert.equal((await remote.login({ user: "o", password: "p" })).status, 503, "loopback only");
 
   let up = true;
   const a = await agent(t, req => (req.url === "/v1/auth/session" ? (up ? [200, {}] : [503, { error: "x" }]) : [200, { token: "t", session: {} }]));
   let clock = 0;
-  const s = createAgentSignIn({ url: a.url, token: TOKEN, recheckMs: 10, now: () => clock });
+  const s = createAgentSignIn({ url: a.url, token: TOKEN, owner: "o", recheckMs: 10, now: () => clock });
   s.bind("id", await s.login({ user: "o", password: "p" }));
   up = false;
   clock = 100;
@@ -90,7 +93,7 @@ test("an unreachable or misconfigured Agent fails closed", async t => {
 
 test("logout and logoutExcept end the Agent sessions", async t => {
   const a = await agent(t, req => (req.url === "/v1/auth/login" ? [200, { token: `t${Math.random()}`, session: {} }] : [200, {}]));
-  const s = createAgentSignIn({ url: a.url, token: TOKEN });
+  const s = createAgentSignIn({ url: a.url, token: TOKEN, owner: "o" });
   for (const id of ["a", "b", "c"]) s.bind(id, await s.login({ user: "o", password: "p" }));
   await s.logoutExcept("a");
   assert.equal(a.seen.filter(r => r.url === "/v1/auth/logout").length, 2);
