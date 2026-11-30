@@ -245,20 +245,35 @@ fn cs_finding(rule: &str, severity: Severity, message: &str) -> Finding {
 
 const CROWDSEC_CONSOLE_DEFAULT: &str = "/etc/crowdsec/console.yaml";
 
-/// Value of a top-level `key: value` line in a flat YAML file.
-fn yaml_value<'a>(text: &'a str, key: &str) -> Option<&'a str> {
+/// Value of a top-level key in a flat YAML file: block `key: value` lines,
+/// or a JSON object (YAML accepts both).
+fn yaml_value(text: &str, key: &str) -> Option<String> {
+    if let Ok(Value::Object(m)) = serde_json::from_str(text.trim()) {
+        return m.get(key).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
+    }
     text.lines().find_map(|l| {
         let l = l.split(" #").next().unwrap_or("");
         let (k, v) = l.split_once(':')?;
-        (k.trim() == key).then(|| v.trim().trim_matches(|c| c == '"' || c == '\''))
+        (k.trim().trim_matches(['"', '\'']) == key).then(|| v.trim().trim_matches(['"', '\'']).to_string())
     })
+}
+
+/// True when every line is blank, a comment or a plain `key: value`, so
+/// `yaml_value` reads the file fully.
+fn flat_yaml(text: &str) -> bool {
+    serde_json::from_str::<Value>(text.trim()).is_ok_and(|v| v.is_object())
+        || text.lines().all(|l| {
+            let l = l.split(" #").next().unwrap_or("").trim();
+            l.is_empty() || l.starts_with('#') || l.split_once(':').is_some_and(|(k, _)| !k.trim().is_empty() && !k.contains(['{', '[', ' ']))
+        })
 }
 
 /// CrowdSec only talks to the Central API once registered: an empty
 /// credentials file, or one without login and password, means it never
-/// starts the online client. An unreadable file counts as registered.
+/// starts the online client. An unreadable or unparsed file counts as
+/// registered.
 fn capi_registered(creds_yaml: Option<&str>) -> bool {
-    creds_yaml.is_none_or(|t| ["login", "password"].iter().all(|k| yaml_value(t, k).is_some_and(|v| !v.is_empty())))
+    creds_yaml.is_none_or(|t| !flat_yaml(t) || ["login", "password"].iter().all(|k| yaml_value(t, k).is_some_and(|v| !v.is_empty())))
 }
 
 /// Console options in effect; like CrowdSec, a missing file or key means

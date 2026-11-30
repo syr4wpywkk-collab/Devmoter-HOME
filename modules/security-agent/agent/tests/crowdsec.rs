@@ -114,7 +114,17 @@ fn unregistered_online_client_is_local_only() {
     for creds in ["", "url: https://api.crowdsec.net/\n", "login: m\npassword: \"\"\n"] {
         assert!(adapters::check_crowdsec_config(&capi, Some(creds), None).unwrap().is_empty(), "{creds:?}");
     }
+    for creds in [
+        r#"{"url": "https://api.crowdsec.net/", "login": "m", "password": "p"}"#,
+        "{login: m, password: p}",
+        "\"login\": m\n\"password\": p\n",
+    ] {
+        assert_eq!(adapters::check_crowdsec_config(&capi, Some(creds), None).unwrap().len(), 5, "{creds:?}");
+    }
     assert_eq!(adapters::check_crowdsec_config(&capi, None, None).unwrap().len(), 5);
+    let json_console = r#"{"share_custom": false, "share_tainted": false, "share_context": true}"#;
+    let ids = rules(&capi, Some(json_console));
+    assert!(ids.contains(&"crowdsec.console_sharing".to_string()), "{ids:?}");
 }
 
 #[test]
