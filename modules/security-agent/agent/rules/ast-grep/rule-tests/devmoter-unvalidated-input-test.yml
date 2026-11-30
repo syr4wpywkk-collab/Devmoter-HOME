@@ -4,7 +4,9 @@ valid:
   - "Object.assign({}, defaults, parsed)"
   - "const o = { ...defaults }"
   - "map[key] = value"
+  - "requestGateway(request.method, { session_id: id, ...request.params })"
 invalid:
+  - "const p = { ...request.body }"
   - "new RegExp(req.query.pattern)"
   - "Object.assign(user, req.body)"
   - "const u = { ...req.body, id }"

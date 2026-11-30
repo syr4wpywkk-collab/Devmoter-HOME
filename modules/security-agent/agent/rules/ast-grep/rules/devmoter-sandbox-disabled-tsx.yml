@@ -30,6 +30,17 @@ rule:
             - kind: string
             - kind: template_string
         - regex: '^["''`]--(no-sandbox|disable-setuid-sandbox|disable-web-security|disable-seccomp-filter-sandbox)["''`]$'
+        - not:
+            inside:
+              kind: binary_expression
+        - not:
+            inside:
+              kind: arguments
+              inside:
+                kind: call_expression
+                has:
+                  field: function
+                  regex: '\.(includes|indexOf|has|startsWith)$'
     - all:
         - kind: call_expression
         - has:

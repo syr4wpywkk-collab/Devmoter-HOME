@@ -3,7 +3,11 @@ valid:
   - "new BrowserWindow({ webPreferences: { sandbox: true, contextIsolation: true } })"
   - "const m = { security: { sandbox: 'required', webviewPrivilegedIpc: false, contentIsUntrusted: true } }"
   - "puppeteer.launch({ args: ['--headless'] })"
+  - "argv.some(arg => arg === '--no-sandbox')"
+  - "args.filter(arg => arg !== '--no-sandbox')"
+  - "process.argv.includes('--no-sandbox')"
 invalid:
+  - "args.push('--no-sandbox')"
   - "new BrowserWindow({ webPreferences: { sandbox: false } })"
   - "new BrowserWindow({ webPreferences: { nodeIntegration: true, contextIsolation: false } })"
   - "puppeteer.launch({ args: ['--no-sandbox'] })"

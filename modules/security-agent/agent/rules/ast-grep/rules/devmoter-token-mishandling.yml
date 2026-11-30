@@ -13,7 +13,15 @@ rule:
         - any:
             - kind: string
             - kind: template_string
-        - regex: '[?&](access_token|token|api_?key|apikey|session|secret|password)='
+        - any:
+            - all:
+                - kind: template_string
+                - regex: '[?&](access_token|token|api_?key|apikey|secret|password)=\$\{'
+            - all:
+                - kind: string
+                - regex: '[?&](access_token|token|api_?key|apikey|secret|password)=["'']$'
+                - inside:
+                    kind: binary_expression
     - all:
         - kind: call_expression
         - has:
@@ -73,7 +81,7 @@ rule:
                     any:
                       - kind: identifier
                       - kind: member_expression
-                    regex: '(?i)(token|secret|signature|hmac|digest|api_?key|password)$'
+                    regex: '(?i)(secret|signature|hmac|digest|api_?key|password|(auth|access|bearer|refresh|api|csrf|session|expected|provided|device|admin)_?token)$'
                 - has:
                     field: right
                     any:
@@ -87,7 +95,7 @@ rule:
                     any:
                       - kind: identifier
                       - kind: member_expression
-                    regex: '(?i)(token|secret|signature|hmac|digest|api_?key|password)$'
+                    regex: '(?i)(secret|signature|hmac|digest|api_?key|password|(auth|access|bearer|refresh|api|csrf|session|expected|provided|device|admin)_?token)$'
                 - has:
                     field: left
                     any:
@@ -104,7 +112,7 @@ rule:
             field: arguments
             has:
               nthChild: 1
-              regex: '(?i)(token|session|auth|sid)'
+              regex: '(?i)(token|session|auth|(^|[^a-z])sid([^a-z]|$))'
         - not:
             has:
               field: arguments
@@ -125,4 +133,4 @@ rule:
             regex: '^document\.cookie$'
         - has:
             field: right
-            regex: '(?i)(token|session|auth|sid)'
+            regex: '(?i)(token|session|auth|(^|[^a-z])sid([^a-z]|$))'

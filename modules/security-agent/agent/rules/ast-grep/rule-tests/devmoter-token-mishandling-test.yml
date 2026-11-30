@@ -7,7 +7,12 @@ valid:
   - "if (token === undefined) return"
   - "timingSafeEqual(a, b)"
   - "res.cookie('session', id, { httpOnly: true, secure: true })"
+  - "if (token !== pdfRenderToken) return"
+  - "throw new Error('open the URL with ?token= appended')"
+  - "api('/artifacts?session=' + encodeURIComponent(s))"
+  - "document.cookie = `${SIDEBAR_COOKIE_NAME}=${open}; path=/`"
 invalid:
+  - "document.cookie = `sid=${id}`"
   - "fetch(`${base}/api/items?token=${token}`)"
   - "const u = '/ws?access_token=' + t"
   - "jwt.sign(claims, key)"

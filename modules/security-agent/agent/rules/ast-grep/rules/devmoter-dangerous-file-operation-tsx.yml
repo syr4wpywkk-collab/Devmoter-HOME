@@ -19,11 +19,11 @@ rule:
             has:
               nthChild: 1
               any:
-              - regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+              - regex: '^(req\.(body|query|params|headers|url)|request\.(body|query|headers)|(ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url))'
               - has:
                   stopBy: end
                   kind: member_expression
-                  regex: '^(req|request|ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url)'
+                  regex: '^(req\.(body|query|params|headers|url)|request\.(body|query|headers)|(ctx\.request|ctx\.req|c\.req)\.(body|query|params|headers|url))'
     - all:
         - kind: call_expression
         - has:
