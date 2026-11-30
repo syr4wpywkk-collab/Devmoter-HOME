@@ -27,6 +27,7 @@ test("relays the agent decision as a 403 error", async t => {
   const gate = createDefenseGate({ url, token: TOKEN });
   await assert.rejects(assertDefenseAllows(gate, FAST_AGENT_PRINCIPAL, "tool_execution"), error => {
     assert.equal(error.statusCode, 403);
+    assert.equal(error.status, 403);
     assert.equal(error.code, "DEVMOTER_SECURITY_BLOCKED");
     assert.match(error.message, /stop_agent is active/);
     return true;

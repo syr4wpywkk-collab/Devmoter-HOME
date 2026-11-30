@@ -174,7 +174,10 @@ export function createAgentRunApi({
         send(
           res,
           Number(error?.status) || 400,
-          { error: error instanceof Error ? error.message : "Agent Run operation failed" }
+          {
+            error: error instanceof Error ? error.message : "Agent Run operation failed",
+            ...(error?.code === "DEVMOTER_SECURITY_BLOCKED" ? { code: error.code } : {})
+          }
         );
         return true;
       }

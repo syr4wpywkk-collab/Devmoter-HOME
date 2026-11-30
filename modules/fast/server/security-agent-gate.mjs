@@ -64,6 +64,7 @@ export async function assertDefenseAllows(gate, principal, op) {
   if (decision.allowed) return;
   const error = new Error(`The DevMoter Security Agent blocked this operation: ${decision.reason}`);
   error.statusCode = 403;
+  error.status = 403;
   error.code = "DEVMOTER_SECURITY_BLOCKED";
   throw error;
 }
