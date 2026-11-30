@@ -94,7 +94,7 @@ fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
 
 /// Returns the response and an audit event (operation, allowed, result).
 /// `first_account` is the earliest-created local account: the only one that may become owner.
-pub fn handle(store: &Path, first_account: Option<&str>, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
+pub fn handle(store: &Path, defense: &Path, first_account: Option<&str>, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
     if !me.principal.kind.is_human() {
         return (err(403, "human-session-required"), None);
     }
@@ -111,8 +111,13 @@ pub fn handle(store: &Path, first_account: Option<&str>, me: &Session, method: &
             return (err(503, "permissions-unavailable"), None);
         }
     }
-    if method == "POST" && route != "/v1/permissions/check" && !c.mfa {
-        return (err(403, "mfa-required"), None);
+    if method == "POST" && route != "/v1/permissions/check" {
+        if !c.mfa {
+            return (err(403, "mfa-required"), None);
+        }
+        if !dsa_core::defense::DefenseState::load(defense).check(&me.principal, dsa_core::defense::DefendedOp::Mutation).allowed {
+            return (err(423, "blocked-by-countermeasure"), Some(("permission_change", false, "blocked".into())));
+        }
     }
     match (method, route) {
         ("GET", "/v1/permissions") => (respond(200, view(&engine, now)), None),
