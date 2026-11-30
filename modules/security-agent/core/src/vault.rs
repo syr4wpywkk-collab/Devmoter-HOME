@@ -347,7 +347,7 @@ impl VaultFile {
 
     pub fn save(&self, path: &std::path::Path) -> std::io::Result<()> {
         use std::io::Write;
-        let dir = path.parent().unwrap_or(std::path::Path::new("."));
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(std::path::Path::new("."));
         std::fs::create_dir_all(dir)?;
         let tmp = dir.join(format!(
             ".vault.{}.tmp",

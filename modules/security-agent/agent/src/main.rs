@@ -3,10 +3,11 @@
 //!   serve [--host H] [--port N]  read-only posture API on loopback (default 127.0.0.1:8795)
 //!   status                       print the posture as JSON
 //!   vault ...                    local encrypted Vault (see `vault help`)
+//!   incident ... / counter ...   Incident Controller and countermeasures
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{home_dir, recovery_dir, server, state_dir, vault_cli};
+use devmoter_security::{defense_cli, home_dir, recovery_dir, server, state_dir, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -108,9 +109,12 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         Some("vault") => vault_cli::run(&args),
+        Some("incident") => defense_cli::incident(&args),
+        Some("counter") => defense_cli::counter(&args),
         _ => Err(format!(
-            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {}",
-            vault_cli::USAGE
+            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {}",
+            vault_cli::USAGE,
+            defense_cli::USAGE
         )),
     }
 }
