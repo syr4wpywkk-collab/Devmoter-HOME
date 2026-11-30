@@ -46,13 +46,14 @@ describe('Hermes Secret Broker env', () => {
     const slug = Object.keys(opts.leases)[0];
     const keyVar = HERMES_PROVIDERS[slug].keyVars[0];
     const auth = (rows: unknown[], providers: Record<string, unknown> = {}) => JSON.stringify({ credential_pool: { [slug]: rows }, providers });
-    const own = { source: `env:${keyVar}`, access_token: opts.token };
-    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([own])] }).ok).toBe(true);
+    // Hermes saves env rows without the value (secret_fingerprint only) and re-reads the variable.
+    const own = { source: `env:${keyVar}`, secret_fingerprint: 'sha256:0123456789abcdef' };
+    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([own, { source: `env:${keyVar}_2` }])] }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([]), JSON.stringify({ credential_pool: { other: [{ source: 'manual' }] } })] }).ok).toBe(true);
     for (const bad of [
       [auth([own, { source: 'manual', label: 'work' }])],
-      [auth([{ source: `env:${keyVar}`, access_token: 'sk-real' }])],
-      [auth([{ source: 'env:OTHER_KEY', access_token: opts.token }])],
+      [auth([{ source: 'env:OTHER_KEY' }])],
+      [auth([{ source: 'claude_code' }])],
       [auth([], { [slug]: { access_token: 'x' } })],
       ['{not json'],
     ]) {
@@ -60,7 +61,14 @@ describe('Hermes Secret Broker env', () => {
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.error).toContain(`hermes auth remove ${slug}`);
     }
-    expect(storedCredentials(auth([{ source: 'manual', label: 'work' }]), slug, keyVar, opts.token)).toEqual(['manual (work)']);
+    expect(storedCredentials(auth([{ source: 'manual', label: 'work' }]), slug, [keyVar])).toEqual(['manual (work)']);
+  });
+
+  it('drops numbered pool keys from the environment and refuses them in .env', () => {
+    const r = hermesBrokerEnv({ OPENAI_API_KEY_2: 'sk-real', OPENAI_API_KEY_X: 'keep' }, opts);
+    expect(r.ok && r.env.OPENAI_API_KEY_2).toBeUndefined();
+    expect(r.ok && r.env.OPENAI_API_KEY_X).toBe('keep');
+    expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: 'OPENAI_API_KEY_3=sk-real\n' }).ok).toBe(false);
   });
 
   it('parses lease specs and dotenv files', () => {
