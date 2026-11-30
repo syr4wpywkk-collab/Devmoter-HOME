@@ -266,7 +266,18 @@ pub fn counter(args: &[String]) -> Result<(), String> {
             let _lock = Lock::take()?;
             let mut state = DefenseState::load(&defense_path());
             // Revoke while the measure still applies: a token it blocked must not come back after release.
-            revoke_logins(&state).map_err(|e| format!("login sessions could not be revoked ({e}); fix identity.json before releasing"))?;
+            // Only a measure that refuses users' sign-in needs identity.json; others release even if it is damaged.
+            let affects_logins = state.active.iter().find(|a| a.id == id).is_some_and(|a| {
+                let who = a.target.clone().unwrap_or_else(|| dsa_core::model::Principal::user("any"));
+                let alone = DefenseState {
+                    active: vec![a.clone()],
+                    ..state.clone()
+                };
+                who.kind == dsa_core::model::PrincipalKind::User && !alone.check(&who, DefendedOp::Read).allowed
+            });
+            if affects_logins {
+                revoke_logins(&state).map_err(|e| format!("login sessions could not be revoked ({e}); fix identity.json before releasing"))?;
+            }
             let note = flag(args, "--note").unwrap_or_default();
             let m = state.release(&id, &operator(), true, &confirm, &note, now_ms()).map_err(|e| e.to_string())?;
             audit(
