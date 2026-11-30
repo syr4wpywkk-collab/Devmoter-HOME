@@ -135,6 +135,9 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
     let mut in_package = false;
     let mut header = false;
     let mut in_array = false;
+    let mut in_metadata = false;
+    // Lockfile v1 keeps checksums in `[metadata]`: `"checksum NAME VERSION (SOURCE)" = "HEX"`.
+    let mut v1_checksums: BTreeMap<(String, String), String> = BTreeMap::new();
     for (i, raw) in text.lines().enumerate() {
         let line = raw.trim();
         if in_array {
@@ -150,6 +153,7 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
         }
         if line.starts_with('[') {
             in_package = line == "[[package]]";
+            in_metadata = line == "[metadata]";
             if in_package {
                 tables.push(BTreeMap::new());
             }
@@ -163,6 +167,14 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
         if in_package {
             if let Some(v) = v.strip_prefix('"').and_then(|v| v.strip_suffix('"')) {
                 tables.last_mut().expect("in a package table").insert(k.trim().into(), v.into());
+            }
+        } else if in_metadata {
+            let key = k.trim().trim_matches('"');
+            if let (Some(rest), Some(sum)) = (key.strip_prefix("checksum "), v.strip_prefix('"').and_then(|v| v.strip_suffix('"'))) {
+                let mut parts = rest.split(' ');
+                if let (Some(name), Some(version)) = (parts.next(), parts.next()) {
+                    v1_checksums.insert((name.into(), version.into()), sum.into());
+                }
             }
         } else if tables.is_empty() && k.trim() == "version" && v.parse::<u32>().is_ok() {
             header = true;
@@ -186,7 +198,7 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
                 name: name.clone(),
                 version: version.clone(),
                 license: None,
-                integrity: t.get("checksum").cloned(),
+                integrity: t.get("checksum").or_else(|| v1_checksums.get(&(name.clone(), version.clone()))).cloned(),
                 lockfile: lockfile.into(),
                 dev: false,
             });

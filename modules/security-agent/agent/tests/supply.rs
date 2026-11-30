@@ -60,7 +60,10 @@ fn cargo_lock_lists_registry_crates_only() {
     assert_eq!(c[0].purl(), "pkg:cargo/serde@1.0.200");
     assert!(supply::parse_cargo_lock("x", "").is_err(), "empty");
     let v1 = "[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\n\n[metadata]\n\"checksum serde 1.0.0\" = \"ab\"\n";
-    assert_eq!(supply::parse_cargo_lock("x", v1).unwrap().len(), 1, "lockfile v1 has no header");
+    let v1 = v1.replace("\"ab\"", &format!("\"{}\"", "ab".repeat(32)));
+    let parsed = supply::parse_cargo_lock("x", &v1).unwrap();
+    assert_eq!(parsed.len(), 1, "lockfile v1 has no header");
+    assert_eq!(parsed[0].integrity.as_deref(), Some("ab".repeat(32).as_str()), "v1 checksum from [metadata]");
     let unclosed = CARGO_LOCK.replacen(" \"serde\",\n]", " \"serde\",", 1);
     assert!(
         supply::parse_cargo_lock("x", &unclosed).is_err(),
