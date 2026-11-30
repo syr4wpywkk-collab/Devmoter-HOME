@@ -23,7 +23,6 @@ pub const LOCKOUT_WINDOW_MS: u64 = 15 * 60 * 1000;
 const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 const KEEP_ENDED_MS: u64 = 30 * DAY_MS;
 const MAX_ACTIVITY: usize = 1000;
-const TOUCH_EVERY_MS: u64 = 60 * 1000;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UserRecord {
@@ -251,7 +250,6 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             let Some(token) = req.session else {
                 return err(401, "session-required");
             };
-            let previous = store.registry.peek(token).map(|s| s.last_seen);
             let session = match store.registry.validate(token, Domain::Normal, now) {
                 Ok(s) if store.users.contains_key(&s.principal.id) => s,
                 _ => return err(401, "session-invalid"),
@@ -267,9 +265,9 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                     return err(401, "session-invalid");
                 }
             }
-            let touched = previous.is_some_and(|p| now.saturating_sub(p) >= TOUCH_EVERY_MS);
+            // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
             let r = authed(paths, &mut store, &session, m, p, &body, now);
-            if (touched || r.1) && store.save(paths.store, now).is_err() {
+            if store.save(paths.store, now).is_err() {
                 return err(503, "identity-unavailable");
             }
             r.0
