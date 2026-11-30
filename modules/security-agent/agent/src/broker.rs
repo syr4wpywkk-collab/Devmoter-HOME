@@ -98,26 +98,30 @@ fn audit(dir: Option<&Path>, actor: &Principal, operation: &str, resource: &str,
     }
 }
 
-/// One left-to-right pass, longest value first: an inserted `[REDACTED]` is never matched again.
+/// Every occurrence of every value (overlapping ones too) is found in the original text and
+/// each covered run becomes one `[REDACTED]`, so no part of a value survives and an inserted
+/// marker is never matched again.
 fn redact_values(text: &str, values: &[&str]) -> String {
-    let mut vals: Vec<&str> = values.iter().copied().filter(|v| !v.is_empty()).collect();
-    vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
-    vals.dedup();
-    if vals.is_empty() {
-        return text.to_string();
+    let mut covered = vec![false; text.len()];
+    for v in values.iter().filter(|v| !v.is_empty()) {
+        let mut from = 0;
+        while let Some(i) = text[from..].find(v) {
+            let at = from + i;
+            covered[at..at + v.len()].iter_mut().for_each(|c| *c = true);
+            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
+        }
     }
     let mut out = String::with_capacity(text.len());
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        match vals.iter().find(|v| rest.starts_with(**v)) {
-            Some(v) => {
+    let mut in_run = false;
+    for (i, c) in text.char_indices() {
+        if covered[i] {
+            if !in_run {
                 out.push_str("[REDACTED]");
-                rest = &rest[v.len()..];
             }
-            None => {
-                out.push(c);
-                rest = &rest[c.len_utf8()..];
-            }
+            in_run = true;
+        } else {
+            out.push(c);
+            in_run = false;
         }
     }
     out
@@ -380,9 +384,12 @@ mod tests {
     use super::redact_values;
 
     #[test]
-    fn values_are_replaced_once_longest_first() {
+    fn values_are_replaced_once_and_overlaps_fully() {
         assert_eq!(redact_values("a R b", &["R", "R", "E"]), "a [REDACTED] b");
         assert_eq!(redact_values("xabcx", &["ab", "abc"]), "x[REDACTED]x");
+        assert_eq!(redact_values("-abcXYZ-", &["abcX", "cXYZ"]), "-[REDACTED]-");
+        assert_eq!(redact_values("aaa", &["aa"]), "[REDACTED]");
+        assert_eq!(redact_values("pw x pw", &["pw"]), "[REDACTED] x [REDACTED]");
         assert_eq!(redact_values("日本pw日本", &["pw"]), "日本[REDACTED]日本");
         assert_eq!(redact_values("keep", &[""]), "keep");
     }
