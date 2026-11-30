@@ -57,6 +57,10 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/passkeys/register/options") return reply(200, { publicKey: { challenge: "Y2g", user: { id: "dXNlcg" } } });
       if (url.pathname === "/v1/auth/passkeys/register") return reply(200, { passkey: { id: "cred2" } });
       if (url.pathname === "/v1/auth/passkeys/remove") return reply(200, { removed: 1, revoked: 2 });
+      if (url.pathname === "/v1/permissions") return reply(200, { grants: [{ id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false }, { nope: 1 }], findings: [{ kind: "non_expiring_ai_grant", severity: "medium", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }], graph: { nodes: [], edges: [] }, history: [{ at: 2, actor: { kind: "user", id: "owner" }, kind: "grant", grant_id: "g1" }] });
+      if (url.pathname === "/v1/permissions/grant") return reply(200, { grant: { id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false } });
+      if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
+      if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
       return reply(404, { error: "not-found" });
   }
 };
@@ -246,4 +250,39 @@ test("passkey sign-in sets the same cookies; passkey management is filtered and 
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/passkeys/register")!.body!), { id: "Y3JlZA", client_data: "Y2Q", attestation: "YXR0", name: "Phone" });
   const removed = await call("POST", `${P}/auth/passkeys/remove`, { cookie, body: JSON.stringify({ id: "cred1" }) });
   assert.deepEqual(removed.json, { removed: 1, revoked: 2 });
+});
+
+test("Permission Center data is filtered and changes are validated before they reach the agent", async () => {
+  assert.equal((await call("GET", `${P}/auth/permissions`)).status, 401);
+  const list = await call("GET", `${P}/auth/permissions`, { cookie });
+  assert.equal(list.status, 200);
+  assert.deepEqual(list.json.grants, [{
+    id: "g1", subject: "agent:fast/coder-1", effect: "allow", actions: ["read"], resource: "project:home in module fast", grantedBy: "user:owner",
+    parent: "", state: "active", delegable: false, createdAt: new Date(1).toISOString(), expiresAt: new Date(5).toISOString(), revokedAt: ""
+  }]);
+  assert.deepEqual(list.json.findings, [{ kind: "non_expiring_ai_grant", severity: "medium", grantId: "g1", subject: "agent:fast/coder-1" }]);
+  assert.equal((list.json.history as { actor: string }[])[0]!.actor, "user:owner");
+
+  const good = { subject: { kind: "agent", id: "fast/coder-1" }, actions: ["read"], resource: { kind: "project", id: "*" }, effect: "deny", ttlMs: 3600000 };
+  const granted = await call("POST", `${P}/auth/permissions/grant`, { cookie, body: JSON.stringify(good) });
+  assert.equal(granted.status, 200);
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/grant")!.body!), {
+    subject: good.subject, actions: ["read"], resource: good.resource, effect: "deny", ttl_ms: 3600000
+  });
+  for (const bad of [
+    { ...good, subject: { kind: "Agent!", id: "x" } },
+    { ...good, actions: ["read; drop"] },
+    { ...good, actions: [] },
+    { ...good, resource: { kind: "project", id: "a b" } },
+    { ...good, ttlMs: -1 }
+  ]) {
+    const before = seen.length;
+    assert.equal((await call("POST", `${P}/auth/permissions/grant`, { cookie, body: JSON.stringify(bad) })).status, 400);
+    assert.equal(seen.length, before, "rejected before the agent");
+  }
+  const revoked = await call("POST", `${P}/auth/permissions/revoke`, { cookie, body: JSON.stringify({ subject: good.subject }) });
+  assert.deepEqual(revoked.json, { revoked: 2 });
+  assert.equal((await call("POST", `${P}/auth/permissions/revoke`, { cookie, body: JSON.stringify({ id: "../x" }) })).status, 400);
+  const check = await call("POST", `${P}/auth/permissions/check`, { cookie, body: JSON.stringify({ subject: good.subject, action: "read", resource: good.resource }) });
+  assert.deepEqual(check.json, { allowed: false, reason: "no_matching_grant" });
 });

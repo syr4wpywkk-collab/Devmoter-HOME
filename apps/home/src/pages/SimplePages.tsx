@@ -7,6 +7,7 @@ import type { OverviewState } from "../hooks/useOverview.ts";
 import type { Preferences, ThemePreference } from "../hooks/preferences.ts";
 import type { HomeAuthStatus } from "@devmoter/contracts";
 import { AuthCenter } from "../features/auth/AuthCenter.tsx";
+import { PermissionCenter } from "../features/permissions/PermissionCenter.tsx";
 
 export function ProjectsPage() {
   const { t } = useI18n();
@@ -75,6 +76,7 @@ export function SettingsPage({ preferences, update, auth, onAuthChanged }: { pre
         <p className="dm-muted">{t("settings.storageNote")}</p>
       </div>
       {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
+      {auth?.session ? <PermissionCenter /> : null}
       <div className="dm-card">
         <h2>{t("settings.privacy")}</h2>
         <p>{t("settings.privacyBody")}</p>
