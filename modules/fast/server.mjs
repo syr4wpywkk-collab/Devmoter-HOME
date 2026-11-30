@@ -73,7 +73,7 @@ import { createStreamingBufferRedactor, createStreamingTextRedactor, redactLogTe
 import { QwenChatError, createQwenRunRegistry, handleQwenChatRequest, isQwenId, publicQwenChatError } from "./server/qwen-chat.mjs";
 import { installQwenProvider, listQwenModels, publicQwenModelError, publicQwenModelList, publicQwenPresets, resolveQwenModelSelection } from "./server/qwen-models.mjs";
 import { antigravityRemoteAction, integrationChildEnv, launchIntegration, listIntegrations, publicIntegrationError } from "./server/integrations.mjs";
-import { MULTI_API_PRESETS, assertVaultProviderDestination, createMultiApiStore, publicMultiApiProviders, runMultiApiChat, testMultiApiProvider } from "./server/multi-api.mjs";
+import { MULTI_API_PRESETS, assertVaultProviderDestination, createMultiApiStore, publicMultiApiProviders, runMultiApiChat, testMultiApiProvider, throughSecretBroker } from "./server/multi-api.mjs";
 import { createMultiApiAttachmentStore } from "./server/multi-api-attachments.mjs";
 import { createSecretStore } from "./server/secret-store.mjs";
 import { createSecretVaultApi } from "./server/secret-vault-api.mjs";
@@ -401,6 +401,7 @@ const prepareToolsAiChat = async (payload, identity) => {
       const resolved = await authorizeVaultProviderReference(identity.req, { ...selected, projectId: project.id }, { resolveValue: true });
       provider = { ...selected, apiKey: resolved.value, secretRef: "" };
     }
+    provider = throughSecretBroker(provider, securityAgentGate);
     if (!provider.apiKey) throw new Error("Planner providerのcredentialが未設定です。API Chat設定を確認してください。");
     const context = { project, hostId: (await hostRuntime.info()).id, deviceId: identity.deviceId,
       backend: "tools-ai-read", permissions: ["project-read", "host-observation"],
@@ -3175,6 +3176,16 @@ async function multiApiProviderTest(req, res) {
       });
       return;
     }
+    if (payload.credentialMode === "broker" || payload.brokerLeaseId) {
+      const brokerLeaseId = String(payload.brokerLeaseId || "").trim();
+      if (!brokerLeaseId) throw Object.assign(new Error("Secret Broker lease id is required"), { status: 400 });
+      const baseUrl = payload.baseUrl || MULTI_API_PRESETS.find(preset => preset.id === payload.presetId)?.baseUrl || "";
+      const brokered = throughSecretBroker({ ...payload, baseUrl, apiKey: "", brokerLeaseId }, securityAgentGate);
+      secrets.add(brokered.apiKey);
+      const result = await testMultiApiProvider({ ...payload, baseUrl: brokered.baseUrl, apiKey: brokered.apiKey, brokerLeaseId: "", secretRef: "", projectId: "" });
+      json(res, 200, { ...result, models: result.models.map(mask) });
+      return;
+    }
     const result = await testMultiApiProvider(payload);
     json(res, 200, {
       ...result,
@@ -3238,6 +3249,10 @@ async function multiApiChat(req, res) {
       providers = providers.map(provider => provider.id === selectedProvider.id
         ? { ...provider, apiKey: resolved.value, secretRef: "" }
         : provider);
+    }
+    if (selectedProvider?.brokerLeaseId) {
+      providers = providers.map(provider => provider.id === selectedProvider.id ? throughSecretBroker(provider, securityAgentGate) : provider);
+      secrets.add(providers.find(provider => provider.id === selectedProvider.id).apiKey);
     }
     const result = await runMultiApiChat(providers, payload, fetch, { attachmentStore: multiApiAttachments, signal: upstreamAbort.signal });
     json(res, 200, secrets.size > 0

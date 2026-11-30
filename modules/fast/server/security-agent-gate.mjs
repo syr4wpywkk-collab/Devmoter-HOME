@@ -15,6 +15,25 @@ export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
 
 export function createDefenseGate({ url, token, timeoutMs = 1500, fetchImpl = fetch }) {
   return {
+    /**
+     * Base URL and API key that send a provider's requests through the
+     * Agent's Secret Broker (`/v1/broker/forward/<lease>`); the key is FAST's
+     * service token, never the leased secret. `upstreamBaseUrl`'s path is kept.
+     */
+    forwardBase(leaseId, upstreamBaseUrl) {
+      let base;
+      let upstream;
+      try {
+        base = new URL(url);
+        upstream = new URL(upstreamBaseUrl);
+      } catch {
+        return { ok: false, error: "invalid url" };
+      }
+      if (base.protocol !== "http:" || !LOOPBACK.has(base.hostname)) return { ok: false, error: "the agent url must be loopback http" };
+      if (!token) return { ok: false, error: "no token" };
+      if (typeof leaseId !== "string" || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: "invalid lease id" };
+      return { ok: true, baseUrl: `${base.origin}/v1/broker/forward/${leaseId}${upstream.pathname.replace(/\/+$/, "")}`, apiKey: token };
+    },
     async check(principal, op) {
       const closed = why => ({ allowed: op === "read", reason: `the security agent is unavailable (${why})` });
       let target;
