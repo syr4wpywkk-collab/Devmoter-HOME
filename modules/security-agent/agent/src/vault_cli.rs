@@ -16,7 +16,7 @@ const DAY_MS: u64 = 24 * 60 * 60 * 1000;
 
 pub const USAGE: &str = "vault init | list | add --name N --category C [--generate] [--expires-days D] | reveal --id ID | revoke --id ID | rotate | passwd";
 
-fn path() -> PathBuf {
+pub fn path() -> PathBuf {
     state_dir().join("vault.json")
 }
 

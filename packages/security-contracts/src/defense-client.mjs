@@ -55,3 +55,51 @@ export async function checkOperation(config, principal, op, { timeoutMs = 1500, 
     return closed(error?.name === 'TimeoutError' ? 'timeout' : 'unreachable');
   }
 }
+
+async function brokerPost(config, path, body, { timeoutMs = 3000, fetchImpl = globalThis.fetch } = {}) {
+  if (!config) return { ok: false, error: 'security agent not configured' };
+  let base;
+  try {
+    base = new URL(config.url);
+  } catch {
+    return { ok: false, error: 'invalid url' };
+  }
+  if (base.protocol !== 'http:' || !LOOPBACK.has(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
+  if (!config.token) return { ok: false, error: 'no token' };
+  try {
+    const res = await fetchImpl(new URL(path, base), {
+      method: 'POST',
+      headers: { authorization: `Bearer ${config.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (text.length > 1024 * 1024) return { ok: false, error: 'oversized response' };
+    const json = JSON.parse(text);
+    return res.status === 200 ? { ok: true, body: json } : { ok: false, error: String(json?.error ?? `HTTP ${res.status}`) };
+  } catch (error) {
+    return { ok: false, error: error?.name === 'TimeoutError' ? 'timeout' : 'unreachable' };
+  }
+}
+
+/**
+ * Asks the Secret Broker for a leased secret to inject into one outgoing
+ * request or child process. Never log, persist or pass the value to a model.
+ * Resolves `{ ok, value?, error? }`; never throws.
+ */
+export async function useLeasedSecret(config, { leaseId, secretId, purpose, destination, operation }, options) {
+  const r = await brokerPost(config, '/v1/broker/use', { lease_id: leaseId, secret_id: secretId, purpose, destination, operation }, options);
+  if (!r.ok) return r;
+  return typeof r.body?.value === 'string' ? { ok: true, value: r.body.value } : { ok: false, error: 'malformed response' };
+}
+
+/**
+ * Scrubs text bound for an AI model (secret-shaped tokens and the values in
+ * the unlocked vault). Fails closed: `ok: false` means do not send the text.
+ */
+export async function redactForAi(config, text, options) {
+  const r = await brokerPost(config, '/v1/broker/redact', { text }, options);
+  if (!r.ok) return r;
+  return typeof r.body?.text === 'string' ? { ok: true, text: r.body.text, redacted: r.body.redacted === true } : { ok: false, error: 'malformed response' };
+}

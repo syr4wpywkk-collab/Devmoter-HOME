@@ -50,16 +50,24 @@ impl Destination {
         if authority.contains('@') || authority.is_empty() {
             return None;
         }
-        let (host, port) = match authority.rsplit_once(':') {
-            Some((h, p)) if !h.ends_with(']') || h.starts_with('[') => (h, p.parse().ok()?),
-            _ => (
-                authority,
-                match scheme {
-                    "https" => 443,
-                    "http" => 80,
-                    _ => return None,
-                },
-            ),
+        let default = || match scheme {
+            "https" => Some(443),
+            "http" => Some(80),
+            _ => None,
+        };
+        // `[v6]` or `[v6]:port`; otherwise the last ':' separates the port.
+        let (host, port) = if authority.starts_with('[') {
+            let end = authority.find(']')?;
+            let (h, rest) = authority.split_at(end + 1);
+            match rest {
+                "" => (h, default()?),
+                r => (h, r.strip_prefix(':')?.parse().ok()?),
+            }
+        } else {
+            match authority.rsplit_once(':') {
+                Some((h, p)) => (h, p.parse().ok()?),
+                None => (authority, default()?),
+            }
         };
         Some(Self {
             scheme: scheme.to_ascii_lowercase(),

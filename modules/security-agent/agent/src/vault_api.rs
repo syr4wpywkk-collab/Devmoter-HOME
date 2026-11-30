@@ -144,6 +144,9 @@ fn status_view(path: &Path, now: u64) -> Value {
 
 /// Returns the response and an audit `(operation, outcome-allowed, result)`.
 pub fn handle(path: &Path, store: &Path, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
+    if route.starts_with("/v1/vault/leases") {
+        return crate::broker::handle_session(path, me, method, route, body, now);
+    }
     match (method, route) {
         ("GET", "/v1/vault/status") => (respond(200, status_view(path, now)), None),
         ("POST", "/v1/vault/lock") => {

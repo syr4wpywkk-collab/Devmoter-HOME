@@ -160,7 +160,9 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/vault/status"
             | "/v1/vault/unlock"
             | "/v1/vault/lock"
-            | "/v1/vault/secrets"),
+            | "/v1/vault/secrets"
+            | "/v1/vault/leases"
+            | "/v1/vault/leases/revoke"),
         ) => {
             let Some(token) = req.session else {
                 return err(401, "session-required");
