@@ -1,4 +1,5 @@
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomeTrustedDevice } from "@devmoter/contracts";
+import { createPasskey, getPasskey } from "./passkey.ts";
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomeTrustedDevice } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -31,7 +32,7 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, sig
 
 export function isAuthStatus(v: unknown): v is HomeAuthStatus {
   const s = v as Partial<HomeAuthStatus> | null;
-  return !!s && (s.mode === "off" || s.mode === "required") && typeof s.agent === "string" && typeof s.configured === "boolean";
+  return !!s && (s.mode === "off" || s.mode === "required") && typeof s.agent === "string" && typeof s.configured === "boolean" && (s.passkeyRpId === null || typeof s.passkeyRpId === "string");
 }
 
 export async function fetchAuthStatus(signal?: AbortSignal): Promise<HomeAuthStatus> {
@@ -50,3 +51,21 @@ export const listActivity = () => call<{ activity: HomeLoginActivity[] }>("GET",
 export const revokeSession = (id: string) => call<{ revoked: number }>("POST", "/revoke", { id });
 export const revokeOtherSessions = () => call<{ revoked: number }>("POST", "/revoke", { others: true });
 export const revokeSuspiciousSessions = () => call<{ revoked: number }>("POST", "/revoke", { suspicious: true });
+
+type Options = { publicKey: Record<string, unknown> | null };
+const publicKey = (r: Options) => {
+  if (!r.publicKey) throw new AuthApiError(502, "unexpected-response");
+  return r.publicKey;
+};
+
+/** Signs in with a discoverable passkey: no user name or password. */
+export async function passkeyLogin() {
+  const options = publicKey(await call<Options>("POST", "/passkey/options", {}));
+  return call<{ session: HomeAuthSession }>("POST", "/passkey/login", await getPasskey(options));
+}
+export const listPasskeys = () => call<{ passkeys: HomePasskey[] }>("GET", "/passkeys").then((r) => r.passkeys);
+export async function addPasskey(name: string) {
+  const options = publicKey(await call<Options>("POST", "/passkeys/register/options", {}));
+  return call<{ ok: true }>("POST", "/passkeys/register", { ...(await createPasskey(options)), name });
+}
+export const removePasskey = (id: string) => call<{ removed: number; revoked: number }>("POST", "/passkeys/remove", { id });

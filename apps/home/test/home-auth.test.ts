@@ -31,7 +31,13 @@ const agent: AuthFetcher = async (url, init) => {
   if (init.headers.authorization !== `Bearer ${API}`) return reply(401, { error: "unauthorized" });
   const s = init.headers["x-devmoter-session"];
   switch (`${init.method} ${url.pathname}`) {
-    case "GET /v1/auth/status": return reply(200, { configured: true });
+    case "GET /v1/auth/status": return reply(200, { configured: true, passkeys: { available: true, rp_id: "localhost" } });
+    case "POST /v1/auth/passkey/options": return reply(200, { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost" } });
+    case "POST /v1/auth/passkey/login": {
+      const b = JSON.parse(init.body ?? "{}") as { signature: string; device: string };
+      if (b.signature !== "c2ln") return reply(401, { error: "invalid-credentials" });
+      return reply(200, { token: TOKEN, session: { ...session(true, b.device), method: "passkey", mfa: true } });
+    }
     case "POST /v1/auth/login": {
       const b = JSON.parse(init.body ?? "{}") as { password: string; device: string; remember_device?: boolean; device_token?: string };
       if (b.password !== "right password!") return reply(401, { error: "invalid-credentials" });
@@ -47,6 +53,10 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/devices") return reply(200, { devices: [{ id: "tdv_1", device_id: "home-xxxxxxxxxxxxxxxxxxxxxx", created_at: 1, expires_at: 2, digest: "x" }, { id: "tdv_2", device_id: "home-yyyyyyyyyyyyyyyyyyyyyy", created_at: 1, expires_at: 2 }] });
       if (url.pathname === "/v1/auth/devices/remove") return reply(200, { removed: 1, revoked: 1 });
       if (url.pathname === "/v1/auth/logout") return reply(200, { ok: true });
+      if (url.pathname === "/v1/auth/passkeys") return reply(200, { passkeys: [{ id: "cred1", name: "Laptop", created_at: 1, last_used_at: null, synced: true, public_key: { alg: -7, key: "x" } }] });
+      if (url.pathname === "/v1/auth/passkeys/register/options") return reply(200, { publicKey: { challenge: "Y2g", user: { id: "dXNlcg" } } });
+      if (url.pathname === "/v1/auth/passkeys/register") return reply(200, { passkey: { id: "cred2" } });
+      if (url.pathname === "/v1/auth/passkeys/remove") return reply(200, { removed: 1, revoked: 2 });
       return reply(404, { error: "not-found" });
   }
 };
@@ -205,4 +215,35 @@ test("session calls name this browser's device and suspicious sessions are shown
   const rm = await call("POST", `${P}/auth/revoke`, { cookie, body: JSON.stringify({ suspicious: true }) });
   assert.equal(rm.status, 200);
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/revoke")!.body!), { suspicious: true });
+});
+
+test("passkey sign-in sets the same cookies; passkey management is filtered and forwarded", async () => {
+  const st = await call("GET", `${P}/auth/status`);
+  assert.equal(st.json.passkeyRpId, "localhost");
+  const opts = await call("POST", `${P}/auth/passkey/options`, { body: "{}" });
+  assert.deepEqual(opts.json, { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost" } });
+  const answer = { id: "Y3JlZA", clientData: "Y2Q", authenticatorData: "YWQ", signature: "c2ln" };
+  assert.equal((await call("POST", `${P}/auth/passkey/login`, { body: JSON.stringify({ ...answer, signature: "bad" }) })).status, 401);
+  assert.equal((await call("POST", `${P}/auth/passkey/login`, { body: JSON.stringify({ ...answer, id: "not base64!" }) })).status, 400);
+  const ok = await call("POST", `${P}/auth/passkey/login`, { body: JSON.stringify(answer) });
+  assert.equal(ok.status, 200);
+  assert.equal((ok.json.session as { method: string }).method, "passkey");
+  assert.ok(!JSON.stringify(ok.json).includes(TOKEN));
+  const cookies = (ok.headers["set-cookie"] ?? []) as string[];
+  assert.ok(cookies[0]!.startsWith(`devmoter_home_session=${TOKEN};`));
+  assert.match(cookies[1]!, /^devmoter_home_device=home-/);
+  const fwd = JSON.parse(seen.findLast((x) => x.path === "/v1/auth/passkey/login")!.body!);
+  assert.deepEqual(Object.keys(fwd).sort(), ["authenticator_data", "client_data", "device", "id", "signature"]);
+  assert.equal((await call("POST", `${P}/auth/passkey/login`, { body: JSON.stringify(answer), origin: "https://evil.example" })).status, 403);
+
+  assert.equal((await call("GET", `${P}/auth/passkeys`)).status, 401);
+  const list = await call("GET", `${P}/auth/passkeys`, { cookie });
+  assert.deepEqual(list.json.passkeys, [{ id: "cred1", name: "Laptop", createdAt: new Date(1).toISOString(), lastUsedAt: "", synced: true }]);
+  const reg = await call("POST", `${P}/auth/passkeys/register/options`, { cookie, body: "{}" });
+  assert.equal((reg.json.publicKey as { challenge: string }).challenge, "Y2g");
+  const added = await call("POST", `${P}/auth/passkeys/register`, { cookie, body: JSON.stringify({ id: "Y3JlZA", clientData: "Y2Q", attestation: "YXR0", name: "Phone" }) });
+  assert.deepEqual(added.json, { ok: true });
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/passkeys/register")!.body!), { id: "Y3JlZA", client_data: "Y2Q", attestation: "YXR0", name: "Phone" });
+  const removed = await call("POST", `${P}/auth/passkeys/remove`, { cookie, body: JSON.stringify({ id: "cred1" }) });
+  assert.deepEqual(removed.json, { removed: 1, revoked: 2 });
 });

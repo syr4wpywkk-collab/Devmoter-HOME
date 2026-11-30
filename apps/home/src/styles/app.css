@@ -216,4 +216,6 @@ button { font: inherit; color: inherit; }
 .dm-auth__activity li.is-failed > span { color: var(--danger); }
 .dm-auth__danger { justify-self: start; color: var(--danger); }
 .dm-auth__warn { color: var(--danger); font-size: 12px; }
+.dm-auth__add { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.dm-login__or { margin: 0; text-align: center; font-size: 12px; }
 .dm-num { font-variant-numeric: tabular-nums; }
