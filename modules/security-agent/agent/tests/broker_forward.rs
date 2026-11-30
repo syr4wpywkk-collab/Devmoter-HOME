@@ -93,6 +93,19 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
             1,
         )
         .unwrap();
+    let multi = v
+        .put(
+            &mut u,
+            NewSecret {
+                name: "multi",
+                category: SecretCategory::AiApiKey,
+                owner: Principal::new(PrincipalKind::User, "owner"),
+                value: b"sk-multi\n",
+                expires_at: None,
+            },
+            1,
+        )
+        .unwrap();
     drop(u);
     v.save(&vault).unwrap();
 
@@ -175,6 +188,14 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
     assert_eq!(r.status, 200);
     let out = String::from_utf8(r.body).unwrap();
     assert!(!out.contains(VALUE) && out.contains("[REDACTED]"), "an echoed value is scrubbed: {out}");
+    let (st, b) = grant(json!({ "secret_id": multi }));
+    assert_eq!(st, 200, "{b}");
+    let bad = b["lease"]["id"].as_str().unwrap().to_string();
+    let r = fwd(&hdrs(&fast, &[]), &format!("{bad}/v1/chat/completions"), now + 5);
+    assert_eq!(r.status, 422, "a value with a line break cannot go in a header");
+    let (_, list) = call("GET", leases, Some(&token), "", now + 5);
+    let l = list["leases"].as_array().unwrap().iter().find(|l| l["id"] == bad.as_str()).unwrap();
+    assert_eq!(l["uses"].as_u64(), Some(0), "a request that could never be sent spends no use");
     let (st, b) = grant(json!({ "secret_id": db }));
     assert_eq!(st, 200, "{b}");
     let r = server::route_broker(

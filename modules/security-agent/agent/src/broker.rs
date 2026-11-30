@@ -557,7 +557,7 @@ pub fn forward(
     if !vault_api::is_unlocked(now) {
         return deny(423, "vault-locked", "vault locked");
     }
-    let (secret_id, dest, inject, purpose, operation) = {
+    let (dest, inject, purpose, operation, value) = {
         let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
         let Ok(mut leases) = load(&paths.vault) else {
             return deny(503, "broker-unavailable", "lease store unreadable");
@@ -601,22 +601,24 @@ pub fn forward(
             return deny(403, "lease-denied", &why);
         }
         let inject = lease.inject;
+        // The value is checked before the spent use is saved, so a value that can never be sent
+        // does not eat the lease's budget.
+        let value = match vault_api::with_unlocked(&paths.vault, now, |f, u| f.value_for_broker(u, &req.secret_id, now)) {
+            Some(Ok(v)) => v,
+            Some(Err(e)) => return deny(403, "secret-unusable", &e.to_string()),
+            None => return deny(423, "vault-locked", "vault locked"),
+        };
+        match std::str::from_utf8(&value) {
+            Err(_) => return deny(422, "secret-not-text", "value is not UTF-8"),
+            Ok(t) if t.contains(['\r', '\n']) => return deny(422, "secret-not-header", "value has a line break"),
+            Ok(_) => {}
+        }
         if save(&paths.vault, &leases).is_err() {
             return deny(503, "broker-unavailable", "lease store unwritable");
         }
-        (req.secret_id, dest, inject, req.purpose, operation)
+        (dest, inject, req.purpose, operation, value)
     };
-    let value = match vault_api::with_unlocked(&paths.vault, now, |f, u| f.value_for_broker(u, &secret_id, now)) {
-        Some(Ok(v)) => v,
-        Some(Err(e)) => return deny(403, "secret-unusable", &e.to_string()),
-        None => return deny(423, "vault-locked", "vault locked"),
-    };
-    let Ok(text) = std::str::from_utf8(&value) else {
-        return deny(422, "secret-not-text", "value is not UTF-8");
-    };
-    if text.contains(['\r', '\n']) {
-        return deny(422, "secret-not-header", "value has a line break");
-    }
+    let text = std::str::from_utf8(&value).unwrap_or_default();
     let mut out: Vec<(String, String)> = headers
         .iter()
         .filter(|(k, _)| FORWARD_HEADERS.iter().any(|f| k.eq_ignore_ascii_case(f)))
@@ -756,11 +758,9 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
                 return deny(403, "lease-denied", &why);
             }
             let (uses_left, expires_at) = (lease.max_uses - lease.uses, lease.expires_at);
-            if save(&paths.vault, &leases).is_err() {
-                return deny(503, "broker-unavailable", "lease store unwritable");
-            }
             // Read-only: saving the file here would undo a `vault add` that landed meanwhile.
-            // Uses are counted on the lease and in the audit log.
+            // Uses are counted on the lease and in the audit log; the use is saved only once
+            // the value can be handed over.
             let value = vault_api::with_unlocked(&paths.vault, now, |f, u| f.value_for_broker(u, &req.secret_id, now));
             let value = match value {
                 Some(Ok(v)) => v,
@@ -770,6 +770,9 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             let Ok(text) = std::str::from_utf8(&value) else {
                 return deny(422, "secret-not-text", "value is not UTF-8");
             };
+            if save(&paths.vault, &leases).is_err() {
+                return deny(503, "broker-unavailable", "lease store unwritable");
+            }
             audit(
                 paths.audit.as_deref(),
                 caller,
