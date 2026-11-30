@@ -32,6 +32,9 @@ pub struct Session {
     pub last_seen: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+    /// When the current token was issued, if it replaced the first one (`reissue_token`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub token_issued_at: u64,
     token_digest: String,
 }
 
@@ -106,6 +109,7 @@ impl SessionRegistry {
             idle_timeout_ms: policy.idle_ms,
             last_seen: now,
             revoked_at: None,
+            token_issued_at: 0,
             token_digest: digest.clone(),
         };
         self.activity.push(LoginActivity {
@@ -174,6 +178,23 @@ impl SessionRegistry {
         s.expires_at = s.expires_at.min(old.expires_at.max(now + policy.idle_ms));
         self.sessions.insert(s.id.clone(), s.clone());
         Ok((s, t))
+    }
+
+    /// Replaces a live session's token in place: the old token stops working, while the
+    /// session id, expiry and last use stay as they were.
+    pub fn reissue_token(&mut self, session_id: &str, now: u64) -> Result<String, String> {
+        let s = self.sessions.get_mut(session_id).filter(|s| s.revoked_at.is_none()).ok_or("no live session")?;
+        let token = format!("dsasess_{}", crypto::hex(&crypto::random_bytes::<32>().map_err(|e| e.to_string())?));
+        let digest = crypto::sha256_hex(token.as_bytes());
+        self.by_digest.remove(&std::mem::replace(&mut s.token_digest, digest.clone()));
+        s.token_issued_at = now;
+        self.by_digest.insert(digest, s.id.clone());
+        Ok(token)
+    }
+
+    /// When the session's current token was issued.
+    pub fn token_age(s: &Session, now: u64) -> u64 {
+        now.saturating_sub(s.issued_at.max(s.token_issued_at))
     }
 
     /// The session a token belongs to, without validating or touching it.
@@ -279,4 +300,8 @@ impl SessionRegistry {
             self.activity.drain(..excess);
         }
     }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

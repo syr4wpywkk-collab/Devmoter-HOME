@@ -334,7 +334,20 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
   async function handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void> {
     const method = req.method === "HEAD" ? "GET" : req.method;
     const route = `${method} ${sub}`;
-    if (route === "GET /status") return sendJson(res, 200, await status(req));
+    if (route === "GET /status") {
+      const st = await status(req);
+      // A token older than the agent's rotation age is replaced; the new one goes in the cookie only.
+      const token = sessionToken(req);
+      if (st.session && token) {
+        const r = await agent("POST", "/v1/auth/rotate", token, "{}", true, deviceId(req));
+        const next = r !== "not-connected" && r.status === 200 ? r.body.token : undefined;
+        if (typeof next === "string" && TOKEN.test(next)) {
+          const maxAge = Math.max(0, Math.floor((Date.parse(st.session.expiresAt) - Date.now()) / 1000));
+          res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, next, maxAge));
+        }
+      }
+      return sendJson(res, 200, st);
+    }
     // Sign-in is off: do not let anyone on loopback drive the agent's login (e.g. lock an account).
     if (mode !== "required") return sendJson(res, 404, { error: "auth-off" });
     if (method === "POST" && !sameOrigin(req)) return sendJson(res, 403, { error: "cross-origin-refused" });

@@ -9,7 +9,10 @@ use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
-use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry};
+
+/// A session token older than this is replaced on the next `/v1/auth/rotate`.
+const ROTATE_AFTER_MS: u64 = 15 * 60 * 1000;
 use dsa_core::{totp, webauthn, Principal, PrincipalKind};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -171,6 +174,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/auth/passkeys/register"
             | "/v1/auth/passkeys/remove"
             | "/v1/auth/mfa"
+            | "/v1/auth/rotate"
             | "/v1/auth/mfa/enroll"
             | "/v1/auth/mfa/confirm"
             | "/v1/auth/mfa/disable"
@@ -550,6 +554,20 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
             store.registry.record(me.principal.clone(), AuthMethod::Passkey, "passkey_removed", None, now);
             audit(paths, &me.principal, "remove_passkey", "passkey", Outcome::Allow, &format!("revoked={revoked}"));
             (respond(200, json!({ "removed": 1, "revoked": revoked })), true)
+        }
+        ("POST", "/v1/auth/rotate") => {
+            if SessionRegistry::token_age(me, now) < ROTATE_AFTER_MS {
+                return (respond(200, json!({ "rotated": false })), false);
+            }
+            match store.registry.reissue_token(&me.id, now) {
+                Ok(token) => {
+                    store
+                        .registry
+                        .record(me.principal.clone(), me.method, "session_rotated", Some(me.id.clone()), now);
+                    (respond(200, json!({ "rotated": true, "token": token })), true)
+                }
+                Err(_) => (err(503, "identity-unavailable"), false),
+            }
         }
         ("GET", "/v1/auth/mfa") => {
             let u = store.users.get(&me.principal.id);

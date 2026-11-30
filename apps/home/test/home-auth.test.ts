@@ -15,6 +15,7 @@ const TOKEN = `dsasess_${"a".repeat(64)}`;
 const TRUSTED = `dsadev_${"b".repeat(64)}`;
 const STALE = `dsadev_${"c".repeat(64)}`;
 const ROTATED = `dsasess_${"d".repeat(64)}`;
+let rotateTo: string | null = null;
 
 type Seen = { method: string; path: string; headers: Record<string, string>; body?: string };
 const seen: Seen[] = [];
@@ -58,6 +59,7 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/passkeys/register/options") return reply(200, { publicKey: { challenge: "Y2g", user: { id: "dXNlcg" } } });
       if (url.pathname === "/v1/auth/passkeys/register") return reply(200, { passkey: { id: "cred2" } });
       if (url.pathname === "/v1/auth/passkeys/remove") return reply(200, { removed: 1, revoked: 2 });
+      if (url.pathname === "/v1/auth/rotate") return reply(200, rotateTo ? { rotated: true, token: rotateTo } : { rotated: false });
       if (url.pathname === "/v1/auth/mfa") return reply(200, { enabled: false, pending: true });
       if (url.pathname === "/v1/auth/mfa/enroll") return reply(200, { otpauth_uri: "otpauth://totp/DevMoter:owner?secret=ABC", secret: "ABC", extra: 1 });
       if (url.pathname === "/v1/auth/mfa/confirm") return reply(200, { enabled: true, revoked: 2, token: ROTATED, session: session(true) });
@@ -394,4 +396,21 @@ test("authenticator-app setup is relayed and its inputs are checked before the a
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/mfa/confirm")!.body!), { code: "123456" });
   await call("POST", `${P}/auth/mfa/disable`, { cookie, body: JSON.stringify({ password: "pw", code: "123456" }) });
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/mfa/disable")!.body!), { password: "pw", code: "123456" });
+});
+
+test("an old session token is rotated on the status check and the new one is set only as a cookie", async () => {
+  const quiet = await call("GET", `${P}/auth/status`, { cookie });
+  assert.equal(quiet.headers["set-cookie"], undefined, "nothing to rotate yet");
+  rotateTo = ROTATED;
+  try {
+    const st = await call("GET", `${P}/auth/status`, { cookie });
+    assert.ok(st.json.session);
+    assert.ok(!JSON.stringify(st.json).includes(ROTATED));
+    const set = st.headers["set-cookie"] as string[] | string;
+    assert.ok((Array.isArray(set) ? set[0]! : set).startsWith(`devmoter_home_session=${ROTATED};`));
+    const fwd = seen.findLast((x) => x.path === "/v1/auth/rotate")!;
+    assert.equal((fwd.headers as Record<string, string>)["x-devmoter-passive"], "1", "rotation is not counted as use");
+  } finally {
+    rotateTo = null;
+  }
 });
