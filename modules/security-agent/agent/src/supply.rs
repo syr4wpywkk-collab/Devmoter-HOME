@@ -56,12 +56,21 @@ impl Component {
     }
 }
 
-/// `package-lock.json` / `Cargo.lock` files under `root`, skipping dependency and build dirs.
-pub fn discover(root: &Path) -> Vec<PathBuf> {
+/// `package-lock.json` / `Cargo.lock` files under `root`, skipping dependency and build dirs,
+/// plus what could not be searched (an unreadable directory, more than `MAX_LOCKFILES`).
+pub fn discover(root: &Path) -> (Vec<PathBuf>, Vec<(String, String)>) {
     let mut out = Vec::new();
+    let mut errors = Vec::new();
     let mut stack = vec![root.to_path_buf()];
     while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else { continue };
+        let rel = || dir.strip_prefix(root).unwrap_or(&dir).to_string_lossy().replace('\\', "/");
+        let entries = match std::fs::read_dir(&dir) {
+            Ok(e) => e,
+            Err(e) => {
+                errors.push((format!("{}/", rel()), format!("not searched: {e}")));
+                continue;
+            }
+        };
         let mut entries: Vec<_> = entries.flatten().collect();
         entries.sort_by_key(|e| e.file_name());
         for e in entries {
@@ -72,16 +81,21 @@ pub fn discover(root: &Path) -> Vec<PathBuf> {
                     stack.push(e.path());
                 }
             } else if kind.is_file() && (name == "package-lock.json" || name == "Cargo.lock") {
-                out.push(e.path());
                 if out.len() >= MAX_LOCKFILES {
+                    errors.push((format!("{}/", rel()), format!("more than {MAX_LOCKFILES} lockfiles; the rest were not read")));
                     out.sort();
-                    return out;
+                    return (out, errors);
                 }
+                out.push(e.path());
             }
         }
     }
     out.sort();
-    out
+    (out, errors)
+}
+
+fn has_conflict_markers(text: &str) -> bool {
+    text.lines().any(|l| l.starts_with("<<<<<<< ") || l == "=======" || l.starts_with(">>>>>>> "))
 }
 
 /// npm lockfile v2/v3 (`packages`). Workspace and linked packages are not dependencies.
@@ -171,14 +185,18 @@ pub fn inventory(root: &Path) -> Inventory {
         lockfiles: vec![],
         errors: vec![],
     };
-    for path in discover(root) {
+    let (paths, errors) = discover(root);
+    inv.errors = errors;
+    for path in paths {
         let rel = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
         let text = match std::fs::metadata(&path) {
             Ok(m) if m.len() > MAX_LOCKFILE_BYTES => Err("lockfile too large".to_string()),
             _ => std::fs::read_to_string(&path).map_err(|e| e.to_string()),
         };
         let parsed = text.and_then(|t| {
-            if rel.ends_with("Cargo.lock") {
+            if has_conflict_markers(&t) {
+                Err("unresolved merge conflict markers".to_string())
+            } else if rel.ends_with("Cargo.lock") {
                 parse_cargo_lock(&rel, &t)
             } else {
                 parse_npm_lock(&rel, &t)

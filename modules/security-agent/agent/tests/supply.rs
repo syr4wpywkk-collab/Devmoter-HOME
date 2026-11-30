@@ -141,4 +141,46 @@ fn scan_is_never_clean_without_lockfiles_or_an_approved_set() {
     );
     std::fs::write(state.join("supply-policy.json"), "{").unwrap();
     assert_eq!(supply::scan(&root, &state)[0].coverage, Coverage::Failed);
+
+    std::fs::remove_file(state.join("supply-policy.json")).unwrap();
+    std::fs::remove_file(root.join("crates/package-lock.json")).unwrap();
+    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Scanned);
+    let conflicted = CARGO_LOCK.replace("[[package]]\nname = \"serde\"", "<<<<<<< HEAD\n[[package]]\nname = \"serde\"") + "=======\n>>>>>>> other\n";
+    std::fs::write(root.join("crates/Cargo.lock"), conflicted).unwrap();
+    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Failed, "conflict markers are not ignored");
+}
+
+#[cfg(unix)]
+#[test]
+fn an_unsearchable_directory_or_too_many_lockfiles_is_not_clean() {
+    use std::os::unix::fs::PermissionsExt;
+    let root = tmp("unsearchable");
+    let state = tmp("unsearchable-state");
+    std::fs::write(root.join("package-lock.json"), NPM_LOCK).unwrap();
+    let all: Vec<String> = supply::inventory(&root).components.iter().map(Component::key).collect();
+    let b = Baseline {
+        approved_at_ms: 1,
+        components: all.into_iter().collect(),
+    };
+    std::fs::write(supply::baseline_path(&state), serde_json::to_vec(&b).unwrap()).unwrap();
+    let locked = root.join("locked");
+    std::fs::create_dir_all(&locked).unwrap();
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+    let readable = std::fs::read_dir(&locked).is_ok();
+    let r = supply::scan(&root, &state);
+    std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o755)).unwrap();
+    if !readable {
+        assert_eq!(r[1].coverage, Coverage::Failed);
+        assert!(r[1].note.as_deref().unwrap().contains("locked/"));
+    }
+
+    for i in 0..201 {
+        let d = root.join(format!("p{i:03}"));
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("package-lock.json"), NPM_LOCK).unwrap();
+    }
+    let (found, errors) = supply::discover(&root);
+    assert_eq!(found.len(), 200);
+    assert!(errors[0].1.contains("more than 200"));
+    assert_eq!(supply::scan(&root, &state)[1].coverage, Coverage::Failed);
 }
