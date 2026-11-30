@@ -249,13 +249,17 @@ const CROWDSEC_CONSOLE_DEFAULT: &str = "/etc/crowdsec/console.yaml";
 /// or a JSON object (YAML accepts both).
 fn yaml_value(text: &str, key: &str) -> Option<String> {
     if let Ok(Value::Object(m)) = serde_json::from_str(text.trim()) {
-        return m.get(key).map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
+        return m
+            .get(key)
+            .filter(|v| !v.is_null())
+            .map(|v| v.as_str().map_or_else(|| v.to_string(), String::from));
     }
-    text.lines().find_map(|l| {
+    let v = text.lines().find_map(|l| {
         let l = l.split(" #").next().unwrap_or("");
         let (k, v) = l.split_once(':')?;
-        (k.trim().trim_matches(['"', '\'']) == key).then(|| v.trim().trim_matches(['"', '\'']).to_string())
-    })
+        (k.trim().trim_matches(['"', '\'']) == key).then(|| v.trim())
+    })?;
+    (!matches!(v, "" | "~" | "null" | "Null" | "NULL")).then(|| v.trim_matches(['"', '\'']).to_string())
 }
 
 /// True when every line is blank, a comment or a plain `key: value`, so

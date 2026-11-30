@@ -122,6 +122,12 @@ fn unregistered_online_client_is_local_only() {
         assert_eq!(adapters::check_crowdsec_config(&capi, Some(creds), None).unwrap().len(), 5, "{creds:?}");
     }
     assert_eq!(adapters::check_crowdsec_config(&capi, None, None).unwrap().len(), 5);
+    for creds in [r#"{"login": "m", "password": null}"#, "login: m\npassword: ~\n", "login: m\npassword:\n"] {
+        assert!(adapters::check_crowdsec_config(&capi, Some(creds), None).unwrap().is_empty(), "{creds:?}");
+    }
+    let null_console = r#"{"share_custom": null, "share_tainted": false}"#;
+    let f = adapters::check_crowdsec_config(&capi, REGISTERED, Some(null_console)).unwrap();
+    assert_eq!(f.last().unwrap().message, "console sharing enabled: share_custom");
     let json_console = r#"{"share_custom": false, "share_tainted": false, "share_context": true}"#;
     let ids = rules(&capi, Some(json_console));
     assert!(ids.contains(&"crowdsec.console_sharing".to_string()), "{ids:?}");
