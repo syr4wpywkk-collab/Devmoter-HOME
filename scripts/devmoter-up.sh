@@ -60,6 +60,19 @@ setting() {
   printf '%s' "${value:-$2}"
 }
 
+# Port the old FAST unit listens on: POCKET_PORT from its Environment= or EnvironmentFile=, else 8787.
+fast_port() {
+  local value file
+  value="$(systemctl --user show -p Environment --value "$OLD_UNIT" 2>/dev/null | tr ' ' '\n' | sed -n 's/^POCKET_PORT=//p' | tail -n 1)"
+  while IFS= read -r file; do
+    file="${file%% (*}"
+    if [ -f "$file" ] && grep -q '^[[:space:]]*POCKET_PORT=' "$file"; then
+      value="$(sed -n 's/^[[:space:]]*POCKET_PORT=//p' "$file" | tail -n 1 | tr -d "\"' ")"
+    fi
+  done < <(systemctl --user show -p EnvironmentFiles --value "$OLD_UNIT" 2>/dev/null | tr ' ' '\n' | grep '^/' || true)
+  printf '%s' "${value:-8787}"
+}
+
 build_fingerprint() {
   {
     local item
@@ -106,10 +119,16 @@ main() {
   local target
   target="$(git rev-parse "refs/remotes/$remote/$branch")"
   # Ignored local files at paths the target tracks would be overwritten by the switch; keep them in the backup.
-  local clobbered=() path
-  while IFS= read -r -d '' path; do
-    if [ -e "$path" ] || [ -L "$path" ]; then clobbered+=("$path"); fi
-  done < <(git ls-tree -r -z --name-only "$target" | git check-ignore -z --stdin || true)
+  # A local file where the target has a directory is overwritten too, so trees are checked as well.
+  local clobbered=() path entry
+  while IFS= read -r -d '' path; do clobbered+=("$path"); done < <(
+    git ls-tree -r -t -z "$target" | while IFS= read -r -d '' entry; do
+      path="${entry#*$'\t'}"
+      case "$entry" in
+        *" tree "*) if [ -L "$path" ] || { [ -e "$path" ] && [ ! -d "$path" ]; }; then printf '%s\0' "$path"; fi ;;
+        *) if [ -e "$path" ] || [ -L "$path" ]; then printf '%s\0' "$path"; fi ;;
+      esac
+    done | git check-ignore -z --stdin || true)
 
   say "1/6 未コミットの変更を退避"
   if [ -n "$(git status --porcelain)" ] || [ "${#clobbered[@]}" -gt 0 ]; then
@@ -170,13 +189,18 @@ main() {
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
   url="http://$host:$port/"
-  if systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
-    systemctl --user disable --quiet "$OLD_UNIT"
-    echo "旧 DevMoter FAST の自動起動を止めました ($OLD_UNIT)。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
+  if [ "$(fast_port)" = "$port" ]; then
+    if systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
+      systemctl --user disable --quiet "$OLD_UNIT"
+      echo "旧 DevMoter FAST ($port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
+    fi
+    if systemctl --user is-active --quiet "$OLD_UNIT" 2>/dev/null; then
+      echo "DevMoter FAST のターミナルから実行した場合、ここで接続が切れます。少し待ってから $url を開き直してください。"
+      # Queued in systemd, so FAST stops and HOME starts even if this terminal goes away.
+      systemctl --user stop --no-block "$OLD_UNIT"
+    fi
   fi
-  echo "DevMoter FAST のターミナルから実行した場合、ここで接続が切れます。少し待ってから $url を開き直してください。"
   systemctl --user enable --quiet "$UNIT"
-  # Queued in systemd (Conflicts= stops FAST first), so it finishes even if this terminal goes away.
   systemctl --user restart --no-block "$UNIT"
 
   local ready=0 code

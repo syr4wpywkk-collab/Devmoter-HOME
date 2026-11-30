@@ -1,7 +1,6 @@
 [Unit]
 Description=DevMoter HOME
-# HOME replaces the old FAST service on the same port: starting one stops the other.
-Conflicts=devmoter-fast.service
+# devmoter stops the old FAST service only when it uses the same port (see scripts/devmoter-up.sh).
 After=network-online.target devmoter-fast.service
 Wants=network-online.target
 

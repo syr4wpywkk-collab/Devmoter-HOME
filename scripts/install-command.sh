@@ -72,9 +72,9 @@ install_user() {
     echo "installed: $target"
   fi
   installed="$target"
+  # shellcheck disable=SC2088 # literal ~ in the hint
   case ":$PATH:" in
     *":$dir:"*) ;;
-    # shellcheck disable=SC2088 # literal ~ in the hint
     *) echo "~/.local/bin が PATH にありません。新しいターミナルを開くか、~/.profile に export PATH=\"\$HOME/.local/bin:\$PATH\" を追加してください。" ;;
   esac
 }
@@ -87,6 +87,8 @@ esac
 
 found="$(type -P devmoter || true)"
 if [ -n "$found" ] && [ "$found" != "$installed" ]; then
-  echo "注意: PATH では先に $found が見つかります (HOME の devmoter ではありません)。削除するか、PATH の順番を変えてください。" >&2
+  echo "PATH では先に $found が見つかるため、devmoter は HOME を起動しません。" >&2
+  echo "上書きするには: sudo bash scripts/install-command.sh --system   (または $found を削除)" >&2
+  exit 1
 fi
 echo "使い方: devmoter   (退避 → 最新 main → 再ビルド → DevMoter HOME を再起動)"

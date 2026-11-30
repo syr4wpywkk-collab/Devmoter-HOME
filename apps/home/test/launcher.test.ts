@@ -65,7 +65,7 @@ test("install-systemd-user renders the HOME unit on 8788 and refuses custom unit
   assert.doesNotMatch(printed.stdout, /@[A-Z]+@/);
   assert.match(printed.stdout, /^Environment=DEVMOTER_HOME_PORT=8788$/m);
   assert.match(printed.stdout, /^Environment=DEVMOTER_HOME_HOST=127\.0\.0\.1$/m);
-  assert.match(printed.stdout, /^Conflicts=devmoter-fast\.service$/m);
+  assert.doesNotMatch(printed.stdout, /^Conflicts=/m);
   assert.ok(printed.stdout.includes(`ExecStart=${process.execPath} ${repo}/apps/home/server/main.ts`));
   assert.ok(printed.stdout.includes(`WorkingDirectory=${repo}\n`));
   assert.ok(printed.stdout.includes(`EnvironmentFile=-${envFile}\n`));
@@ -76,7 +76,8 @@ test("install-systemd-user renders the HOME unit on 8788 and refuses custom unit
   assert.equal(installed.status, 0, installed.stderr);
   assert.equal(readFileSync(unitFile, "utf8"), printed.stdout);
   assert.match(readFileSync(path.join(box.home, "systemctl.log"), "utf8"), /--user daemon-reload/);
-  assert.match(readFileSync(envFile, "utf8"), /^DEVMOTER_HOME_ALLOWED_HOSTS=mari-pc\.tail1234\.ts\.net$/m);
+  assert.match(readFileSync(envFile, "utf8"), /^# DEVMOTER_HOME_ALLOWED_HOSTS=mari-pc\.tail1234\.ts\.net$/m);
+  assert.doesNotMatch(readFileSync(envFile, "utf8"), /^DEVMOTER_HOME_ALLOWED_HOSTS=/m);
   assert.equal(statSync(envFile).mode & 0o777, 0o600);
   assert.match(box.run("install-systemd-user.sh").stdout, /unchanged/);
   assert.equal(box.run("install-systemd-user.sh", "--check").status, 0);

@@ -115,11 +115,9 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:8795"
       echo "# DEVMOTER_HOME_AUTH=required"
-      if [ -n "$ts_name" ]; then
-        echo "DEVMOTER_HOME_ALLOWED_HOSTS=$ts_name"
-      else
-        echo "# DEVMOTER_HOME_ALLOWED_HOSTS=your-pc.your-tailnet.ts.net"
-      fi
+      echo "# Tailscale Serve: allowing this name lets every device on the tailnet reach HOME;"
+      echo "# turn on DEVMOTER_HOME_AUTH=required first (needs the Security Agent sign-in)."
+      echo "# DEVMOTER_HOME_ALLOWED_HOSTS=${ts_name:-your-pc.your-tailnet.ts.net}"
     } > "$ENV_FILE"
   )
   echo "created: $ENV_FILE${ts_name:+ (Tailscale: $ts_name)}"

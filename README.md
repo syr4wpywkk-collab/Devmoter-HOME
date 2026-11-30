@@ -55,10 +55,10 @@ devmoter                          # backup → latest main → npm ci/build if n
 ```
 
 `devmoter` installs and restarts the `devmoter-home.service` user unit on `127.0.0.1:8788`
-(it stops and disables `devmoter-fast.service`, which used the same port). Settings live in
-`~/.config/devmoter-home/env` (`KEY=value`, e.g. `DEVMOTER_HOME_ALLOWED_HOSTS` for Tailscale Serve);
-the installer fills in this PC's Tailscale name when `tailscale` is available. Run `devmoter` again
-after editing. Other subcommands: `devmoter status`, `devmoter logs`, `devmoter stop`.
+(it stops and disables `devmoter-fast.service` only when FAST uses the same port). Settings live in
+`~/.config/devmoter-home/env` (`KEY=value`); the installer writes this PC's Tailscale name there as a
+commented-out `DEVMOTER_HOME_ALLOWED_HOSTS` line. Uncommenting it lets every tailnet device reach HOME
+through Tailscale Serve, so set `DEVMOTER_HOME_AUTH=required` first. Run `devmoter` again after editing. Other subcommands: `devmoter status`, `devmoter logs`, `devmoter stop`.
 
 ## Layout
 
