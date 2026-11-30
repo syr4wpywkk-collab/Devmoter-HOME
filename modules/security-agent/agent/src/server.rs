@@ -369,6 +369,8 @@ fn handle(
         || path.starts_with("/v1/broker/")
         || path == "/v1/permissions"
         || path.starts_with("/v1/permissions/")
+        || path == "/v1/detection"
+        || path.starts_with("/v1/detection/")
     {
         let limit = match path.as_str() {
             "/v1/broker/redact" => MAX_REDACT_BODY,

@@ -87,6 +87,14 @@ test("findings are sorted by severity, capped, and keep no extra fields", () => 
   assert.ok(!JSON.stringify(report).includes("sk-live-should-not-pass"));
 });
 
+test("findings with a disposition in force are left out and counted", () => {
+  const report = parseAgentPosture({ ...posture([scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }, { ...finding("low"), fingerprint: "f2" }])]), suppressed: ["f1", 7] })!;
+  assert.deepEqual(report.findings.map((f) => f.fingerprint), ["f2"]);
+  assert.equal(report.findingTotal, 1);
+  assert.equal(report.suppressedTotal, 1);
+  assert.equal(parseAgentPosture({ ...posture([scanned("betterleaks", [finding("low")])]), suppressed: "all" })!.suppressedTotal, 0, "a malformed list suppresses nothing");
+});
+
 test("agent URL must be loopback; failures are unreachable, never ok", async () => {
   assert.deepEqual(await fetchAgentReport({}), { agent: "not-connected" });
   let called = false;

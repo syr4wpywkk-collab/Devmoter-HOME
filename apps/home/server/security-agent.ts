@@ -31,7 +31,7 @@ const text = (v: unknown, max = 200): string | null => (typeof v === "string" ? 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 const oneOf = <T extends string>(values: readonly T[], v: unknown): T | null => ((values as readonly unknown[]).includes(v) ? (v as T) : null);
 
-function parseFinding(v: unknown): SecurityFinding | null {
+export function parseFinding(v: unknown): SecurityFinding | null {
   if (!isObject(v)) return null;
   const ruleId = text(v.rule_id, 120);
   const source = text(v.source, 40);
@@ -45,6 +45,7 @@ function parseFinding(v: unknown): SecurityFinding | null {
 }
 
 const MAX_RECOVERY_KEYS = 20;
+const MAX_SUPPRESSED = 1000;
 const MAX_TIME_MS = 8.64e15;
 const iso = (v: unknown): string | null => {
   const n = count(v);
@@ -132,13 +133,17 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
     }
   }
   const rank = (s: FindingSeverity) => FINDING_SEVERITIES.indexOf(s);
-  findings.sort((a, b) => rank(b.severity) - rank(a.severity));
+  // An older agent sends no list; a malformed one suppresses nothing.
+  const suppressed = new Set(Array.isArray(value.suppressed) ? value.suppressed.slice(0, MAX_SUPPRESSED).filter((x): x is string => typeof x === "string") : []);
+  const open = findings.filter((f) => !suppressed.has(f.fingerprint));
+  open.sort((a, b) => rank(b.severity) - rank(a.severity));
   return {
     version,
     scannedAt,
     scans,
-    findings: findings.slice(0, MAX_FINDINGS),
-    findingTotal: findings.length,
+    findings: open.slice(0, MAX_FINDINGS),
+    findingTotal: open.length,
+    suppressedTotal: findings.length - open.length,
     audit: { state: auditState, events },
     recovery: {
       keysActive,

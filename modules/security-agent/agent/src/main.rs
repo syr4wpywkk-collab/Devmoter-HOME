@@ -55,6 +55,9 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     };
     let state = state_dir();
     posture::write_report(&state, &report).map_err(|e| e.to_string())?;
+    if let Err(e) = devmoter_security::detection_api::record_scan(&state, &report) {
+        eprintln!("warning: scan history not recorded: {e}");
+    }
     let scanned = report.scans.iter().filter(|s| s.coverage == Coverage::Scanned).count();
     let findings: usize = report.scans.iter().map(|s| s.findings.len()).sum();
     let rec = AuditRecord {

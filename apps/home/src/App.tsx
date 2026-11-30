@@ -77,7 +77,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
   const routeModule = registry.byNav(route);
 
   let page: React.ReactNode;
-  if (route === "security") page = <SecurityPage overview={overview} modules={modules} />;
+  if (route === "security") page = <SecurityPage overview={overview} modules={modules} auth={auth} />;
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} />;
   else if (route === "projects") page = <ProjectsPage />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;

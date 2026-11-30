@@ -162,7 +162,12 @@ pub struct Posture {
     pub mechanisms: Vec<Mechanism>,
     #[serde(default)]
     pub defense: DefenseSummary,
+    /// Fingerprints with a disposition in force (Detection Center); never more than `MAX_SUPPRESSED`.
+    #[serde(default)]
+    pub suppressed: Vec<String>,
 }
+
+pub const MAX_SUPPRESSED: usize = 1000;
 
 /// Countermeasures in force; `fail_closed` when the state file is unreadable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -287,6 +292,10 @@ pub fn posture(state: &Path, recovery_dir: &Path, backup_engine: bool) -> Postur
                 active: d.active.len(),
             }
         },
+        suppressed: crate::detection_api::active_marks(state, dsa_core::crypto::now_ms())
+            .into_keys()
+            .take(MAX_SUPPRESSED)
+            .collect(),
     }
 }
 

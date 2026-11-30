@@ -1,9 +1,9 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
+import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, HOME_API_PREFIX, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
-import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
+import { parseFinding, readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
 
 export const HOME_AUTH_ENV = "DEVMOTER_HOME_AUTH";
 export const SESSION_COOKIE = "devmoter_home_session";
@@ -54,6 +54,40 @@ const principalInput = (v: unknown) => {
   return typeof r.kind === "string" && KIND.test(r.kind) && typeof r.id === "string" && PRINCIPAL_ID.test(r.id) ? { kind: r.kind, id: r.id } : undefined;
 };
 const STATES = new Set(["active", "expired", "revoked"]);
+const FINGERPRINT = /^[0-9a-f]{1,64}$/;
+const RULE_ID = /^[A-Za-z0-9_.:-]{1,120}$/;
+const disposition = (v: unknown): DetectionDisposition | null => ((DETECTION_DISPOSITIONS as readonly unknown[]).includes(v) ? (v as DetectionDisposition) : null);
+const SEVERITY_RANK = ["info", "low", "medium", "high", "critical"];
+
+function parseDetection(b: Record<string, unknown>): HomeDetection {
+  const findings = (Array.isArray(b.findings) ? b.findings : []).slice(0, 1000).flatMap((v): DetectionFinding[] => {
+    const f = parseFinding(v);
+    if (!f) return [];
+    const r = rec(v);
+    const m = rec(r.disposition);
+    const state = disposition(m.state);
+    const mark: DetectionMark | null = state ? { state, reason: str(m.reason, DETECTION_MAX_REASON), by: principal(m.by), at: iso(m.at), expiresAt: iso(m.expires_at) } : null;
+    return [{ ...f, firstSeen: iso(r.first_seen), disposition: mark }];
+  });
+  findings.sort((a, b) => SEVERITY_RANK.indexOf(b.severity) - SEVERITY_RANK.indexOf(a.severity));
+  return {
+    scannedAt: iso(b.scanned_at) || null,
+    coverage: (Array.isArray(b.scans) ? b.scans : []).slice(0, 100).flatMap((v) => {
+      const r = rec(v);
+      const coverage = ["not_scanned", "scanning", "scanned", "failed", "stale"].includes(r.coverage as string) ? (r.coverage as HomeDetection["coverage"][number]["coverage"]) : null;
+      return coverage ? [{ source: str(r.source, 40), target: str(r.target, 300), coverage, findingCount: whole(r.finding_count), truncated: r.truncated === true }] : [];
+    }),
+    findings,
+    history: (Array.isArray(b.history) ? b.history : []).slice(0, 200).map((v): DetectionChange => {
+      const r = rec(v);
+      return { at: iso(r.at), actor: principal(r.actor), kind: r.kind === "reopen" ? "reopen" : "mark", fingerprint: str(r.fingerprint, 64), ruleId: str(r.rule_id, 120), state: disposition(r.state), reason: str(r.reason, DETECTION_MAX_REASON), expiresAt: iso(r.expires_at) };
+    }),
+    scans: (Array.isArray(b.scan_history) ? b.scan_history : []).slice(0, 100).map((v): DetectionScanRecord => {
+      const r = rec(v);
+      return { at: iso(r.at), findings: whole(r.findings), critical: whole(r.critical), high: whole(r.high), notClean: whole(r.not_clean), newTotal: whole(r.new_total), resolvedTotal: whole(r.resolved_total) };
+    })
+  };
+}
 function parseGrant(v: unknown): HomePermissionGrant | null {
   const r = rec(v);
   if (typeof r.id !== "string") return null;
@@ -586,6 +620,27 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const maxUses = intIn(input.maxUses, 1, 1000);
       if (typeof input.id !== "string" || !VAULT_ID.test(input.id) || !maxUses) return sendJson(res, 400, { error: "invalid-request" });
       return relay(res, await agent("POST", "/v1/vault/leases/budget", token, JSON.stringify({ id: input.id, max_uses: maxUses }), false, device), (b) => ({ lease: parseVaultLease(b.lease) }));
+    }
+    if (route === "GET /detection") {
+      return relay(res, await agent("GET", "/v1/detection", token, undefined, false, device), parseDetection);
+    }
+    if (route === "POST /detection/mark") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const state = disposition(input.state);
+      const reason = typeof input.reason === "string" ? input.reason.trim() : "";
+      const days = state ? intIn(input.days, 1, DETECTION_MAX_DAYS[state]) : undefined;
+      if (typeof input.fingerprint !== "string" || !FINGERPRINT.test(input.fingerprint) || typeof input.ruleId !== "string" || !RULE_ID.test(input.ruleId) || !state || !days || !reason || [...reason].length > DETECTION_MAX_REASON || /\p{Cc}/u.test(reason)) {
+        return sendJson(res, 400, { error: "invalid-request" });
+      }
+      const body = JSON.stringify({ fingerprint: input.fingerprint, rule_id: input.ruleId, state, reason, days });
+      return relay(res, await agent("POST", "/v1/detection/mark", token, body, false, device));
+    }
+    if (route === "POST /detection/reopen") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      if (typeof input.fingerprint !== "string" || !FINGERPRINT.test(input.fingerprint)) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/detection/reopen", token, JSON.stringify({ fingerprint: input.fingerprint }), false, device));
     }
     if (route === "GET /permissions") {
       return relay(res, await agent("GET", "/v1/permissions", token, undefined, false, device), (b): HomePermissions => ({
