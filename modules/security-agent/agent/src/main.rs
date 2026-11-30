@@ -9,7 +9,7 @@
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{artifacts, defense_cli, dsa_rules, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
+use devmoter_security::{artifacts, defense_cli, dsa_rules, home_dir, identity, osv, recovery_dir, secret_rules, server, service_tokens, state_dir, supply, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -47,6 +47,12 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     scans.extend(supply::scan(&root, &state_dir(), now_ms()));
     scans.extend(dsa_rules::scan(&state_dir(), now_ms()));
     scans.push(artifacts::scan(&state_dir()));
+    let hermes = std::env::var_os("HERMES_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".hermes"));
+    scans.push(secret_rules::ai_context(&System, &root, &home_dir(), &hermes));
+    let base_config = std::env::var_os("DEVMOTER_BASE_CONFIG")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| root.join("modules/base/devmoter-base.config.json"));
+    scans.push(secret_rules::base_credentials(&System, &base_config));
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),
