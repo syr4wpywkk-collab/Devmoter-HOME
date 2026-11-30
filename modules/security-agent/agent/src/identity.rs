@@ -10,7 +10,7 @@ use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
 use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy};
-use dsa_core::{totp, webauthn, Principal};
+use dsa_core::{totp, webauthn, Principal, PrincipalKind};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -95,7 +95,12 @@ fn view(store: &IdentityStore, s: &Session, now: u64, current: Option<&str>) -> 
 }
 
 fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, outcome: Outcome, result: &str) {
-    let Some(dir) = paths.audit else { return };
+    let _ = try_audit(paths, actor, operation, resource, outcome, result);
+}
+
+/// `Err` when the record could not be written; callers that must not act unaudited check it.
+fn try_audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, outcome: Outcome, result: &str) -> Result<(), ()> {
+    let Some(dir) = paths.audit else { return Ok(()) };
     let rec = AuditRecord {
         actor: actor.clone(),
         resource: resource.into(),
@@ -107,9 +112,10 @@ fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, 
         incident_id: None,
         result: result.into(),
     };
-    if let Err(e) = AuditLog::open(dir, None, Limits::default()).and_then(|mut l| l.append(rec, dsa_core::crypto::now_ms())) {
-        eprintln!("warning: identity audit write failed: {e}");
-    }
+    AuditLog::open(dir, None, Limits::default())
+        .and_then(|mut l| l.append(rec, dsa_core::crypto::now_ms()))
+        .map(|_| ())
+        .map_err(|e| eprintln!("warning: identity audit write failed: {e}"))
 }
 
 #[derive(PartialEq)]
@@ -168,6 +174,9 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/vault/unlock"
             | "/v1/vault/lock"
             | "/v1/vault/secrets"
+            | "/v1/vault/secrets/reveal"
+            | "/v1/vault/secrets/revoke"
+            | "/v1/vault/rotate"
             | "/v1/vault/leases"
             | "/v1/vault/leases/revoke"
             | "/v1/permissions"
@@ -336,16 +345,59 @@ fn finish_login(
     respond(200, out)
 }
 
+/// Password (and code when enrolled) again, for a sensitive operation in a live session.
+/// Failures count toward the same lockout as sign-in.
+fn reauth(paths: &AuthPaths, store: &mut IdentityStore, who: &Principal, body: &Value, now: u64) -> Result<(), &'static str> {
+    let user = who.id.as_str();
+    if who.kind != PrincipalKind::User || !store.users.contains_key(user) {
+        return Err("reauth-unavailable");
+    }
+    if store.locked_until(user, now).is_some() {
+        return Err("locked");
+    }
+    let password = body["password"].as_str().filter(|p| p.len() <= MAX_PASSWORD).unwrap_or("");
+    let fail = |store: &mut IdentityStore, method, why| {
+        store.registry.record_failure(who.clone(), method, now);
+        store.note_failure(user, now);
+        audit(paths, who, "reauth", "vault", Outcome::Deny, why);
+    };
+    if !password_verify(password.as_bytes(), &store.users[user].password) {
+        fail(store, AuthMethod::Password, "invalid_credentials");
+        return Err("invalid-credentials");
+    }
+    if let Some(t) = store.users[user].totp.as_ref() {
+        let Some(code) = body["code"].as_str() else {
+            return Err("mfa-required");
+        };
+        let Some(step) = totp::verify(&t.secret, code, now, t.last_step) else {
+            fail(store, AuthMethod::Mfa, "invalid_code");
+            return Err("invalid-code");
+        };
+        if let Some(t) = store.users.get_mut(user).and_then(|u| u.totp.as_mut()) {
+            t.last_step = Some(step);
+        }
+    }
+    Ok(())
+}
+
 /// Returns the response and whether the store changed.
 fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &str, path: &str, body: &Value, now: u64) -> (Response, bool) {
     let mine = |s: &&Session| s.principal == me.principal;
     if path.starts_with("/v1/vault/") {
         let vault = paths.store.with_file_name("vault.json");
-        let (r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, now);
+        let reauth = (method == "POST" && crate::vault_api::REAUTH_ROUTES.contains(&path)).then(|| reauth(paths, store, &me.principal, body, now));
+        let (mut r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, reauth, now);
         if let Some((op, ok, result)) = event {
-            audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+            let written = try_audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+            // A disclosed value must leave a trace: no record, no value.
+            if written.is_err() && ok && op == "vault_reveal" {
+                r = Response {
+                    status: 503,
+                    body: json!({ "error": "audit-unavailable" }).to_string(),
+                };
+            }
         }
-        return (r, false);
+        return (r, reauth.is_some());
     }
     if path == "/v1/permissions" || path.starts_with("/v1/permissions/") {
         let first = store.users.iter().min_by_key(|(n, u)| (u.created_at, (*n).clone())).map(|(n, _)| n.as_str());

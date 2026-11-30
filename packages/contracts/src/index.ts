@@ -264,6 +264,57 @@ export interface HomePermissionChange {
   subject: HomePrincipal;
 }
 
+export const VAULT_CATEGORIES = [
+  "password", "ai_api_key", "oauth_token", "database_credential", "mcp_credential",
+  "git_credential", "service_credential", "encryption_key", "recovery_material", "user_defined"
+] as const;
+export type VaultCategory = (typeof VAULT_CATEGORIES)[number];
+
+export interface HomeVaultStatus {
+  initialized: boolean;
+  locked: boolean;
+  /** This browser's session unlocked it; only that session may add, show or rotate. */
+  unlockedByMe: boolean;
+  locksAt: string;
+  idleMs: number;
+  keyGeneration: number | null;
+  keyRotatedAt: string;
+}
+
+/** Vault entry metadata; never the value. */
+export interface HomeVaultSecret {
+  id: string;
+  name: string;
+  category: VaultCategory;
+  createdAt: string;
+  expiresAt: string;
+  revokedAt: string;
+  expired: boolean;
+  expiringSoon: boolean;
+  mine: boolean;
+  reads: number;
+  lastReadAt: string;
+}
+
+export interface HomeVaultLease {
+  id: string;
+  secretId: string;
+  holder: HomePrincipal;
+  purpose: string;
+  destinations: string[];
+  operations: string[];
+  expiresAt: string;
+  maxUses: number;
+  uses: number;
+  state: "active" | "expired" | "exhausted" | "revoked";
+}
+
+export interface HomeVault {
+  status: HomeVaultStatus;
+  secrets: HomeVaultSecret[];
+  leases: HomeVaultLease[];
+}
+
 export interface HomePermissions {
   grants: HomePermissionGrant[];
   findings: HomePermissionFinding[];

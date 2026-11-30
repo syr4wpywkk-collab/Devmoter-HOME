@@ -12,6 +12,8 @@ const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 4 * 1024;
 /// Text bound for an AI model (logs, diffs) is larger than any auth request.
 const MAX_REDACT_BODY: usize = 256 * 1024;
+/// A 64 KiB vault value plus JSON escaping.
+const MAX_VAULT_BODY: usize = 160 * 1024;
 
 pub fn is_loopback_host(host: &str) -> bool {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
@@ -235,7 +237,11 @@ fn handle(
         || path == "/v1/permissions"
         || path.starts_with("/v1/permissions/")
     {
-        let limit = if path == "/v1/broker/redact" { MAX_REDACT_BODY } else { MAX_BODY };
+        let limit = match path.as_str() {
+            "/v1/broker/redact" => MAX_REDACT_BODY,
+            "/v1/vault/secrets" => MAX_VAULT_BODY,
+            _ => MAX_BODY,
+        };
         match length.unwrap_or(0) {
             n if n > limit => Response {
                 status: 413,

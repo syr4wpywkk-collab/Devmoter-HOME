@@ -189,6 +189,21 @@ fn destination(url: &str) -> Option<Destination> {
     (d.scheme == "https" || (d.scheme == "http" && loopback)).then_some(d)
 }
 
+/// Ends every lease on a revoked secret so no service keeps using it.
+pub fn revoke_for_secret(vault: &Path, secret_id: &str, now: u64) -> Result<usize, String> {
+    let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+    let mut leases = load(vault)?;
+    let mut n = 0;
+    for l in leases.leases.iter_mut().filter(|l| l.secret_id == secret_id && l.revoked_at.is_none()) {
+        l.revoked_at = Some(now);
+        n += 1;
+    }
+    if n > 0 {
+        save(vault, &leases)?;
+    }
+    Ok(n)
+}
+
 /// `/v1/vault/leases*` for a signed-in human.
 pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
     let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());

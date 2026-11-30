@@ -89,12 +89,18 @@ fn audit_or_warn(operation: &str, resource: &str, outcome: Outcome, result: &str
 }
 
 /// Exclusive while held; a crashed process leaves `vault.lock` to remove by hand.
-struct Lock(PathBuf);
+/// The Agent takes the same lock before writing `vault.json`, so neither side saves over
+/// what the other wrote while it waited for a passphrase.
+pub(crate) struct Lock(PathBuf);
 
 impl Lock {
     fn take() -> Result<Self, String> {
-        let p = state_dir().join("vault.lock");
-        std::fs::create_dir_all(state_dir()).map_err(|e| e.to_string())?;
+        Self::at(&state_dir())
+    }
+
+    pub(crate) fn at(dir: &std::path::Path) -> Result<Self, String> {
+        let p = dir.join("vault.lock");
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
         std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)

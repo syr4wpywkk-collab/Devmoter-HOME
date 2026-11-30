@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
@@ -38,7 +38,8 @@ export function parseCookies(header: string | undefined): Map<string, string> {
   return out;
 }
 
-const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : "");
+const MAX_DATE_MS = 8.64e15;
+const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX_DATE_MS ? new Date(v).toISOString() : "");
 const str = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
 const KIND = /^[a-z_]{1,32}$/;
 const PRINCIPAL_ID = /^[A-Za-z0-9._@/*:-]{1,128}$/;
@@ -74,6 +75,62 @@ function parseGrant(v: unknown): HomePermissionGrant | null {
   };
 }
 
+const VAULT_ID = /^[A-Za-z0-9_-]{1,80}$/;
+const CODE = /^\d{6,8}$/;
+const LEASE_STATES = new Set(["active", "expired", "exhausted", "revoked"]);
+const CATEGORIES = new Set<string>(VAULT_CATEGORIES);
+const whole = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
+const secretText = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
+
+export function parseVaultStatus(v: unknown): HomeVaultStatus {
+  const r = rec(v);
+  return {
+    initialized: r.initialized === true,
+    locked: r.locked !== false,
+    unlockedByMe: r.unlocked_by_me === true,
+    locksAt: iso(r.locks_at),
+    idleMs: whole(r.idle_ms),
+    keyGeneration: typeof r.key_generation === "number" && Number.isInteger(r.key_generation) ? r.key_generation : null,
+    keyRotatedAt: iso(r.key_rotated_at)
+  };
+}
+
+export function parseVaultSecret(v: unknown): HomeVaultSecret | null {
+  const r = rec(v);
+  if (typeof r.id !== "string" || !VAULT_ID.test(r.id)) return null;
+  return {
+    id: r.id,
+    name: str(r.name, 100),
+    category: typeof r.category === "string" && CATEGORIES.has(r.category) ? (r.category as VaultCategory) : "user_defined",
+    createdAt: iso(r.created_at),
+    expiresAt: iso(r.expires_at),
+    revokedAt: iso(r.revoked_at),
+    expired: r.expired === true,
+    expiringSoon: r.expiring_soon === true,
+    mine: r.mine === true,
+    reads: whole(r.reads),
+    lastReadAt: iso(r.last_read_at)
+  };
+}
+
+export function parseVaultLease(v: unknown): HomeVaultLease | null {
+  const r = rec(v);
+  if (typeof r.id !== "string" || !VAULT_ID.test(r.id)) return null;
+  const list = (x: unknown, max: number) => (Array.isArray(x) ? x : []).filter((s): s is string => typeof s === "string").slice(0, 8).map((s) => s.slice(0, max));
+  return {
+    id: r.id,
+    secretId: str(r.secret_id, 80),
+    holder: str(r.holder, 160),
+    purpose: str(r.purpose, 200),
+    destinations: list(r.destinations, 256),
+    operations: list(r.operations, 64),
+    expiresAt: iso(r.expires_at),
+    maxUses: whole(r.max_uses),
+    uses: whole(r.uses),
+    state: typeof r.state === "string" && LEASE_STATES.has(r.state) ? (r.state as HomeVaultLease["state"]) : "revoked"
+  };
+}
+
 function parseSession(v: unknown, device: string | null): HomeAuthSession | null {
   if (!v || typeof v !== "object") return null;
   const s = v as Record<string, unknown>;
@@ -106,13 +163,17 @@ function sameOrigin(req: IncomingMessage): boolean {
   }
 }
 
-async function readBody(req: IncomingMessage): Promise<string | null> {
-  if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) return null;
+/** Fits a vault value of MAX_VAULT_VALUE characters even when every one is JSON-escaped. */
+const MAX_VAULT_BODY = 128 * 1024;
+const MAX_VAULT_VALUE = 16 * 1024;
+
+async function readBody(req: IncomingMessage, max = MAX_BODY): Promise<string | null> {
+  if (Number(req.headers["content-length"] ?? 0) > max) return null;
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     size += (chunk as Buffer).length;
-    if (size > MAX_BODY) return null;
+    if (size > max) return null;
     chunks.push(chunk as Buffer);
   }
   return Buffer.concat(chunks).toString("utf8");
@@ -229,8 +290,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     sendJson(res, 200, map ? map(reply.body) : { ok: true });
   }
 
-  async function readInput(req: IncomingMessage, res: ServerResponse): Promise<Record<string, unknown> | null> {
-    const raw = await readBody(req);
+  async function readInput(req: IncomingMessage, res: ServerResponse, max?: number): Promise<Record<string, unknown> | null> {
+    const raw = await readBody(req, max);
     if (raw === null) {
       sendJson(res, 413, { error: "body-too-large" });
       return null;
@@ -394,6 +455,63 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         removed: Number(b.removed) || 0,
         revoked: Number(b.revoked) || 0
       }));
+    }
+    if (route === "GET /vault") {
+      const [st, list, leases] = await Promise.all([
+        agent("GET", "/v1/vault/status", token, undefined, false, device),
+        agent("GET", "/v1/vault/secrets", token, undefined, false, device),
+        agent("GET", "/v1/vault/leases", token, undefined, false, device)
+      ]);
+      if (st === "not-connected" || st.status !== 200) return relay(res, st);
+      const items = (r: typeof list, key: string) => (r !== "not-connected" && r.status === 200 && Array.isArray(r.body[key]) ? (r.body[key] as unknown[]) : []);
+      return sendJson(res, 200, {
+        status: parseVaultStatus(st.body),
+        secrets: items(list, "secrets").slice(0, 500).map(parseVaultSecret).filter((x): x is HomeVaultSecret => x !== null),
+        leases: items(leases, "leases").slice(0, 500).map(parseVaultLease).filter((x): x is HomeVaultLease => x !== null)
+      });
+    }
+    if (route === "POST /vault/unlock") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const passphrase = secretText(input.passphrase, 1024);
+      if (!passphrase) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/vault/unlock", token, JSON.stringify({ passphrase }), false, device), parseVaultStatus);
+    }
+    if (route === "POST /vault/lock") {
+      return relay(res, await agent("POST", "/v1/vault/lock", token, "{}", false, device), () => ({ ok: true }));
+    }
+    if (route === "POST /vault/secrets") {
+      const input = await readInput(req, res, MAX_VAULT_BODY);
+      if (!input) return;
+      const name = typeof input.name === "string" ? input.name.trim() : "";
+      const value = secretText(input.value, MAX_VAULT_VALUE);
+      const category = typeof input.category === "string" && CATEGORIES.has(input.category) ? input.category : undefined;
+      const expires = input.expiresAt === undefined || input.expiresAt === null ? null : typeof input.expiresAt === "number" && Number.isInteger(input.expiresAt) && input.expiresAt > 0 && input.expiresAt <= MAX_DATE_MS ? input.expiresAt : undefined;
+      if (!name || [...name].length > 100 || /\p{Cc}/u.test(name) || !value || !category || expires === undefined) return sendJson(res, 400, { error: "invalid-request" });
+      const body = JSON.stringify({ name, category, value, expires_at: expires });
+      return relay(res, await agent("POST", "/v1/vault/secrets", token, body, false, device), (b) => ({ id: str(b.id, 80) }));
+    }
+    if (route === "POST /vault/secrets/reveal" || route === "POST /vault/rotate") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const password = secretText(input.password, 1024);
+      const code = input.code === undefined || input.code === "" ? undefined : typeof input.code === "string" && CODE.test(input.code) ? input.code : null;
+      const reveal = route === "POST /vault/secrets/reveal";
+      const id = typeof input.id === "string" && VAULT_ID.test(input.id) ? input.id : undefined;
+      const passphrase = secretText(input.passphrase, 1024);
+      if (!password || code === null || (reveal ? !id : !passphrase)) return sendJson(res, 400, { error: "invalid-request" });
+      const body = JSON.stringify(reveal ? { id, password, code } : { password, code, passphrase });
+      if (reveal) {
+        return relay(res, await agent("POST", "/v1/vault/secrets/reveal", token, body, false, device), (b) => ({ value: typeof b.value === "string" ? b.value : "" }));
+      }
+      return relay(res, await agent("POST", "/v1/vault/rotate", token, body, false, device), parseVaultStatus);
+    }
+    if (route === "POST /vault/secrets/revoke" || route === "POST /vault/leases/revoke") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      if (typeof input.id !== "string" || !VAULT_ID.test(input.id)) return sendJson(res, 400, { error: "invalid-request" });
+      const path = route === "POST /vault/secrets/revoke" ? "/v1/vault/secrets/revoke" : "/v1/vault/leases/revoke";
+      return relay(res, await agent("POST", path, token, JSON.stringify({ id: input.id }), false, device), (b) => ({ leasesRevoked: whole(b.leases_revoked) }));
     }
     if (route === "GET /permissions") {
       return relay(res, await agent("GET", "/v1/permissions", token, undefined, false, device), (b): HomePermissions => ({

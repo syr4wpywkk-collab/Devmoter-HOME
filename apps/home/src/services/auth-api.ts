@@ -1,5 +1,5 @@
 import { createPasskey, getPasskey } from "./passkey.ts";
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice, type HomeVault, type HomeVaultStatus, type VaultCategory } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -78,3 +78,12 @@ export const revokeGrant = (id: string) => call<{ revoked: number }>("POST", "/p
 export const revokeSubject = (subject: PrincipalInput) => call<{ revoked: number }>("POST", "/permissions/revoke", { subject });
 export const checkPermission = (input: { subject: PrincipalInput; action: string; resource: PrincipalInput; mfa?: boolean }) =>
   call<{ allowed: boolean; reason: string }>("POST", "/permissions/check", input);
+
+export const getVault = () => call<HomeVault>("GET", "/vault");
+export const unlockVault = (passphrase: string) => call<HomeVaultStatus>("POST", "/vault/unlock", { passphrase });
+export const lockVault = () => call<{ ok: true }>("POST", "/vault/lock", {});
+export const addSecret = (input: { name: string; category: VaultCategory; value: string; expiresAt?: number }) => call<{ id: string }>("POST", "/vault/secrets", input);
+export const revealSecret = (id: string, password: string, code?: string) => call<{ value: string }>("POST", "/vault/secrets/reveal", { id, password, code });
+export const revokeSecret = (id: string) => call<{ leasesRevoked: number }>("POST", "/vault/secrets/revoke", { id });
+export const rotateVaultKey = (password: string, passphrase: string, code?: string) => call<HomeVaultStatus>("POST", "/vault/rotate", { password, passphrase, code });
+export const revokeLease = (id: string) => call<{ leasesRevoked: number }>("POST", "/vault/leases/revoke", { id });
