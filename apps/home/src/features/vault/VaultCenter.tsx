@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { VAULT_CATEGORIES, type HomeVault, type VaultCategory } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { addSecret, AuthApiError, getVault, lockVault, revealSecret, revokeLease, revokeSecret, rotateVaultKey, unlockVault } from "../../services/auth-api.ts";
+import { addSecret, AuthApiError, getVault, grantLease, lockVault, revealSecret, revokeLease, revokeSecret, rotateVaultKey, setLeaseBudget, unlockVault, type LeaseInput } from "../../services/auth-api.ts";
 
 const REVEAL_MS = 30_000;
 const ERRORS: Record<string, MessageKey> = {
@@ -17,7 +17,18 @@ const ERRORS: Record<string, MessageKey> = {
   "reveal-denied": "vault.error.denied",
   "secret-not-text": "vault.error.notText"
 };
-const errorKey = (e: unknown): MessageKey => (e instanceof AuthApiError && ERRORS[e.code]) || "vault.error.failed";
+const LEASE_ERRORS: Record<string, MessageKey> = {
+  ...ERRORS,
+  "mfa-required": "vault.error.mfaSession",
+  "secret-unusable": "vault.error.secretUnusable",
+  "too-many-leases": "vault.error.tooManyLeases",
+  "lease-ended": "vault.error.leaseEnded",
+  "max_uses must be between the uses so far and 1000": "vault.error.budget"
+};
+const INJECTS: LeaseInput["inject"][] = ["bearer", "x_api_key", "x_goog_api_key"];
+const errorKey = (e: unknown, map = ERRORS): MessageKey => (e instanceof AuthApiError && map[e.code]) || "vault.error.failed";
+const csv = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
+const EMPTY_LEASE = { secretId: "", holder: "", purpose: "", destination: "", operations: "", paths: "", ttl: "60", maxUses: "100", inject: "bearer" as LeaseInput["inject"] };
 
 /** Vault: secret metadata, unlock/lock, add, show after re-entering the password, revoke, key rotation and Broker leases. */
 export function VaultCenter() {
@@ -37,6 +48,8 @@ export function VaultCenter() {
   const [password, setPassword] = useState("");
   const [code, setCode] = useState("");
   const [rotating, setRotating] = useState(false);
+  const [lease, setLease] = useState(EMPTY_LEASE);
+  const [budgets, setBudgets] = useState<Record<string, string>>({});
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const when = (iso: string) => (iso ? date.format(new Date(iso)) : t("vault.never"));
 
@@ -56,10 +69,11 @@ export function VaultCenter() {
     return () => clearTimeout(timer);
   }, [shown]);
 
-  const run = (op: () => Promise<unknown>) => {
+  const run = (op: () => Promise<unknown>, map = ERRORS) => {
     setError(null);
-    op().then(load, (e: unknown) => setError(errorKey(e)));
+    op().then(load, (e: unknown) => setError(errorKey(e, map)));
   };
+  const field = (k: keyof typeof EMPTY_LEASE) => (e: { target: { value: string } }) => setLease((l) => ({ ...l, [k]: e.target.value }));
   const clearAuth = () => {
     setPassword("");
     setCode("");
@@ -200,15 +214,61 @@ export function VaultCenter() {
                   <span>
                     <strong>{t("vault.leaseOf", { holder: l.holder, secret: names.get(l.secretId) ?? l.secretId })}</strong>
                     <span className="dm-muted">{l.purpose} · {l.destinations.join(", ")}</span>
+                    <span className="dm-muted">{t("vault.leaseScope", { operations: l.operations.join(", "), paths: l.paths.length ? l.paths.join(", ") : t("vault.leaseAnyPath"), inject: l.inject })}</span>
                     <span className={l.state === "active" ? "dm-muted" : "dm-auth__warn"}>
                       {t(`vault.lease.${l.state}` as MessageKey)} · {t("vault.leaseUses", { uses: l.uses, max: l.maxUses, time: when(l.expiresAt) })}
                     </span>
                   </span>
-                  {l.state === "active" ? <button type="button" className="dm-button" onClick={() => run(() => revokeLease(l.id))}>{t("vault.revoke")}</button> : null}
+                  {l.state === "active" || l.state === "exhausted" ? (
+                    <form className="dm-auth__add" onSubmit={(e) => {
+                      e.preventDefault();
+                      run(() => setLeaseBudget(l.id, Number(budgets[l.id])).then(() => setBudgets((b) => ({ ...b, [l.id]: "" }))), LEASE_ERRORS);
+                    }}>
+                      <input type="number" min={Math.max(1, l.uses)} max={1000} value={budgets[l.id] ?? ""} placeholder={String(l.maxUses)} aria-label={t("vault.budget")} onChange={(e) => setBudgets((b) => ({ ...b, [l.id]: e.target.value }))} />
+                      <button type="submit" className="dm-button" disabled={!budgets[l.id]}>{t("vault.budgetButton")}</button>
+                      {l.state === "active" ? <button type="button" className="dm-button" onClick={() => run(() => revokeLease(l.id))}>{t("vault.revoke")}</button> : null}
+                    </form>
+                  ) : null}
                 </li>
               ))}
             </ul>
           )}
+          {mine && data.secrets.some((s) => !s.revokedAt && !s.expired) ? (
+            <>
+              <h3>{t("vault.grant")}</h3>
+              <p className="dm-muted">{t("vault.grantIntro")}</p>
+              <form className="dm-perm__form" onSubmit={(e) => {
+                e.preventDefault();
+                const input: LeaseInput = {
+                  secretId: lease.secretId, holder: lease.holder.trim(), purpose: lease.purpose.trim(), destinations: [lease.destination.trim()],
+                  operations: csv(lease.operations), paths: csv(lease.paths), ttlMinutes: Number(lease.ttl), maxUses: Number(lease.maxUses), inject: lease.inject
+                };
+                run(() => grantLease(input).then(() => setLease(EMPTY_LEASE)), LEASE_ERRORS);
+              }}>
+                <label>{t("vault.grantSecret")}
+                  <select value={lease.secretId} onChange={field("secretId")}>
+                    <option value="" />
+                    {data.secrets.filter((s) => !s.revokedAt && !s.expired).map((s) => <option key={s.id} value={s.id}>{s.name}</option>)}
+                  </select>
+                </label>
+                <label>{t("vault.grantHolder")}<input value={lease.holder} maxLength={136} placeholder="service:fast" onChange={field("holder")} /></label>
+                <label>{t("vault.grantPurpose")}<input value={lease.purpose} maxLength={200} onChange={field("purpose")} /></label>
+                <label>{t("vault.grantDestination")}<input type="url" value={lease.destination} maxLength={256} placeholder="https://api.openai.com" onChange={field("destination")} /></label>
+                <label>{t("vault.grantOperations")}<input value={lease.operations} maxLength={300} placeholder="chat" onChange={field("operations")} /></label>
+                <label>{t("vault.grantPaths")}<input value={lease.paths} maxLength={2000} placeholder="/v1/chat/completions" onChange={field("paths")} /></label>
+                <label>{t("vault.grantTtl")}<input type="number" min={1} max={1440} value={lease.ttl} onChange={field("ttl")} /></label>
+                <label>{t("vault.grantMaxUses")}<input type="number" min={1} max={1000} value={lease.maxUses} onChange={field("maxUses")} /></label>
+                <label>{t("vault.grantInject")}
+                  <select value={lease.inject} onChange={field("inject")}>
+                    {INJECTS.map((i) => <option key={i} value={i}>{i}</option>)}
+                  </select>
+                </label>
+                <div className="dm-auth__add">
+                  <button type="submit" className="dm-button" disabled={!lease.secretId || !lease.holder.trim() || !lease.purpose.trim() || !lease.destination.trim() || !csv(lease.operations).length}>{t("vault.grantButton")}</button>
+                </div>
+              </form>
+            </>
+          ) : null}
 
           {mine ? (
             <>

@@ -63,7 +63,9 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
       if (url.pathname === "/v1/vault/status") return reply(200, { initialized: true, locked: false, unlocked_by_me: true, idle_ms: 900000, locks_at: 10, key_generation: 2, key_rotated_at: 5 });
       if (url.pathname === "/v1/vault/secrets" && init.method === "GET") return reply(200, { secrets: [{ id: "sec_1", name: "openai", category: "ai_api_key", created_at: 1, expires_at: 9, revoked_at: null, expired: false, expiring_soon: true, mine: true, reads: 3, last_read_at: 4, value: "sk-leak" }, { id: "sec_far", name: "far", category: "password", created_at: 1, expires_at: 1e300 }, { id: "../x", name: "bad" }] });
-      if (url.pathname === "/v1/vault/leases" && init.method === "GET") return reply(200, { leases: [{ id: "lease_1", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com:443"], operations: ["chat"], expires_at: 8, max_uses: 10, uses: 2, revoked_at: null, state: "active" }] });
+      if (url.pathname === "/v1/vault/leases" && init.method === "GET") return reply(200, { leases: [{ id: "lease_1", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com:443"], operations: ["chat"], expires_at: 8, max_uses: 10, uses: 2, revoked_at: null, state: "active" }, { id: "lease_2", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: [], operations: [], paths: ["/v1/chat"], delivery: "proxy", inject: "x_api_key", expires_at: 8, max_uses: 2, uses: 2, revoked_at: null, state: "used_up" }] });
+      if (url.pathname === "/v1/vault/leases" && init.method === "POST") return reply(200, { lease: { id: "lease_3", ...JSON.parse(init.body ?? "{}"), destinations: ["https://api.openai.com:443"], expires_at: 9, uses: 0, state: "active" } });
+      if (url.pathname === "/v1/vault/leases/budget") return reply(200, { lease: { id: "lease_1", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: [], operations: [], expires_at: 8, max_uses: JSON.parse(init.body ?? "{}").max_uses, uses: 2, state: "active" } });
       if (url.pathname === "/v1/vault/secrets") return reply(200, { id: "sec_2" });
       if (url.pathname === "/v1/vault/secrets/reveal") {
         const b = JSON.parse(init.body ?? "{}") as { password: string };
@@ -344,4 +346,27 @@ test("Vault data is filtered, values only come back from reveal, and inputs are 
   const revoked = await call("POST", `${P}/auth/vault/secrets/revoke`, { cookie, body: JSON.stringify({ id: "sec_1" }) });
   assert.deepEqual(revoked.json, { leasesRevoked: 1 });
   assert.equal((await call("POST", `${P}/auth/vault/leases/revoke`, { cookie, body: JSON.stringify({ id: "../x" }) })).status, 400);
+
+  const leases = (await call("GET", `${P}/auth/vault`, { cookie })).json as { leases: { state: string; paths: string[]; inject: string; delivery: string }[] };
+  assert.deepEqual(leases.leases.map((l) => l.state), ["active", "exhausted"]);
+  assert.deepEqual([leases.leases[1]!.paths, leases.leases[1]!.inject, leases.leases[0]!.delivery], [["/v1/chat"], "x_api_key", "proxy"]);
+
+  const lease = { secretId: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com"], operations: ["chat"], paths: ["/v1/chat/completions"], ttlMinutes: 60, maxUses: 100, inject: "bearer" };
+  const granted = await call("POST", `${P}/auth/vault/leases`, { cookie, body: JSON.stringify(lease) });
+  assert.equal((granted.json as { lease: { id: string; state: string } }).lease.id, "lease_3");
+  const sent = JSON.parse(seen.findLast((x) => x.path === "/v1/vault/leases" && x.body)!.body!);
+  assert.deepEqual(sent, { secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com"], operations: ["chat"], paths: ["/v1/chat/completions"], ttl_minutes: 60, max_uses: 100, inject: "bearer", delivery: "proxy" });
+  await call("POST", `${P}/auth/vault/leases`, { cookie, body: JSON.stringify({ ...lease, paths: [] }) });
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/leases" && x.body)!.body!).paths, null, "no paths means any path");
+  const before = seen.length;
+  for (const bad of [{ holder: "user:me" }, { holder: "service:" }, { purpose: " " }, { destinations: [] }, { destinations: ["ftp://x"] }, { operations: ["a b"] }, { paths: ["v1"] }, { paths: ["/a?b"] }, { ttlMinutes: 0 }, { ttlMinutes: 1441 }, { maxUses: 1001 }, { maxUses: 1.5 }, { inject: "cookie" }, { secretId: "../x" }]) {
+    assert.equal((await call("POST", `${P}/auth/vault/leases`, { cookie, body: JSON.stringify({ ...lease, ...bad }) })).status, 400, JSON.stringify(bad));
+  }
+  assert.equal(seen.length, before, "rejected before the agent");
+  const budget = await call("POST", `${P}/auth/vault/leases/budget`, { cookie, body: JSON.stringify({ id: "lease_1", maxUses: 50 }) });
+  assert.equal((budget.json as { lease: { maxUses: number } }).lease.maxUses, 50);
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/vault/leases/budget")!.body!), { id: "lease_1", max_uses: 50 });
+  for (const bad of [{ id: "lease_1", maxUses: 0 }, { id: "lease_1" }, { id: "../x", maxUses: 5 }]) {
+    assert.equal((await call("POST", `${P}/auth/vault/leases/budget`, { cookie, body: JSON.stringify(bad) })).status, 400);
+  }
 });

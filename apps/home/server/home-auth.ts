@@ -78,6 +78,12 @@ function parseGrant(v: unknown): HomePermissionGrant | null {
 const VAULT_ID = /^[A-Za-z0-9_-]{1,80}$/;
 const CODE = /^\d{6,8}$/;
 const LEASE_STATES = new Set(["active", "expired", "exhausted", "revoked"]);
+const INJECTS = new Set(["bearer", "x_api_key", "x_goog_api_key"]);
+const HOLDER = /^service:[A-Za-z0-9._/-]{1,128}$/;
+const OPERATION = /^[A-Za-z0-9._:-]{1,64}$/;
+const intIn = (v: unknown, min: number, max: number) => (typeof v === "number" && Number.isInteger(v) && v >= min && v <= max ? v : undefined);
+const textList = (v: unknown, min: number, max: number, ok: (s: string) => boolean) =>
+  Array.isArray(v) && v.length >= min && v.length <= max && v.every((s) => typeof s === "string" && ok(s)) ? (v as string[]) : undefined;
 const CATEGORIES = new Set<string>(VAULT_CATEGORIES);
 const whole = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : 0);
 const secretText = (v: unknown, max: number) => (typeof v === "string" && v.length > 0 && v.length <= max ? v : undefined);
@@ -124,10 +130,14 @@ export function parseVaultLease(v: unknown): HomeVaultLease | null {
     purpose: str(r.purpose, 200),
     destinations: list(r.destinations, 256),
     operations: list(r.operations, 64),
+    paths: (Array.isArray(r.paths) ? r.paths : []).filter((s): s is string => typeof s === "string").slice(0, 16).map((s) => s.slice(0, 256)),
+    delivery: r.delivery === "value" ? "value" : "proxy",
+    inject: typeof r.inject === "string" && INJECTS.has(r.inject) ? (r.inject as HomeVaultLease["inject"]) : "bearer",
     expiresAt: iso(r.expires_at),
     maxUses: whole(r.max_uses),
     uses: whole(r.uses),
-    state: typeof r.state === "string" && LEASE_STATES.has(r.state) ? (r.state as HomeVaultLease["state"]) : "revoked"
+    // The agent calls a lease with no uses left `used_up`.
+    state: r.state === "used_up" ? "exhausted" : typeof r.state === "string" && LEASE_STATES.has(r.state) ? (r.state as HomeVaultLease["state"]) : "revoked"
   };
 }
 
@@ -512,6 +522,29 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       if (typeof input.id !== "string" || !VAULT_ID.test(input.id)) return sendJson(res, 400, { error: "invalid-request" });
       const path = route === "POST /vault/secrets/revoke" ? "/v1/vault/secrets/revoke" : "/v1/vault/leases/revoke";
       return relay(res, await agent("POST", path, token, JSON.stringify({ id: input.id }), false, device), (b) => ({ leasesRevoked: whole(b.leases_revoked) }));
+    }
+    if (route === "POST /vault/leases") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const purpose = typeof input.purpose === "string" ? input.purpose.trim() : "";
+      const destinations = textList(input.destinations, 1, 8, (u) => u.length <= 256 && /^https?:\/\/[^\s]+$/.test(u));
+      const operations = textList(input.operations, 1, 8, (o) => OPERATION.test(o));
+      const paths = input.paths === undefined || (Array.isArray(input.paths) && input.paths.length === 0) ? null : textList(input.paths, 1, 16, (q) => q.length <= 256 && q.startsWith("/") && !q.startsWith("//") && !/[?#\s\\]/.test(q));
+      const ttl = intIn(input.ttlMinutes, 1, 1440);
+      const maxUses = intIn(input.maxUses, 1, 1000);
+      const inject = typeof input.inject === "string" && INJECTS.has(input.inject) ? input.inject : undefined;
+      if (typeof input.secretId !== "string" || !VAULT_ID.test(input.secretId) || typeof input.holder !== "string" || !HOLDER.test(input.holder) || !purpose || purpose.length > 200 || /\p{Cc}/u.test(purpose) || !destinations || !operations || paths === undefined || !ttl || !maxUses || !inject) {
+        return sendJson(res, 400, { error: "invalid-request" });
+      }
+      const body = JSON.stringify({ secret_id: input.secretId, holder: input.holder, purpose, destinations, operations, paths, ttl_minutes: ttl, max_uses: maxUses, inject, delivery: "proxy" });
+      return relay(res, await agent("POST", "/v1/vault/leases", token, body, false, device), (b) => ({ lease: parseVaultLease(b.lease) }));
+    }
+    if (route === "POST /vault/leases/budget") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const maxUses = intIn(input.maxUses, 1, 1000);
+      if (typeof input.id !== "string" || !VAULT_ID.test(input.id) || !maxUses) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/vault/leases/budget", token, JSON.stringify({ id: input.id, max_uses: maxUses }), false, device), (b) => ({ lease: parseVaultLease(b.lease) }));
     }
     if (route === "GET /permissions") {
       return relay(res, await agent("GET", "/v1/permissions", token, undefined, false, device), (b): HomePermissions => ({
