@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { randomBytes } from "node:crypto";
-import type { HomeAuthMode, HomeAuthSession, HomeAuthStatus, HomeLoginActivity } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthMode, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
