@@ -133,6 +133,15 @@ impl SessionRegistry {
     }
 
     pub fn validate(&mut self, token: &str, domain: Domain, now: u64) -> Result<Session, DecisionReason> {
+        self.validate_with(token, domain, now, true)
+    }
+
+    /// Like `validate`, but does not count as use: background refreshes must not keep an idle session alive.
+    pub fn validate_passive(&mut self, token: &str, domain: Domain, now: u64) -> Result<Session, DecisionReason> {
+        self.validate_with(token, domain, now, false)
+    }
+
+    fn validate_with(&mut self, token: &str, domain: Domain, now: u64, touch: bool) -> Result<Session, DecisionReason> {
         let digest = crypto::sha256_hex(token.as_bytes());
         let id = self.by_digest.get(&digest).ok_or(DecisionReason::Unauthenticated)?;
         let s = self.sessions.get_mut(id).ok_or(DecisionReason::Unauthenticated)?;
@@ -145,7 +154,9 @@ impl SessionRegistry {
             Domain::Recovery if !recovery => return Err(DecisionReason::RecoverySessionScope),
             _ => {}
         }
-        s.last_seen = now;
+        if touch {
+            s.last_seen = now;
+        }
         Ok(s.clone())
     }
 

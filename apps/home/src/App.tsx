@@ -3,6 +3,9 @@ import { builtinModules, createModuleRegistry } from "@devmoter/module-registry"
 import { I18nProvider, useI18n } from "./i18n/I18nProvider.tsx";
 import { usePreferences } from "./hooks/usePreferences.ts";
 import { useOverview } from "./hooks/useOverview.ts";
+import { needsLogin, useAuth } from "./hooks/useAuth.ts";
+import { LoginScreen } from "./features/auth/LoginScreen.tsx";
+import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useRoute } from "./hooks/useRoute.ts";
 import { Header } from "./layouts/Header.tsx";
 import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
@@ -23,10 +26,10 @@ function isTyping(target: EventTarget | null): boolean {
   return !!el && (el.isContentEditable || ["INPUT", "TEXTAREA", "SELECT"].includes(el.tagName));
 }
 
-function Shell({ preferences, update }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void }) {
+function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; onAuthChanged: () => void }) {
   const { t, text } = useI18n();
   const [route, navigate] = useRoute();
-  const overview = useOverview();
+  const overview = useOverview(onAuthChanged);
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [palette, setPalette] = useState<string | null>(null);
   const modules = useMemo(() => registry.list(), []);
@@ -78,13 +81,13 @@ function Shell({ preferences, update }: { preferences: Preferences; update: (pat
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} />;
   else if (route === "projects") page = <ProjectsPage />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
-  else if (route === "settings") page = <SettingsPage preferences={preferences} update={update} />;
+  else if (route === "settings") page = <SettingsPage preferences={preferences} update={update} auth={auth} onAuthChanged={onAuthChanged} />;
   else page = <HomePage overview={overview} modules={modules} />;
 
   return (
     <div className={`dm-app${preferences.sidebarCollapsed ? " is-collapsed" : ""}`}>
       <a className="dm-skip" href="#dm-main" onClick={(e) => { e.preventDefault(); document.getElementById("dm-main")?.focus(); }}>{t("app.skip")}</a>
-      <Header connection={overview.connection} security={overview.data?.security} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
+      <Header auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
       <main id="dm-main" className="dm-main" tabIndex={-1}>{page}</main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />
@@ -95,9 +98,11 @@ function Shell({ preferences, update }: { preferences: Preferences; update: (pat
 
 export function App() {
   const { preferences, update } = usePreferences();
-  return (
-    <I18nProvider locale={preferences.locale}>
-      <Shell preferences={preferences} update={update} />
-    </I18nProvider>
-  );
+  const auth = useAuth();
+  const status = auth.phase === "ready" ? auth.status : null;
+  let body: React.ReactNode;
+  if (auth.phase === "loading") body = null;
+  else if (needsLogin(auth)) body = <LoginScreen status={status} onSignedIn={auth.reload} />;
+  else body = <Shell preferences={preferences} update={update} auth={status} onAuthChanged={auth.reload} />;
+  return <I18nProvider locale={preferences.locale}>{body}</I18nProvider>;
 }

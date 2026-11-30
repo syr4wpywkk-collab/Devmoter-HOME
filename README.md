@@ -38,6 +38,7 @@ npm run start          # serves UI + API on http://127.0.0.1:8790
 | `DEVMOTER_HOME_FAST_URL` | unset | Loopback base URL of a running FAST, e.g. `http://127.0.0.1:8787`. HOME probes `GET /api/health`. |
 | `DEVMOTER_HOME_BASE_URL` | unset | Loopback base URL of a running BASE. HOME probes `GET /v1/health`. Give BASE its own port if FAST already uses 8787. |
 | `DEVMOTER_HOME_SECURITY_URL` | unset | Loopback base URL of `devmoter-security serve` (default `http://127.0.0.1:8795`). HOME reads `GET /v1/posture`. |
+| `DEVMOTER_HOME_AUTH` | `off` | `required` makes every API call except `/health` and `/auth/*` need a sign-in with a Security Agent account (`devmoter-security identity init --user U`). The session token lives only in an `HttpOnly; SameSite=Strict` cookie; POSTs need a same-origin JSON request. If the agent is unreachable, signed-in requests get 503 (fail closed). |
 | `DEVMOTER_HOME_SECURITY_TOKEN_FILE` | `$DEVMOTER_SECURITY_DIR/api-token` (default `~/.devmoter/security/api-token`) | Owner-only API token created by `devmoter-security serve`; sent as `Authorization: Bearer` to `/v1/posture` and never forwarded to the UI. |
 
 To use HOME from another device, forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 host`); do not expose it publicly.

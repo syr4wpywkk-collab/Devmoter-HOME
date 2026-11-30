@@ -35,7 +35,17 @@ impl Env {
             defense: &self.defense,
             audit: None,
         };
-        let r: Response = identity::handle(&paths, &AuthRequest { method, path, session, body }, now);
+        let r: Response = identity::handle(
+            &paths,
+            &AuthRequest {
+                method,
+                path,
+                session,
+                body,
+                passive: false,
+            },
+            now,
+        );
         (r.status, serde_json::from_str(&r.body).unwrap())
     }
 
@@ -125,6 +135,33 @@ fn lockout_survives_other_accounts_activity_and_idle_time_is_saved() {
     let token = e.login(PW, 0).1["token"].as_str().unwrap().to_string();
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000).0, 200);
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000 + 29 * 60_000).0, 200);
+}
+
+#[test]
+fn passive_checks_do_not_extend_the_idle_timeout() {
+    let e = Env::new("passive");
+    let token = e.login(PW, 0).1["token"].as_str().unwrap().to_string();
+    let paths = identity::AuthPaths {
+        store: &e.store,
+        defense: &e.defense,
+        audit: None,
+    };
+    let passive = |now| {
+        identity::handle(
+            &paths,
+            &AuthRequest {
+                method: "GET",
+                path: "/v1/auth/session",
+                session: Some(&token),
+                body: "",
+                passive: true,
+            },
+            now,
+        )
+        .status
+    };
+    assert_eq!(passive(20 * 60_000), 200);
+    assert_eq!(passive(31 * 60_000), 401, "background refreshes alone let the session go idle");
 }
 
 #[test]

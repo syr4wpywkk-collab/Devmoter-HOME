@@ -149,6 +149,8 @@ pub struct AuthRequest<'a> {
     pub path: &'a str,
     pub session: Option<&'a str>,
     pub body: &'a str,
+    /// `X-DevMoter-Passive: 1`: a background refresh that must not extend the idle timeout.
+    pub passive: bool,
 }
 
 pub struct AuthPaths<'a> {
@@ -253,7 +255,12 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             let Some(token) = req.session else {
                 return err(401, "session-required");
             };
-            let session = match store.registry.validate(token, Domain::Normal, now) {
+            let validated = if req.passive {
+                store.registry.validate_passive(token, Domain::Normal, now)
+            } else {
+                store.registry.validate(token, Domain::Normal, now)
+            };
+            let session = match validated {
                 Ok(s) if store.users.contains_key(&s.principal.id) => s,
                 _ => return err(401, "session-invalid"),
             };
@@ -270,7 +277,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             }
             // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
             let r = authed(paths, &mut store, &session, m, p, &body, now);
-            if store.save(paths.store, now).is_err() {
+            if (!req.passive || r.1) && store.save(paths.store, now).is_err() {
                 return err(503, "identity-unavailable");
             }
             r.0
@@ -376,6 +383,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
                     .sessions()
                     .filter(mine)
                     .filter(|s| s.device_id.as_deref() == Some(device))
+                    .filter(|s| state_of(s, now) == "active")
                     .map(|s| s.id.clone())
                     .collect()
             } else if body["all"].as_bool() == Some(true) {
@@ -385,6 +393,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
                     .sessions()
                     .filter(mine)
                     .filter(|s| !others || s.id != me.id)
+                    .filter(|s| state_of(s, now) == "active")
                     .map(|s| s.id.clone())
                     .collect()
             } else {

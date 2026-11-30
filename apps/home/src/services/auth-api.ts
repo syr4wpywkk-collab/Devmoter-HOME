@@ -1,0 +1,48 @@
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity } from "@devmoter/contracts";
+
+export class AuthApiError extends Error {
+  readonly status: number;
+  readonly code: string;
+  readonly retryAfterMs?: number;
+  constructor(status: number, code: string, retryAfterMs?: number) {
+    super(code);
+    this.status = status;
+    this.code = code;
+    this.retryAfterMs = retryAfterMs;
+  }
+}
+
+async function call<T>(method: "GET" | "POST", path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
+  const response = await fetch(`${HOME_API_PREFIX}/auth${path}`, {
+    method,
+    signal,
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: body === undefined ? { accept: "application/json" } : { accept: "application/json", "content-type": "application/json" },
+    body: body === undefined ? undefined : JSON.stringify(body)
+  });
+  const payload = (await response.json().catch(() => ({}))) as Record<string, unknown>;
+  if (!response.ok) {
+    const retry = typeof payload.retryAfterMs === "number" ? payload.retryAfterMs : undefined;
+    throw new AuthApiError(response.status, typeof payload.error === "string" ? payload.error : `http-${response.status}`, retry);
+  }
+  return payload as T;
+}
+
+export function isAuthStatus(v: unknown): v is HomeAuthStatus {
+  const s = v as Partial<HomeAuthStatus> | null;
+  return !!s && (s.mode === "off" || s.mode === "required") && typeof s.agent === "string" && typeof s.configured === "boolean";
+}
+
+export async function fetchAuthStatus(signal?: AbortSignal): Promise<HomeAuthStatus> {
+  const s = await call<unknown>("GET", "/status", undefined, signal);
+  if (!isAuthStatus(s)) throw new AuthApiError(502, "unexpected-response");
+  return s;
+}
+
+export const login = (user: string, password: string) => call<{ session: HomeAuthSession }>("POST", "/login", { user, password });
+export const logout = () => call<{ ok: true }>("POST", "/logout", {});
+export const listSessions = () => call<{ sessions: HomeAuthSession[] }>("GET", "/sessions").then((r) => r.sessions);
+export const listActivity = () => call<{ activity: HomeLoginActivity[] }>("GET", "/activity").then((r) => r.activity);
+export const revokeSession = (id: string) => call<{ revoked: number }>("POST", "/revoke", { id });
+export const revokeOtherSessions = () => call<{ revoked: number }>("POST", "/revoke", { others: true });

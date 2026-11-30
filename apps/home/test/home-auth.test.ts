@@ -1,0 +1,157 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { createServer, request, type Server } from "node:http";
+import { mkdtempSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import path from "node:path";
+import { builtinModules, createModuleRegistry } from "@devmoter/module-registry";
+import { createHomeApi } from "../server/api.ts";
+import type { AuthFetcher } from "../server/home-auth.ts";
+
+const root = mkdtempSync(path.join(tmpdir(), "home-auth-"));
+const API = "0123456789abcdef0123456789abcdef";
+writeFileSync(path.join(root, "api-token"), API);
+const TOKEN = `dsasess_${"a".repeat(64)}`;
+
+type Seen = { method: string; path: string; headers: Record<string, string>; body?: string };
+const seen: Seen[] = [];
+let agentDown = false;
+let sessionValid = true;
+const session = (current: boolean, device = "home-xxxxxxxxxxxxxxxxxxxxxx") => ({
+  id: current ? "ses_me" : "ses_other", user: "owner", method: "password", mfa: false, device_id: device,
+  issued_at: 1_800_000_000_000, expires_at: Date.now() + 3_600_000, last_seen: 1_800_000_000_000, state: "active", current
+});
+const reply = (status: number, body: unknown) => new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } });
+
+const agent: AuthFetcher = async (url, init) => {
+  seen.push({ method: init.method, path: url.pathname, headers: init.headers, body: init.body });
+  if (agentDown) throw new TypeError("fetch failed");
+  if (init.headers.authorization !== `Bearer ${API}`) return reply(401, { error: "unauthorized" });
+  const s = init.headers["x-devmoter-session"];
+  switch (`${init.method} ${url.pathname}`) {
+    case "GET /v1/auth/status": return reply(200, { configured: true });
+    case "POST /v1/auth/login": {
+      const b = JSON.parse(init.body ?? "{}") as { password: string; device: string };
+      if (b.password !== "right password!") return reply(401, { error: "invalid-credentials" });
+      return reply(200, { token: TOKEN, session: session(true, b.device) });
+    }
+    default:
+      if (s !== TOKEN || !sessionValid) return reply(401, { error: "session-invalid" });
+      if (url.pathname === "/v1/auth/session") return reply(200, { session: session(true), failed_logins_24h: 2 });
+      if (url.pathname === "/v1/auth/sessions") return reply(200, { sessions: [session(true), session(false)] });
+      if (url.pathname === "/v1/auth/activity") return reply(200, { activity: [{ at: 1, principal: "user:owner", method: "password", success: false, event: "login_failed", session_id: null }] });
+      if (url.pathname === "/v1/auth/revoke") return reply(200, { revoked: 1 });
+      if (url.pathname === "/v1/auth/logout") return reply(200, { ok: true });
+      return reply(404, { error: "not-found" });
+  }
+};
+
+function serve(env: NodeJS.ProcessEnv) {
+  const api = createHomeApi({
+    root, version: "0.1.0", registry: createModuleRegistry(builtinModules), env, bind: { host: "127.0.0.1", port: 0 },
+    fetch: async () => { throw new TypeError("fetch failed"); },
+    authFetch: agent
+  });
+  const server: Server = createServer((req, res) => void api.handle(req, res));
+  return server;
+}
+
+const env = { DEVMOTER_HOME_AUTH: "required", DEVMOTER_HOME_SECURITY_URL: "http://127.0.0.1:8795", DEVMOTER_HOME_SECURITY_TOKEN_FILE: path.join(root, "api-token") };
+const server = serve(env);
+await new Promise<void>((r) => server.listen(0, "127.0.0.1", r));
+const port = (server.address() as { port: number }).port;
+after(() => server.close());
+
+function call(method: string, pathname: string, opts: { cookie?: string; body?: string; origin?: string; type?: string } = {}) {
+  return new Promise<{ status: number; headers: Record<string, string | string[] | undefined>; json: Record<string, unknown> }>((resolve, reject) => {
+    const headers: Record<string, string> = { host: `127.0.0.1:${port}` };
+    if (opts.cookie) headers.cookie = opts.cookie;
+    if (opts.origin) headers.origin = opts.origin;
+    if (opts.body !== undefined) headers["content-type"] = opts.type ?? "application/json";
+    const req = request({ host: "127.0.0.1", port, method, path: pathname, headers }, (res) => {
+      let body = "";
+      res.on("data", (c) => (body += c));
+      res.on("end", () => resolve({ status: res.statusCode ?? 0, headers: res.headers, json: body ? (JSON.parse(body) as Record<string, unknown>) : {} }));
+    });
+    req.on("error", reject);
+    req.end(opts.body);
+  });
+}
+
+const P = "/api/home/v1";
+const cookie = `devmoter_home_session=${TOKEN}`;
+
+test("required mode keeps the API closed until sign-in", async () => {
+  assert.equal((await call("GET", `${P}/overview`)).status, 401);
+  assert.equal((await call("GET", `${P}/health`)).status, 200);
+  const status = await call("GET", `${P}/auth/status`);
+  assert.deepEqual([status.json.mode, status.json.agent, status.json.configured, status.json.session], ["required", "connected", true, null]);
+});
+
+test("login sets HttpOnly SameSite=Strict cookies and never returns the token", async () => {
+  const bad = await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "nope" }) });
+  assert.equal(bad.status, 401);
+  assert.equal(bad.json.error, "invalid-credentials");
+  const ok = await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "right password!" }) });
+  assert.equal(ok.status, 200);
+  assert.ok(!JSON.stringify(ok.json).includes(TOKEN));
+  const cookies = (ok.headers["set-cookie"] ?? []) as string[];
+  assert.equal(cookies.length, 2);
+  assert.ok(cookies[0]!.startsWith(`devmoter_home_session=${TOKEN};`));
+  for (const c of cookies) assert.match(c, /Path=\/api\/home\/v1\/; HttpOnly; SameSite=Strict/);
+  assert.match(cookies[1]!, /^devmoter_home_device=home-[A-Za-z0-9_-]+;/);
+  const login = seen.findLast((s) => s.path === "/v1/auth/login")!;
+  assert.match(JSON.parse(login.body!).device, /^home-/);
+});
+
+test("a valid session opens the API; the Auth Center data is filtered", async () => {
+  assert.equal((await call("GET", `${P}/overview`, { cookie })).status, 200);
+  const st = await call("GET", `${P}/auth/status`, { cookie });
+  assert.equal((st.json.session as { user: string }).user, "owner");
+  assert.equal(st.json.failedLogins24h, 2);
+  const list = await call("GET", `${P}/auth/sessions`, { cookie: `${cookie}; devmoter_home_device=home-xxxxxxxxxxxxxxxxxxxxxx` });
+  assert.equal((list.json.sessions as unknown[]).length, 2);
+  assert.equal((list.json.sessions as { thisDevice: boolean }[])[1]?.thisDevice, true);
+  const act = await call("GET", `${P}/auth/activity`, { cookie });
+  assert.deepEqual(Object.keys((act.json.activity as object[])[0] ?? {}).sort(), ["at", "event", "method", "success"]);
+  assert.equal((await call("POST", `${P}/auth/revoke`, { cookie, body: JSON.stringify({ others: true }) })).json.revoked, 1);
+  const rev = seen.findLast((s) => s.path === "/v1/auth/revoke")!;
+  assert.deepEqual(JSON.parse(rev.body!), { all: true, keep_current: true });
+});
+
+test("cross-site and non-JSON POSTs are refused", async () => {
+  const body = JSON.stringify({ others: true });
+  assert.equal((await call("POST", `${P}/auth/revoke`, { cookie, body, origin: "https://evil.example" })).status, 403);
+  assert.equal((await call("POST", `${P}/auth/revoke`, { cookie, body, type: "text/plain" })).status, 403);
+  assert.equal((await call("POST", `${P}/auth/login`, { body: "x".repeat(5000) })).status, 413);
+  assert.equal((await call("POST", `${P}/overview`, { cookie, body: "{}" })).status, 405);
+});
+
+test("logout clears the cookie; an invalid or unreachable agent fails closed", async () => {
+  const out = await call("POST", `${P}/auth/logout`, { cookie, body: "{}" });
+  assert.match(((out.headers["set-cookie"] ?? []) as string[])[0] ?? "", /devmoter_home_session=; .*Max-Age=0/);
+  sessionValid = false;
+  assert.equal((await call("GET", `${P}/overview`, { cookie })).status, 401);
+  sessionValid = true;
+  agentDown = true;
+  assert.equal((await call("GET", `${P}/overview`, { cookie })).status, 503);
+  assert.equal((await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "right password!" }) })).status, 503);
+  agentDown = false;
+});
+
+test("auth off (default) keeps HOME open and never calls the agent for API access", async () => {
+  const open = serve({});
+  await new Promise<void>((r) => open.listen(0, "127.0.0.1", r));
+  const before = seen.length;
+  const p = (open.address() as { port: number }).port;
+  const status = await new Promise<number>((resolve) => {
+    request({ host: "127.0.0.1", port: p, path: `${P}/overview`, headers: { host: `127.0.0.1:${p}` } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).end();
+  });
+  const login = await new Promise<number>((resolve) => {
+    request({ host: "127.0.0.1", port: p, method: "POST", path: `${P}/auth/login`, headers: { host: `127.0.0.1:${p}`, "content-type": "application/json" } }, (res) => { res.resume(); resolve(res.statusCode ?? 0); }).end("{}");
+  });
+  open.close();
+  assert.equal(status, 200);
+  assert.equal(login, 404, "sign-in is not proxied while auth is off");
+  assert.equal(seen.length, before);
+});

@@ -105,7 +105,7 @@ export function assess(report: SecurityAgentReport): SecurityPosture["assessment
   return "ok";
 }
 
-async function readCapped(response: Response): Promise<string | null> {
+export async function readCapped(response: Response): Promise<string | null> {
   if (Number(response.headers.get("content-length") ?? 0) > MAX_POSTURE_BYTES || !response.body) {
     await response.body?.cancel();
     return null;
@@ -127,7 +127,7 @@ async function readCapped(response: Response): Promise<string | null> {
 }
 
 /** The agent's owner-only API token (`devmoter-security serve` creates it). Never sent to the UI. */
-async function readToken(env: NodeJS.ProcessEnv): Promise<string | null> {
+export async function readToken(env: NodeJS.ProcessEnv): Promise<string | null> {
   const stateDir = env.DEVMOTER_SECURITY_DIR || path.join(env.HOME || homedir(), ".devmoter", "security");
   const file = env[SECURITY_TOKEN_FILE_ENV] || path.join(stateDir, "api-token");
   try {
