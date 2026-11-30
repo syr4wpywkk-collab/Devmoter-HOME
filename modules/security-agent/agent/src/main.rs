@@ -278,6 +278,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("identity") => identity::cli(&args),
         Some("incident") => defense_cli::incident(&args),
         Some("counter") => defense_cli::counter(&args),
+        Some("sandbox") => devmoter_security::sandbox_cli::run(&args),
         Some("service") => service_tokens::cli(&args),
         Some("supply") => supply_cli(&args),
         _ => Err(format!(
