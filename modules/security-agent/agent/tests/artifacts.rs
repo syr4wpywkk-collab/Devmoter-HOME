@@ -131,3 +131,29 @@ fn the_scan_reports_each_recorded_directory_under_its_own_target() {
     assert_eq!((r[0].coverage, r[0].findings.len()), (Coverage::Scanned, 1));
     assert_eq!((r[1].coverage, r[1].findings.len()), (Coverage::Scanned, 0));
 }
+
+#[test]
+fn artifact_directories_share_one_finding_budget() {
+    let state = tmp("budget-state");
+    let mut m = artifacts::Manifests::default();
+    for name in ["budget-a", "budget-b"] {
+        let d = tmp(name);
+        for i in 0..150 {
+            std::fs::write(d.join(format!("{i}.bin")), "1").unwrap();
+        }
+        m.dirs.insert(
+            d.canonicalize().unwrap().display().to_string(),
+            artifacts::Manifest {
+                recorded_at_ms: 1,
+                files: artifacts::hash_dir(&d).unwrap(),
+            },
+        );
+        for i in 0..150 {
+            std::fs::write(d.join(format!("{i}.bin")), "2").unwrap();
+        }
+    }
+    std::fs::write(artifacts::path(&state), serde_json::to_vec(&m).unwrap()).unwrap();
+    let r = artifacts::scan_each(&state);
+    assert_eq!(r.iter().map(|s| s.findings.len()).sum::<usize>(), 200);
+    assert_eq!((r[0].truncated, r[1].truncated), (false, true));
+}
