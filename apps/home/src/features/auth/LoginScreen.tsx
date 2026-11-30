@@ -54,7 +54,11 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
         {notice ? <p className="dm-login__notice" role="status">{t(notice)}</p> : null}
         <label className="dm-field">
           <span>{t("login.user")}</span>
-          <input name="username" autoComplete="username" value={user} onChange={(e) => setUser(e.target.value)} required maxLength={64} disabled={busy} />
+          <input name="username" autoComplete="username" value={user} onChange={(e) => {
+            setUser(e.target.value);
+            setNeedsCode(false);
+            setCode("");
+          }} required maxLength={64} disabled={busy} />
         </label>
         <label className="dm-field">
           <span>{t("login.password")}</span>
