@@ -215,12 +215,20 @@ fn the_vault_unlocks_for_a_session_and_locks_itself() {
     let (_, list) = e.call("GET", "/v1/vault/secrets", Some(&token), "", n + 6);
     assert!(list["secrets"].as_array().unwrap().iter().any(|r| r["id"] == added.as_str() && r["reads"] == 1));
     let jp = json!({ "name": "鍵".repeat(100), "category": "password", "value": "v" }).to_string();
-    assert_eq!(e.call("POST", "/v1/vault/secrets", Some(&token), &jp, n + 6).0, 200, "100 characters, not bytes");
+    assert_eq!(
+        e.call("POST", "/v1/vault/secrets", Some(&token), &jp, n + 6).0,
+        200,
+        "100 characters, not bytes"
+    );
     let jp = json!({ "name": "鍵".repeat(101), "category": "password", "value": "v" }).to_string();
     assert_eq!(e.call("POST", "/v1/vault/secrets", Some(&token), &jp, n + 6).0, 400);
     std::fs::write(e.dir.join("vault.lock"), "").unwrap();
     let busy = json!({ "name": "other", "category": "password", "value": "v" }).to_string();
-    assert_eq!(e.call("POST", "/v1/vault/secrets", Some(&token), &busy, n + 6).0, 409, "the CLI holds the vault");
+    assert_eq!(
+        e.call("POST", "/v1/vault/secrets", Some(&token), &busy, n + 6).0,
+        409,
+        "the CLI holds the vault"
+    );
     std::fs::remove_file(e.dir.join("vault.lock")).unwrap();
     let body = json!({ "id": added, "password": PW }).to_string();
     let (s, b) = e.call_audited(Some(&e.store), "POST", "/v1/vault/secrets/reveal", Some(&token), &body, n + 6);
