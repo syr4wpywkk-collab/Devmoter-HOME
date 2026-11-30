@@ -605,7 +605,7 @@ pub fn forward(
     };
     let forms = echo_forms(text);
     let forms: Vec<&str> = forms.iter().map(String::as_str).collect();
-    let carries = |hay: &[u8]| forms.iter().any(|f| hay.windows(f.len()).any(|w| w.eq_ignore_ascii_case(f.as_bytes())));
+    let carries = |hay: &[u8]| forms.iter().any(|f| hay.windows(f.len()).any(|w| w == f.as_bytes()));
     let body = match std::str::from_utf8(&body) {
         Ok(t) => {
             let scrubbed = redact_values(t, &forms);
