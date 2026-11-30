@@ -66,3 +66,39 @@ fn upstream_pins_are_dependencies_and_must_be_full_commits() {
     assert_eq!(inv.lockfiles, ["modules/SOURCES.tsv"]);
     assert_eq!(inv.components.len(), 1);
 }
+
+#[test]
+fn special_files_backslash_names_and_a_missing_dir_do_not_hide_findings() {
+    let state = tmp("state2");
+    let a = tmp("a");
+    let b = tmp("b");
+    std::fs::write(a.join("app.js"), "ok()").unwrap();
+    std::fs::write(a.join(r"x\y"), "1").unwrap();
+    std::fs::create_dir_all(a.join("x")).unwrap();
+    std::fs::write(a.join("x/y"), "2").unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(a.join("pipe")).status().unwrap().success());
+    std::fs::write(b.join("keep"), "k").unwrap();
+    let files = artifacts::hash_dir(&a).unwrap();
+    assert_eq!(files.get("pipe").map(String::as_str), Some("special"), "a FIFO is recorded, not read");
+    assert_ne!(files.get(r"x\y"), files.get("x/y"), "a backslash name is not merged with a path");
+
+    let mut m = artifacts::Manifests::default();
+    for d in [&a, &b] {
+        let files = artifacts::hash_dir(d).unwrap();
+        m.dirs.insert(
+            d.canonicalize().unwrap().display().to_string(),
+            artifacts::Manifest { recorded_at_ms: 1, files },
+        );
+    }
+    std::fs::write(artifacts::path(&state), serde_json::to_vec(&m).unwrap()).unwrap();
+    for i in 0..300 {
+        std::fs::write(a.join(format!("added{i:03}")), "n").unwrap();
+    }
+    std::fs::write(a.join("app.js"), "evil()").unwrap();
+    std::fs::remove_dir_all(&b).unwrap();
+    let r = artifacts::scan(&state);
+    assert_eq!(r.coverage, Coverage::Failed, "a missing artifact dir is not clean");
+    assert_eq!(r.findings[0].severity, Severity::High, "changes in the other dir are still reported, first");
+    assert!(r.findings[0].message.contains("app.js changed"));
+    std::fs::remove_dir_all(&a).unwrap();
+}

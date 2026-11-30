@@ -218,6 +218,10 @@ fn supply_cli(args: &[String]) -> Result<(), String> {
 
 fn artifacts_cli(args: &[String]) -> Result<(), String> {
     let state = state_dir();
+    let _lock = match args.get(2).map(String::as_str) {
+        Some("record" | "forget") => Some(artifacts::lock(&state)?),
+        _ => None,
+    };
     let mut m = artifacts::load(&state)?;
     let canon = |d: &String| std::fs::canonicalize(d).map(|p| p.display().to_string()).map_err(|e| format!("{d}: {e}"));
     let (op, result) = match (args.get(2).map(String::as_str), args.get(3)) {

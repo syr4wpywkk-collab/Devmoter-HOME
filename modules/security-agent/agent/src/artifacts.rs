@@ -29,6 +29,20 @@ pub fn path(state: &Path) -> PathBuf {
     state.join("artifacts.json")
 }
 
+/// Serializes `record` / `forget`: each is load → hash → save, and two at once would drop one.
+pub fn lock(state: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
+    let p = state.join("artifacts.lock");
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(&p)
+        .map_err(|e| format!("{}: {e}", p.display()))?;
+    f.lock().map_err(|e| format!("cannot lock {}: {e}", p.display()))?;
+    Ok(f)
+}
+
 pub fn load(state: &Path) -> Result<Manifests, String> {
     match std::fs::read(path(state)) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("artifacts.json: {e}")),
@@ -46,13 +60,29 @@ pub fn hash_dir(dir: &Path) -> Result<BTreeMap<String, String>, String> {
         for e in std::fs::read_dir(&d).map_err(|e| format!("{}: {e}", d.display()))? {
             let e = e.map_err(|e| format!("{}: {e}", d.display()))?;
             let p = e.path();
-            let rel = p.strip_prefix(dir).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+            // Names are kept exactly ('\\' is a valid Linux name byte); a non-UTF-8 name fails
+            // instead of being merged with another under a lossy spelling.
+            let rel = p
+                .strip_prefix(dir)
+                .unwrap_or(&p)
+                .components()
+                .map(|c| {
+                    c.as_os_str()
+                        .to_str()
+                        .map(String::from)
+                        .ok_or_else(|| format!("{}: name is not UTF-8", p.display()))
+                })
+                .collect::<Result<Vec<_>, _>>()?
+                .join("/");
             let kind = e.file_type().map_err(|e| format!("{rel}: {e}"))?;
             if kind.is_symlink() {
                 let target = std::fs::read_link(&p).map_err(|e| format!("{rel}: {e}"))?;
                 out.insert(rel, format!("symlink:{}", target.display()));
             } else if kind.is_dir() {
                 stack.push(p);
+            } else if !kind.is_file() {
+                // FIFOs, sockets and devices are recorded, never opened: reading one can block.
+                out.insert(rel, "special".into());
             } else {
                 let len = e.metadata().map_err(|e| format!("{rel}: {e}"))?.len();
                 if len > MAX_FILE_BYTES {
@@ -106,11 +136,19 @@ pub fn scan(state: &Path) -> ScanResult {
     }
     let target = manifests.dirs.keys().cloned().collect::<Vec<_>>().join(", ");
     let mut findings = Vec::new();
+    let mut errors = Vec::new();
     for (dir, m) in &manifests.dirs {
         match verify(dir, m) {
             Ok(f) => findings.extend(f),
-            Err(e) => return ScanResult::failed("supply.artifacts", &target, &format!("{dir}: {e}")),
+            Err(e) => errors.push(format!("{dir}: {e}")),
         }
     }
-    ScanResult::scanned("supply.artifacts", &target, findings, None)
+    // Truncation keeps the first findings, so the changed files come first.
+    findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.target.cmp(&b.target)));
+    let mut r = ScanResult::scanned("supply.artifacts", &target, findings, None);
+    if !errors.is_empty() {
+        r.coverage = dsa_core::detection::Coverage::Failed;
+        r.note = Some(errors.join("; "));
+    }
+    r
 }
