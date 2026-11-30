@@ -183,6 +183,35 @@ fn wrong_passwords_lock_the_account_and_unknown_users_look_the_same() {
 }
 
 #[test]
+fn a_services_failed_sign_ins_lock_only_that_service() {
+    let e = Env::new("svclock");
+    let paths = AuthPaths {
+        store: &e.store,
+        defense: &e.defense,
+        audit: None,
+    };
+    let svc_login = |device: &str, password: &str, now: u64| {
+        let body = serde_json::json!({ "user": "owner", "password": password, "device": device }).to_string();
+        let req = AuthRequest {
+            method: "POST",
+            path: "/v1/auth/login",
+            session: None,
+            body: &body,
+            passive: false,
+            device: None,
+            service: true,
+        };
+        identity::handle(&paths, &req, now).status
+    };
+    for i in 0..5 {
+        assert_eq!(svc_login("svc-0123456789ab-fast-1", "wrong password!!", 10 + i), 401);
+    }
+    assert_eq!(svc_login("svc-0123456789ab-fast-2", PW, 20), 429, "that service is locked");
+    assert_eq!(svc_login("svc-ffffffffffff-other", PW, 20), 200, "another service is not");
+    assert_eq!(e.login(PW, 20).0, 200, "HOME is not");
+}
+
+#[test]
 fn lockout_survives_other_accounts_activity_and_idle_time_is_saved() {
     let e = Env::new("evict");
     for i in 0..5 {

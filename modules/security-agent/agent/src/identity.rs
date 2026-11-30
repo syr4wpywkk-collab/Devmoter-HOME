@@ -159,7 +159,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
         }
     };
     match (req.method, req.path) {
-        ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now),
+        ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now, req.service),
         ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty(), "passkeys": passkey::status() })),
         ("POST", "/v1/auth/passkey/options") => passkey_login_options(now),
         ("POST", "/v1/auth/passkey/login") => passkey_login(paths, &mut store, &body, now),
@@ -262,7 +262,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
     }
 }
 
-fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -> Response {
+fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64, service: bool) -> Response {
     let (Some(user), Some(password)) = (body["user"].as_str(), body["password"].as_str()) else {
         return err(400, "user-and-password-required");
     };
@@ -271,7 +271,14 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         return err(400, "invalid-request");
     }
     let who = user_principal(user);
-    if let Some(until) = store.locked_until(user, now) {
+    // A service's sign-ins (devices `svc-<12 hex>-…`) have their own lockout, so guesses sent
+    // through a service lock only that service's sign-in, never HOME's. `@` is not in user names.
+    let bucket = if service {
+        format!("{user}@{}", device.and_then(|d| d.get(..16)).unwrap_or("svc"))
+    } else {
+        user.to_string()
+    };
+    if let Some(until) = store.locked_until(&bucket, now) {
         audit(paths, &who, "login", "session", Outcome::Deny, "locked");
         return respond(429, json!({ "error": "locked", "retry_after_ms": until.saturating_sub(now) }));
     }
@@ -279,7 +286,7 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
     let ok = password_verify(password.as_bytes(), phc) && store.users.contains_key(user);
     if !ok {
         store.registry.record_failure(who.clone(), AuthMethod::Password, now);
-        store.note_failure(user, now);
+        store.note_failure(&bucket, now);
         let _ = store.save(paths.store, now);
         audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
         return err(401, "invalid-credentials");
@@ -306,7 +313,7 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
             };
             let Some(step) = totp::verify(&t.secret, code, now, t.last_step) else {
                 store.registry.record_failure(who.clone(), AuthMethod::Mfa, now);
-                store.note_failure(user, now);
+                store.note_failure(&bucket, now);
                 let _ = store.save(paths.store, now);
                 audit(paths, &who, "login", "session", Outcome::Deny, "invalid_code");
                 return err(401, "invalid-code");
