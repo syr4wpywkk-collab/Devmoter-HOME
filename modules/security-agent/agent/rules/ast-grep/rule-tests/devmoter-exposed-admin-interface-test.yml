@@ -1,0 +1,13 @@
+id: devmoter-exposed-admin-interface
+valid:
+  - "res.setHeader('Access-Control-Allow-Origin', 'https://home.local')"
+  - "app.use(cors({ origin: ['http://127.0.0.1:8791'] }))"
+  - "server.listen({ port, host: '0.0.0.0' })"
+  - "defineConfig({ server: { host: '127.0.0.1' } })"
+invalid:
+  - "res.setHeader('Access-Control-Allow-Origin', '*')"
+  - "res.writeHead(200, { 'access-control-allow-origin': '*' })"
+  - "app.use(cors())"
+  - "app.use(cors({ origin: true }))"
+  - "defineConfig({ server: { host: true } })"
+  - "spawn('node', ['--inspect=0.0.0.0:9229', main])"

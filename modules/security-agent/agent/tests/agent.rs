@@ -313,6 +313,72 @@ fn bundled_ast_grep_rules_match_fixture_when_tool_present() {
 }
 
 #[test]
+fn bundled_ast_grep_rules_cover_spec_categories_when_tool_present() {
+    use adapters::System;
+    let Some(bin) = System.find("ast-grep") else {
+        eprintln!("ast-grep not installed; skipping live rule test");
+        return;
+    };
+    let root = std::env::temp_dir().join(format!("dsa-agc-{}", dsa_core::crypto::random_id("t").unwrap()));
+    std::fs::create_dir_all(&root).unwrap();
+    for name in ["unsafe.ts", "unsafe.tsx", "unsafe.js", "safe.ts"] {
+        std::fs::copy(Path::new(FIX).join("ast-grep/categories").join(name), root.join(name)).unwrap();
+    }
+    let rules = Path::new(env!("CARGO_MANIFEST_DIR")).join("rules/ast-grep");
+    let config = rules.join("sgconfig.yml");
+    let args = [
+        "scan",
+        "--config",
+        config.to_str().unwrap(),
+        "--json=compact",
+        "--no-ignore",
+        "hidden",
+        root.to_str().unwrap(),
+    ];
+    let out = System.run(&bin, &args, &root).unwrap();
+    let findings = adapters::parse_ast_grep(&root, &String::from_utf8_lossy(&out.stdout)).unwrap();
+    let mut got: Vec<(String, u32, String)> = findings.iter().map(|f| (f.target.clone(), f.line.unwrap(), f.rule_id.clone())).collect();
+    got.sort();
+    let ts = [
+        "missing-authorization",
+        "plaintext-secret-storage",
+        "secret-logging",
+        "dangerous-file-operation",
+        "insecure-external-request",
+        "dangerous-html",
+        "unvalidated-input",
+        "unsafe-process-exec",
+        "exposed-admin-interface",
+        "sandbox-disabled",
+        "privilege-inheritance",
+        "token-mishandling",
+    ];
+    let tsx = ["dangerous-html-tsx", "sandbox-disabled-tsx"];
+    let js = [
+        "plaintext-secret-storage-js",
+        "insecure-external-request-js",
+        "token-mishandling-js",
+        "unsafe-process-exec-js",
+    ];
+    let mut expected: Vec<(String, u32, String)> = [("unsafe.ts", &ts[..]), ("unsafe.tsx", &tsx[..]), ("unsafe.js", &js[..])]
+        .iter()
+        .flat_map(|(file, ids)| {
+            ids.iter()
+                .enumerate()
+                .map(|(i, id)| (file.to_string(), i as u32 + 1, format!("ast_grep.devmoter-{id}")))
+        })
+        .collect();
+    expected.sort();
+    assert_eq!(got, expected);
+    std::fs::remove_dir_all(root).unwrap();
+
+    let out = System
+        .run(&bin, &["test", "--config", config.to_str().unwrap(), "--skip-snapshot-tests"], &rules)
+        .unwrap();
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+}
+
+#[test]
 fn check_api_reflects_defense_state() {
     use dsa_core::countermeasures::Countermeasure;
     use dsa_core::defense::{ActiveMeasure, DefenseState};

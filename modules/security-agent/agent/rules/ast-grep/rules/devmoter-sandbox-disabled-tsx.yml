@@ -1,0 +1,53 @@
+id: devmoter-sandbox-disabled-tsx
+language: Tsx
+severity: error
+message: Sandbox or isolation disabled; DevMoter runs untrusted content sandboxed and isolated.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?(sandbox|contextIsolation|webSecurity|contentIsUntrusted)["'']?$'
+        - has:
+            field: value
+            regex: '^(false|["''`](off|none|disabled|optional)["''`])$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?(nodeIntegration|nodeIntegrationInWorker|nodeIntegrationInSubFrames|allowRunningInsecureContent|enableRemoteModule|webviewPrivilegedIpc)["'']?$'
+        - has:
+            field: value
+            regex: '^true$'
+    - all:
+        - any:
+            - kind: string
+            - kind: template_string
+        - regex: '^["''`]--(no-sandbox|disable-setuid-sandbox|disable-web-security|disable-seccomp-filter-sandbox)["''`]$'
+        - not:
+            inside:
+              kind: binary_expression
+        - not:
+            inside:
+              kind: arguments
+              inside:
+                kind: call_expression
+                has:
+                  field: function
+                  regex: '\.(includes|indexOf|has|startsWith)$'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '^(vm\.)?(runInNewContext|runInThisContext)$|^vm\.(runInContext|compileFunction)$'
+    - all:
+        - kind: new_expression
+        - has:
+            field: constructor
+            regex: '^vm\.Script$'

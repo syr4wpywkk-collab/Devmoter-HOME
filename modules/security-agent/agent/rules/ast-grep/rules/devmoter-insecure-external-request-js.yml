@@ -1,0 +1,47 @@
+id: devmoter-insecure-external-request-js
+language: JavaScript
+severity: error
+message: Insecure external communication (plain http to a remote host or TLS verification disabled).
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '^(fetch|axios(\.(get|post|put|patch|delete|request))?|https?\.(get|request)|got|ky|request)$'
+        - has:
+            field: arguments
+            has:
+              nthChild: 1
+              regex: '^["''`]http://'
+              not:
+                regex: '^["''`]http://(localhost|127\.0\.0\.1|\[::1\])([:/"''`]|$)'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?rejectUnauthorized["'']?$'
+        - has:
+            field: value
+            regex: '^false$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?NODE_TLS_REJECT_UNAUTHORIZED["'']?$'
+        - has:
+            field: value
+            regex: '^["''`]?0["''`]?$'
+    - all:
+        - kind: assignment_expression
+        - has:
+            field: left
+            regex: 'NODE_TLS_REJECT_UNAUTHORIZED["'']?\]?$'
+        - has:
+            field: right
+            regex: '^["''`]?0["''`]?$'

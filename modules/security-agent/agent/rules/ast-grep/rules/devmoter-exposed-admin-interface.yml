@@ -1,0 +1,69 @@
+id: devmoter-exposed-admin-interface
+language: TypeScript
+severity: error
+message: Interface exposed beyond loopback or to any origin (wildcard CORS, host 0.0.0.0, remote inspector); keep admin surfaces on 127.0.0.1 with an origin allowlist.
+ignores:
+  - "**/tests/fixtures/**"
+  - "**/node_modules/**"
+  - "**/upstream/**"
+  - "**/dist/**"
+rule:
+  any:
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '(^|\.)(setHeader|header|set|append)$'
+        - has:
+            field: arguments
+            all:
+              - has:
+                  nthChild: 1
+                  regex: '(?i)^["''`]access-control-allow-origin["''`]$'
+              - has:
+                  nthChild: 2
+                  regex: '^["''`]\*["''`]$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '(?i)^["'']?access-control-allow-origin["'']?$'
+        - has:
+            field: value
+            regex: '^["''`]\*["''`]$'
+    - all:
+        - kind: call_expression
+        - has:
+            field: function
+            regex: '^cors$'
+        - has:
+            field: arguments
+            regex: '^\(\s*\)$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?origin["'']?$'
+        - has:
+            field: value
+            regex: '^(true|["''`]\*["''`])$'
+    - all:
+        - kind: pair
+        - has:
+            field: key
+            regex: '^["'']?host["'']?$'
+        - has:
+            field: value
+            regex: '^(true|["''`](0\.0\.0\.0|::)["''`])$'
+        - not:
+            inside:
+              stopBy: end
+              kind: call_expression
+              has:
+                field: function
+                regex: '\.listen$'
+    - all:
+        - any:
+            - kind: string
+            - kind: template_string
+        - regex: '--inspect(-brk)?=(0\.0\.0\.0|\[?::\]?)'
