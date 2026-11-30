@@ -1,0 +1,428 @@
+//! DSA-04 identity on the Security Agent: owner accounts, sessions and login
+//! activity in `<state>/identity.json` (0600). Only Argon2id PHC strings and
+//! session token digests are stored; a session token is returned once, at
+//! login. HOME calls the `/v1/auth/*` API with the agent API token and keeps
+//! the session token in an HttpOnly cookie.
+
+use crate::server::Response;
+use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
+use dsa_core::crypto::{password_hash, password_verify};
+use dsa_core::defense::{write_durable, DefendedOp, DefenseState};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry};
+use dsa_core::Principal;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::Path;
+use std::sync::{Mutex, OnceLock};
+
+pub const MIN_PASSWORD: usize = 12;
+pub const MAX_PASSWORD: usize = 1024;
+pub const LOCKOUT_FAILURES: usize = 5;
+pub const LOCKOUT_WINDOW_MS: u64 = 15 * 60 * 1000;
+const DAY_MS: u64 = 24 * 60 * 60 * 1000;
+const KEEP_ENDED_MS: u64 = 30 * DAY_MS;
+const MAX_ACTIVITY: usize = 1000;
+const TOUCH_EVERY_MS: u64 = 60 * 1000;
+
+#[derive(Debug, Serialize, Deserialize)]
+pub struct UserRecord {
+    pub password: String,
+    pub created_at: u64,
+    pub password_changed_at: u64,
+}
+
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub struct IdentityStore {
+    #[serde(default)]
+    pub users: BTreeMap<String, UserRecord>,
+    #[serde(default)]
+    pub registry: SessionRegistry,
+}
+
+pub fn valid_user(name: &str) -> bool {
+    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+}
+
+fn valid_device(id: &str) -> bool {
+    (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
+}
+
+pub fn user_principal(name: &str) -> Principal {
+    Principal::user(name)
+}
+
+impl IdentityStore {
+    /// A missing file is an empty store; an unreadable one is an error, so
+    /// callers refuse logins and treat every session as invalid.
+    pub fn load(path: &Path) -> Result<Self, String> {
+        match std::fs::read(path) {
+            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("identity store is corrupt: {e}")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
+            Err(e) => Err(format!("identity store unreadable: {e}")),
+        }
+    }
+
+    pub fn save(&mut self, path: &Path, now: u64) -> Result<(), String> {
+        self.registry.prune(now, KEEP_ENDED_MS, MAX_ACTIVITY);
+        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
+        write_durable(path, &bytes, 0o600).map_err(|e| format!("identity store write failed: {e}"))
+    }
+
+    pub fn set_password(&mut self, user: &str, password: &str, now: u64) -> Result<(), String> {
+        if !valid_user(user) {
+            return Err("user names are 1-64 of A-Z a-z 0-9 . _ -".into());
+        }
+        let n = password.chars().count();
+        if n < MIN_PASSWORD || password.len() > MAX_PASSWORD {
+            return Err(format!("passwords are {MIN_PASSWORD} to {MAX_PASSWORD} characters"));
+        }
+        let phc = password_hash(password.as_bytes())?;
+        let created_at = self.users.get(user).map_or(now, |u| u.created_at);
+        self.users.insert(
+            user.into(),
+            UserRecord {
+                password: phc,
+                created_at,
+                password_changed_at: now,
+            },
+        );
+        Ok(())
+    }
+}
+
+fn dummy_phc() -> &'static str {
+    static PHC: OnceLock<String> = OnceLock::new();
+    PHC.get_or_init(|| password_hash(b"devmoter-dummy-password").unwrap_or_default())
+}
+
+/// Serialises read-modify-write of the store between API threads.
+fn lock() -> std::sync::MutexGuard<'static, ()> {
+    static LOCK: Mutex<()> = Mutex::new(());
+    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Copy)]
+pub struct AuthRequest<'a> {
+    pub method: &'a str,
+    pub path: &'a str,
+    pub session: Option<&'a str>,
+    pub body: &'a str,
+}
+
+pub struct AuthPaths<'a> {
+    pub store: &'a Path,
+    pub defense: &'a Path,
+    pub audit: Option<&'a Path>,
+}
+
+fn respond(status: u16, body: Value) -> Response {
+    Response {
+        status,
+        body: body.to_string(),
+    }
+}
+
+fn err(status: u16, code: &str) -> Response {
+    respond(status, json!({ "error": code }))
+}
+
+fn state_of(s: &Session, now: u64) -> &'static str {
+    if s.revoked_at.is_some() {
+        "revoked"
+    } else if now >= s.expires_at || now.saturating_sub(s.last_seen) >= s.idle_timeout_ms {
+        "expired"
+    } else {
+        "active"
+    }
+}
+
+fn view(s: &Session, now: u64, current: Option<&str>) -> Value {
+    json!({
+        "id": s.id,
+        "user": s.principal.id,
+        "method": s.method,
+        "mfa": s.mfa,
+        "device_id": s.device_id,
+        "issued_at": s.issued_at,
+        "expires_at": s.expires_at,
+        "last_seen": s.last_seen,
+        "revoked_at": s.revoked_at,
+        "state": state_of(s, now),
+        "current": current == Some(s.id.as_str()),
+    })
+}
+
+fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, outcome: Outcome, result: &str) {
+    let Some(dir) = paths.audit else { return };
+    let rec = AuditRecord {
+        actor: actor.clone(),
+        resource: resource.into(),
+        module: "security-agent".into(),
+        operation: format!("identity.{operation}"),
+        outcome,
+        policy: Some("identity".into()),
+        approval: None,
+        incident_id: None,
+        result: result.into(),
+    };
+    if let Err(e) = AuditLog::open(dir, None, Limits::default()).and_then(|mut l| l.append(rec, dsa_core::crypto::now_ms())) {
+        eprintln!("warning: identity audit write failed: {e}");
+    }
+}
+
+fn blocked(defense: &Path, who: &Principal) -> bool {
+    !DefenseState::load(defense).check(who, DefendedOp::Read).allowed
+}
+
+/// Handles `/v1/auth/*` once the caller presented the agent API token.
+pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
+    let _guard = lock();
+    let mut store = match IdentityStore::load(paths.store) {
+        Ok(s) => s,
+        Err(_) => return err(503, "identity-unavailable"),
+    };
+    let body: Value = if req.body.trim().is_empty() {
+        Value::Null
+    } else {
+        match serde_json::from_str(req.body) {
+            Ok(v) => v,
+            Err(_) => return err(400, "invalid-json"),
+        }
+    };
+    match (req.method, req.path) {
+        ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now),
+        ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty() })),
+        (m, p @ ("/v1/auth/session" | "/v1/auth/logout" | "/v1/auth/sessions" | "/v1/auth/revoke" | "/v1/auth/activity")) => {
+            let Some(token) = req.session else {
+                return err(401, "session-required");
+            };
+            let previous = store.registry.peek(token).map(|s| s.last_seen);
+            let session = match store.registry.validate(token, Domain::Normal, now) {
+                Ok(s) if !blocked(paths.defense, &s.principal) && store.users.contains_key(&s.principal.id) => s,
+                _ => return err(401, "session-invalid"),
+            };
+            let touched = previous.is_some_and(|p| now.saturating_sub(p) >= TOUCH_EVERY_MS);
+            let r = authed(paths, &mut store, &session, m, p, &body, now);
+            if (touched || r.1) && store.save(paths.store, now).is_err() {
+                return err(503, "identity-unavailable");
+            }
+            r.0
+        }
+        (_, "/v1/auth/login" | "/v1/auth/status") => err(405, "method-not-allowed"),
+        _ => err(404, "not-found"),
+    }
+}
+
+fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -> Response {
+    let (Some(user), Some(password)) = (body["user"].as_str(), body["password"].as_str()) else {
+        return err(400, "user-and-password-required");
+    };
+    let device = body["device"].as_str();
+    if !valid_user(user) || password.len() > MAX_PASSWORD || device.is_some_and(|d| !valid_device(d)) {
+        return err(400, "invalid-request");
+    }
+    let who = user_principal(user);
+    if store.registry.recent_failures(&who, now, LOCKOUT_WINDOW_MS) >= LOCKOUT_FAILURES {
+        audit(paths, &who, "login", "session", Outcome::Deny, "locked");
+        return respond(429, json!({ "error": "locked", "retry_after_ms": LOCKOUT_WINDOW_MS }));
+    }
+    let phc = store.users.get(user).map_or(dummy_phc(), |u| u.password.as_str());
+    let ok = password_verify(password.as_bytes(), phc) && store.users.contains_key(user);
+    if !ok {
+        store.registry.record_failure(who.clone(), AuthMethod::Password, now);
+        let _ = store.save(paths.store, now);
+        audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
+        return err(401, "invalid-credentials");
+    }
+    if blocked(paths.defense, &who) {
+        store.registry.record(who.clone(), AuthMethod::Password, "login_blocked", None, now);
+        let _ = store.save(paths.store, now);
+        audit(paths, &who, "login", "session", Outcome::Deny, "blocked_by_countermeasure");
+        return err(403, "blocked_by_security_agent");
+    }
+    let (session, token) = match store.registry.issue(
+        who.clone(),
+        AuthMethod::Password,
+        false,
+        device.map(String::from),
+        now,
+        SessionPolicy::default(),
+    ) {
+        Ok(v) => v,
+        Err(_) => return err(503, "identity-unavailable"),
+    };
+    if store.save(paths.store, now).is_err() {
+        return err(503, "identity-unavailable");
+    }
+    audit(paths, &who, "login", &session.id, Outcome::Allow, "session_issued");
+    respond(200, json!({ "token": token, "session": view(&session, now, Some(&session.id)) }))
+}
+
+/// Returns the response and whether the store changed.
+fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &str, path: &str, body: &Value, now: u64) -> (Response, bool) {
+    let mine = |s: &&Session| s.principal == me.principal;
+    match (method, path) {
+        ("GET", "/v1/auth/session") => {
+            let failures = store.registry.recent_failures(&me.principal, now, DAY_MS);
+            (
+                respond(200, json!({ "session": view(me, now, Some(&me.id)), "failed_logins_24h": failures })),
+                false,
+            )
+        }
+        ("POST", "/v1/auth/logout") => {
+            store.registry.revoke(&me.id, now);
+            audit(paths, &me.principal, "logout", &me.id, Outcome::Allow, "session_revoked");
+            (respond(200, json!({ "ok": true })), true)
+        }
+        ("GET", "/v1/auth/sessions") => {
+            let mut list: Vec<&Session> = store.registry.sessions().filter(mine).collect();
+            list.sort_by_key(|s| std::cmp::Reverse(s.issued_at));
+            let out: Vec<Value> = list.iter().take(50).map(|s| view(s, now, Some(&me.id))).collect();
+            (respond(200, json!({ "sessions": out })), false)
+        }
+        ("GET", "/v1/auth/activity") => {
+            let out: Vec<&dsa_core::identity::LoginActivity> = store
+                .registry
+                .activity()
+                .iter()
+                .rev()
+                .filter(|a| a.principal == me.principal)
+                .take(100)
+                .collect();
+            (respond(200, json!({ "activity": out })), false)
+        }
+        ("POST", "/v1/auth/revoke") => {
+            let ids: Vec<String> = if let Some(id) = body["id"].as_str() {
+                match store.registry.sessions().filter(mine).find(|s| s.id == id) {
+                    Some(s) => vec![s.id.clone()],
+                    None => return (err(404, "session-not-found"), false),
+                }
+            } else if let Some(device) = body["device"].as_str() {
+                store
+                    .registry
+                    .sessions()
+                    .filter(mine)
+                    .filter(|s| s.device_id.as_deref() == Some(device))
+                    .map(|s| s.id.clone())
+                    .collect()
+            } else if body["all"].as_bool() == Some(true) {
+                let others = body["keep_current"].as_bool() == Some(true);
+                store
+                    .registry
+                    .sessions()
+                    .filter(mine)
+                    .filter(|s| !others || s.id != me.id)
+                    .map(|s| s.id.clone())
+                    .collect()
+            } else {
+                return (err(400, "id-device-or-all-required"), false);
+            };
+            let revoked = ids.iter().filter(|id| store.registry.revoke(id, now)).count();
+            audit(paths, &me.principal, "revoke", "session", Outcome::Allow, &format!("revoked={revoked}"));
+            (respond(200, json!({ "revoked": revoked })), revoked > 0)
+        }
+        _ => (err(405, "method-not-allowed"), false),
+    }
+}
+
+pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U]";
+
+pub fn store_path() -> std::path::PathBuf {
+    crate::state_dir().join("identity.json")
+}
+
+fn flag(args: &[String], name: &str) -> Option<String> {
+    args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
+}
+
+fn fmt_time(ms: u64) -> String {
+    format!("{}s", ms / 1000)
+}
+
+/// `devmoter-security identity ...`: local owner-account administration.
+/// Passwords come from `DEVMOTER_IDENTITY_PASSWORD_FILE` or a no-echo prompt.
+pub fn cli(args: &[String]) -> Result<(), String> {
+    let path = store_path();
+    let now = dsa_core::crypto::now_ms();
+    let _guard = lock();
+    let mut store = IdentityStore::load(&path)?;
+    let user = flag(args, "--user");
+    let audit_dir = crate::state_dir().join("audit");
+    let paths = AuthPaths {
+        store: &path,
+        defense: &crate::defense_cli::defense_path(),
+        audit: Some(&audit_dir),
+    };
+    match args.get(1).map(String::as_str) {
+        Some(cmd @ ("init" | "passwd")) => {
+            let user = user.ok_or("--user is required")?;
+            match (cmd, store.users.contains_key(&user)) {
+                ("init", true) => return Err(format!("user {user} already exists; use `identity passwd`")),
+                ("passwd", false) => return Err(format!("no user {user}")),
+                _ => {}
+            }
+            let pw = crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?;
+            store.set_password(&user, &pw, now)?;
+            let who = user_principal(&user);
+            let revoked = if cmd == "passwd" { store.registry.revoke_all(&who, now) } else { 0 };
+            store.registry.record(who.clone(), AuthMethod::Password, &format!("password_{cmd}"), None, now);
+            store.save(&path, now)?;
+            audit(&paths, &who, cmd, "account", Outcome::Allow, &format!("revoked={revoked}"));
+            println!("{cmd}: {user} (sessions revoked: {revoked})");
+        }
+        Some("users") => {
+            for (name, u) in &store.users {
+                println!(
+                    "{name}\tcreated {}\tpassword changed {}",
+                    fmt_time(u.created_at),
+                    fmt_time(u.password_changed_at)
+                );
+            }
+        }
+        Some("sessions") => {
+            for s in store.registry.sessions().filter(|s| user.as_deref().is_none_or(|u| s.principal.id == u)) {
+                println!(
+                    "{}\t{}\t{}\t{:?}\tdevice {}\tissued {}",
+                    s.id,
+                    s.principal.id,
+                    state_of(s, now),
+                    s.method,
+                    s.device_id.as_deref().unwrap_or("-"),
+                    fmt_time(s.issued_at)
+                );
+            }
+        }
+        Some("revoke") => {
+            let n = match (flag(args, "--id"), user, args.iter().any(|a| a == "--all")) {
+                (Some(id), _, _) => usize::from(store.registry.revoke(&id, now)),
+                (None, Some(u), true) => store.registry.revoke_all(&user_principal(&u), now),
+                _ => return Err(format!("usage: {USAGE}")),
+            };
+            store.save(&path, now)?;
+            audit(
+                &paths,
+                &Principal::user("local-cli"),
+                "revoke",
+                "session",
+                Outcome::Allow,
+                &format!("revoked={n}"),
+            );
+            println!("revoked {n} session(s)");
+        }
+        Some("activity") => {
+            for a in store.registry.activity().iter().filter(|a| user.as_deref().is_none_or(|u| a.principal.id == u)) {
+                println!(
+                    "{}\t{}\t{}\t{:?}\t{}",
+                    fmt_time(a.at),
+                    a.principal.id,
+                    a.event,
+                    a.method,
+                    a.session_id.as_deref().unwrap_or("-")
+                );
+            }
+        }
+        _ => return Err(format!("usage: {USAGE}")),
+    }
+    Ok(())
+}

@@ -32,7 +32,7 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// Reads from `<env>` file when set (scripts, tests), else prompts without echo.
 /// File contents are kept byte for byte unless `strip_newline` removes one
 /// trailing line ending (passphrase files).
-fn secret_input(env: &str, prompt: &str, strip_newline: bool) -> Result<Zeroizing<String>, String> {
+pub(crate) fn secret_input(env: &str, prompt: &str, strip_newline: bool) -> Result<Zeroizing<String>, String> {
     match std::env::var_os(env) {
         Some(p) => {
             let mut raw = Zeroizing::new(std::fs::read_to_string(p).map_err(|e| e.to_string())?);
@@ -51,7 +51,7 @@ fn passphrase() -> Result<Zeroizing<String>, String> {
 }
 
 /// A new passphrase typed at the prompt must be typed twice.
-fn new_passphrase(env: &str, prompt: &str) -> Result<Zeroizing<String>, String> {
+pub(crate) fn new_passphrase(env: &str, prompt: &str) -> Result<Zeroizing<String>, String> {
     let p = secret_input(env, prompt, true)?;
     if std::env::var_os(env).is_none() {
         let again = Zeroizing::new(rpassword::prompt_password("Repeat passphrase: ").map_err(|e| e.to_string())?);
