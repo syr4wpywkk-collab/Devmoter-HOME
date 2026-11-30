@@ -139,6 +139,7 @@ function AgentReportView({ report }: { report: SecurityAgentReport }) {
           ))}
         </ul>
         {report.findingTotal > report.findings.length ? <p className="dm-muted">{t("securityCenter.findingsMore", { count: report.findingTotal - report.findings.length })}</p> : null}
+        {report.suppressedTotal > 0 ? <p className="dm-muted">{t("securityCenter.suppressed", { count: report.suppressedTotal })}</p> : null}
       </div>
       <ul className="dm-security__list">
         <li>

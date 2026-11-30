@@ -162,7 +162,19 @@ pub struct Posture {
     pub mechanisms: Vec<Mechanism>,
     #[serde(default)]
     pub defense: DefenseSummary,
+    /// Findings of `last_scan` with a disposition in force (Detection Center); never more than `MAX_SUPPRESSED`.
+    #[serde(default)]
+    pub suppressed: Vec<SuppressedFinding>,
 }
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SuppressedFinding {
+    /// The scan target the finding was reported for.
+    pub target: String,
+    pub fingerprint: String,
+}
+
+pub const MAX_SUPPRESSED: usize = 1000;
 
 /// Countermeasures in force; `fail_closed` when the state file is unreadable.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -272,10 +284,16 @@ pub fn write_report(state: &Path, report: &ScanReport) -> std::io::Result<()> {
 }
 
 pub fn posture(state: &Path, recovery_dir: &Path, backup_engine: bool) -> Posture {
+    let last_scan = read_report(state);
+    let suppressed = crate::detection_api::suppressed(state, last_scan.as_ref(), dsa_core::crypto::now_ms())
+        .into_iter()
+        .take(MAX_SUPPRESSED)
+        .map(|(target, fingerprint)| SuppressedFinding { target, fingerprint })
+        .collect();
     Posture {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),
-        last_scan: read_report(state),
+        last_scan,
         audit: audit_status(&state.join("audit")),
         recovery: recovery_status(recovery_dir, state, backup_engine, dsa_core::crypto::now_ms()),
         mechanisms: mechanisms(),
@@ -287,6 +305,7 @@ pub fn posture(state: &Path, recovery_dir: &Path, backup_engine: bool) -> Postur
                 active: d.active.len(),
             }
         },
+        suppressed,
     }
 }
 

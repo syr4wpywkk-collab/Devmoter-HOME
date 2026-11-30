@@ -124,6 +124,40 @@ pub fn verify(dir: &str, m: &Manifest) -> Result<Vec<Finding>, String> {
     Ok(out)
 }
 
+/// The scan's `supply.artifacts` results: one per recorded directory, so a directory's findings
+/// keep their Detection Center keys when another is recorded, and stay open (not resolved) once
+/// it is forgotten. The directories share one `MAX_FINDINGS_PER_SCAN` budget.
+pub fn scan_each(state: &Path) -> Vec<ScanResult> {
+    let manifests = match load(state) {
+        Ok(m) => m,
+        Err(e) => return vec![ScanResult::failed("supply.artifacts", "artifacts", &e)],
+    };
+    if manifests.dirs.is_empty() {
+        return vec![ScanResult::not_scanned(
+            "supply.artifacts",
+            "artifacts",
+            "no artifact manifest; run `supply artifacts record DIR`",
+        )];
+    }
+    let mut budget = crate::posture::MAX_FINDINGS_PER_SCAN;
+    manifests
+        .dirs
+        .iter()
+        .map(|(dir, m)| match verify(dir, m) {
+            Ok(mut f) => {
+                f.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.target.cmp(&b.target)));
+                let truncated = f.len() > budget;
+                f.truncate(budget);
+                budget -= f.len();
+                let mut r = ScanResult::scanned("supply.artifacts", dir, f, None);
+                r.truncated |= truncated;
+                r
+            }
+            Err(e) => ScanResult::failed("supply.artifacts", dir, &e),
+        })
+        .collect()
+}
+
 /// `supply.artifacts`: `not_scanned` until a manifest is recorded; a directory that cannot be
 /// hashed (gone, unreadable) fails the scan.
 pub fn scan(state: &Path) -> ScanResult {

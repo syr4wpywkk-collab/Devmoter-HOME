@@ -154,9 +154,67 @@ export interface SecurityAgentReport {
   /** Highest severity first, capped. */
   findings: SecurityFinding[];
   findingTotal: number;
+  /** Findings left out of `findings` because a disposition is in force (Detection Center). */
+  suppressedTotal: number;
   audit: { state: "ok" | "missing" | "broken"; events: number };
   recovery: SecurityRecoveryStatus;
   mechanisms: { id: MechanismId; status: MechanismStatus }[];
+}
+
+export const DETECTION_DISPOSITIONS = ["false_positive", "accepted_risk"] as const;
+export type DetectionDisposition = (typeof DETECTION_DISPOSITIONS)[number];
+/** Longest a disposition may last, in days; every disposition expires. */
+export const DETECTION_MAX_DAYS: Record<DetectionDisposition, number> = { false_positive: 365, accepted_risk: 90 };
+export const DETECTION_MAX_REASON = 500;
+
+export interface DetectionMark {
+  state: DetectionDisposition;
+  reason: string;
+  by: string;
+  at: string;
+  expiresAt: string;
+}
+
+export interface DetectionFinding extends SecurityFinding {
+  /** Identifies this finding of this scan target; used to record or reopen a disposition. */
+  key: string;
+  /** When this finding first appeared in a scan; empty when the Agent has no record. */
+  firstSeen: string;
+  disposition: DetectionMark | null;
+}
+
+export interface DetectionChange {
+  at: string;
+  actor: string;
+  kind: "mark" | "reopen";
+  fingerprint: string;
+  ruleId: string;
+  state: DetectionDisposition | null;
+  reason: string;
+  expiresAt: string;
+}
+
+export interface DetectionScanRecord {
+  at: string;
+  findings: number;
+  critical: number;
+  high: number;
+  /** Scanners that did not reach full coverage. */
+  notClean: number;
+  newTotal: number;
+  resolvedTotal: number;
+}
+
+/** Detection Center: the last scan's findings with their dispositions, and what changed. */
+export interface HomeDetection {
+  scannedAt: string | null;
+  coverage: SecurityScanSummary[];
+  /** Highest severity first. */
+  findings: DetectionFinding[];
+  /** Newest first. */
+  history: DetectionChange[];
+  /** Newest first. */
+  scans: DetectionScanRecord[];
 }
 
 export interface SecurityPosture {

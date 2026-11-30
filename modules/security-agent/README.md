@@ -258,6 +258,17 @@ since the last approval. Nothing is fetched or sent.
 
 No store or log yet → `not_scanned`; an unreadable store or an audit chain that does not verify → `failed`.
 
+## Detection Center
+
+HOME's Security page lists the last scan's findings with what was decided about each, the scanners that did not reach full coverage, and the scan and decision history.
+
+- `GET /v1/detection` (human session): findings (up to 1000, highest severity first) with their `key`, `first_seen` and any disposition in force, coverage per scanner, the last 200 decisions and the last 100 scans (`<state>/scan-history.json`, new and resolved counts).
+- `POST /v1/detection/mark` `{key, state, reason, days}`: records `false_positive` (up to 365 days) or `accepted_risk` (up to 90 days). Needs a second factor in this session, is refused while a countermeasure blocks mutations, and only accepts a finding of the last scan. Audited as `detection_mark`.
+- `POST /v1/detection/reopen` `{key}`: removes a disposition (`detection_reopen`). Also refused while a countermeasure blocks mutations.
+
+Dispositions live in `<state>/detection.json` (0600) and always expire. A recorded finding is still listed; A `key` covers one finding of one scan target, so the same file flagged in two repositories needs two decisions. `/v1/posture` names it in `suppressed` (`{target, fingerprint}`), and HOME leaves it out of the open count. An unreadable store suppresses nothing. A finding only counts as resolved when the scanner that reported it covered the same target in the new scan, so a failed scanner keeps its findings open. Never write a secret value in a reason.
+
+
 ## Credentials in AI context and BASE
 
 `scan` adds two read-only results; findings name the file, line and kind of credential, never the value:

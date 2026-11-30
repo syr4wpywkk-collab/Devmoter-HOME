@@ -7,6 +7,7 @@ import type { OverviewState } from "../hooks/useOverview.ts";
 import type { Preferences, ThemePreference } from "../hooks/preferences.ts";
 import type { HomeAuthStatus, SecurityRecoveryStatus } from "@devmoter/contracts";
 import { AuthCenter } from "../features/auth/AuthCenter.tsx";
+import { DetectionCenter } from "../features/detection/DetectionCenter.tsx";
 import { VaultCenter } from "../features/vault/VaultCenter.tsx";
 import { PermissionCenter } from "../features/permissions/PermissionCenter.tsx";
 
@@ -34,8 +35,13 @@ export function ActivityPage({ overview, modules }: { overview: OverviewState; m
   );
 }
 
-export function SecurityPage({ overview, modules }: { overview: OverviewState; modules: readonly ModuleDefinition[] }) {
-  return <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} />;
+export function SecurityPage({ overview, modules, auth }: { overview: OverviewState; modules: readonly ModuleDefinition[]; auth: HomeAuthStatus | null }) {
+  return (
+    <>
+      <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} />
+      {auth?.session ? <DetectionCenter /> : null}
+    </>
+  );
 }
 
 export function SettingsPage({ preferences, update, auth, recovery, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; recovery: SecurityRecoveryStatus | null; onAuthChanged: () => void }) {

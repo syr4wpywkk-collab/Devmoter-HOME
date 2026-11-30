@@ -87,6 +87,16 @@ test("findings are sorted by severity, capped, and keep no extra fields", () => 
   assert.ok(!JSON.stringify(report).includes("sk-live-should-not-pass"));
 });
 
+test("findings with a disposition in force are left out and counted", () => {
+  const p = posture([scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }, { ...finding("low"), fingerprint: "f2" }])]);
+  const target = (p.last_scan as { scans: { target: string }[] }).scans[0]!.target;
+  const report = parseAgentPosture({ ...p, suppressed: [{ target, fingerprint: "f1" }, { target: "elsewhere", fingerprint: "f2" }, 7] })!;
+  assert.deepEqual(report.findings.map((f) => f.fingerprint), ["f2"]);
+  assert.equal(report.findingTotal, 1);
+  assert.equal(report.suppressedTotal, 1);
+  assert.equal(parseAgentPosture({ ...posture([scanned("betterleaks", [finding("low")])]), suppressed: "all" })!.suppressedTotal, 0, "a malformed list suppresses nothing");
+});
+
 test("agent URL must be loopback; failures are unreachable, never ok", async () => {
   assert.deepEqual(await fetchAgentReport({}), { agent: "not-connected" });
   let called = false;
@@ -129,4 +139,12 @@ test("HOME posture: not connected stays unknown; failing self-check forces atten
   assert.equal(securityPosture(runtime, { agent: "connected", report }).assessment, "ok");
   const exposed = { ...runtime, bind: { ...runtime.bind, loopbackOnly: false } };
   assert.equal(securityPosture(exposed, { agent: "connected", report }).assessment, "attention");
+});
+
+test("a suppressed finding matches on the full scan target, not the shortened one", () => {
+  const target = "r".repeat(400);
+  const p = posture([{ ...scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }]), target }]);
+  const report = parseAgentPosture({ ...p, suppressed: [{ target, fingerprint: "f1" }] })!;
+  assert.equal(report.suppressedTotal, 1);
+  assert.equal(report.scans[0]!.target.length, 300);
 });

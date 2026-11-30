@@ -48,7 +48,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
     scans.extend(supply::scan(&root, &state_dir(), now_ms()));
     scans.extend(dsa_rules::scan(&state_dir(), now_ms()));
-    scans.push(artifacts::scan(&state_dir()));
+    scans.extend(artifacts::scan_each(&state_dir()));
     let hermes = std::env::var_os("HERMES_HOME").map(PathBuf::from).unwrap_or_else(|| home_dir().join(".hermes"));
     let owner_token = std::fs::read_to_string(state_dir().join("api-token")).ok();
     scans.push(secret_rules::ai_context(
@@ -70,6 +70,9 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     };
     let state = state_dir();
     posture::write_report(&state, &report).map_err(|e| e.to_string())?;
+    if let Err(e) = devmoter_security::detection_api::record_scan(&state, &report) {
+        eprintln!("warning: scan history not recorded: {e}");
+    }
     let scanned = report.scans.iter().filter(|s| s.coverage == Coverage::Scanned).count();
     let findings: usize = report.scans.iter().map(|s| s.findings.len()).sum();
     let rec = AuditRecord {

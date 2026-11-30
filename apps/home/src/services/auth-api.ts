@@ -1,5 +1,5 @@
 import { createPasskey, getPasskey } from "./passkey.ts";
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice, type HomeVault, type HomeVaultLease, type HomeVaultStatus, type VaultCategory } from "@devmoter/contracts";
+import { type DetectionDisposition, HOME_API_PREFIX, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice, type HomeVault, type HomeVaultLease, type HomeVaultStatus, type VaultCategory } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -94,3 +94,7 @@ export const revokeLease = (id: string) => call<{ leasesRevoked: number }>("POST
 export type LeaseInput = { secretId: string; holder: string; purpose: string; destinations: string[]; operations: string[]; paths: string[]; ttlMinutes: number; maxUses: number; inject: HomeVaultLease["inject"] };
 export const grantLease = (input: LeaseInput) => call<{ lease: HomeVaultLease | null }>("POST", "/vault/leases", input);
 export const setLeaseBudget = (id: string, maxUses: number) => call<{ lease: HomeVaultLease | null }>("POST", "/vault/leases/budget", { id, maxUses });
+
+export const getDetection = () => call<HomeDetection>("GET", "/detection");
+export const markFinding = (input: { key: string; state: DetectionDisposition; reason: string; days: number }) => call<{ ok: true }>("POST", "/detection/mark", input);
+export const reopenFinding = (key: string) => call<{ ok: true }>("POST", "/detection/reopen", { key });

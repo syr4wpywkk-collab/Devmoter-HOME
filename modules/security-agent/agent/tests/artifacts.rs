@@ -102,3 +102,58 @@ fn special_files_backslash_names_and_a_missing_dir_do_not_hide_findings() {
     assert!(r.findings[0].message.contains("app.js changed"));
     std::fs::remove_dir_all(&a).unwrap();
 }
+
+#[test]
+fn the_scan_reports_each_recorded_directory_under_its_own_target() {
+    let state = tmp("each-state");
+    let mut m = artifacts::Manifests::default();
+    let mut dirs = Vec::new();
+    for name in ["each-a", "each-b"] {
+        let d = tmp(name);
+        std::fs::write(d.join("x.bin"), "1").unwrap();
+        let dir = d.canonicalize().unwrap().display().to_string();
+        m.dirs.insert(
+            dir.clone(),
+            artifacts::Manifest {
+                recorded_at_ms: 1,
+                files: artifacts::hash_dir(&d).unwrap(),
+            },
+        );
+        dirs.push((d, dir));
+    }
+    std::fs::write(artifacts::path(&state), serde_json::to_vec(&m).unwrap()).unwrap();
+    std::fs::write(dirs[0].0.join("x.bin"), "2").unwrap();
+    let r = artifacts::scan_each(&state);
+    assert_eq!(
+        r.iter().map(|s| s.target.as_str()).collect::<Vec<_>>(),
+        vec![dirs[0].1.as_str(), dirs[1].1.as_str()]
+    );
+    assert_eq!((r[0].coverage, r[0].findings.len()), (Coverage::Scanned, 1));
+    assert_eq!((r[1].coverage, r[1].findings.len()), (Coverage::Scanned, 0));
+}
+
+#[test]
+fn artifact_directories_share_one_finding_budget() {
+    let state = tmp("budget-state");
+    let mut m = artifacts::Manifests::default();
+    for name in ["budget-a", "budget-b"] {
+        let d = tmp(name);
+        for i in 0..150 {
+            std::fs::write(d.join(format!("{i}.bin")), "1").unwrap();
+        }
+        m.dirs.insert(
+            d.canonicalize().unwrap().display().to_string(),
+            artifacts::Manifest {
+                recorded_at_ms: 1,
+                files: artifacts::hash_dir(&d).unwrap(),
+            },
+        );
+        for i in 0..150 {
+            std::fs::write(d.join(format!("{i}.bin")), "2").unwrap();
+        }
+    }
+    std::fs::write(artifacts::path(&state), serde_json::to_vec(&m).unwrap()).unwrap();
+    let r = artifacts::scan_each(&state);
+    assert_eq!(r.iter().map(|s| s.findings.len()).sum::<usize>(), 200);
+    assert_eq!((r[0].truncated, r[1].truncated), (false, true));
+}

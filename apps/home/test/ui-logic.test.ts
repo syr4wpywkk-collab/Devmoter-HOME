@@ -8,6 +8,7 @@ import { deriveNotices } from "../src/features/notifications/notifications.ts";
 import { messages } from "../src/i18n/messages.ts";
 import { recoverySteps } from "../src/features/auth/recovery-methods.ts";
 import { collapseHistory, depthOf, groupBySubject, splitPrincipal } from "../src/features/permissions/model.ts";
+import { coverageGaps, dayChoices, visibleFindings } from "../src/features/detection/model.ts";
 
 test("preferences keep only known non-sensitive fields", () => {
   const prefs = parsePreferences(JSON.stringify({ theme: "dark", locale: "en", sidebarCollapsed: true, token: "abc" }), "ja");
@@ -104,4 +105,19 @@ test("recovery methods point to the offline recovery tool and flag what is due",
   assert.deepEqual(recoverySteps({ ...status, keysActive: 0, keys: [] }, "x").map((s) => s.label), ["auth.recovery.create", "auth.recovery.resetPassword", "auth.recovery.resetMfa"]);
   assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter-recovery account reset --user NAME", "devmoter-recovery account reset --user NAME --clear-mfa"]);
   for (const s of recoverySteps(status, "alice")) assert.ok(messages.en[s.label] && messages.ja[s.label]);
+});
+
+test("Detection Center filters by disposition and severity, and caps expiry by decision", () => {
+  const f = (fingerprint: string, severity: "low" | "high", marked: boolean) => ({
+    ruleId: "r", source: "s", severity, target: "t", line: null, message: "m", fingerprint, key: fingerprint, firstSeen: "",
+    disposition: marked ? { state: "false_positive" as const, reason: "x", by: "user:o", at: "", expiresAt: "" } : null
+  });
+  const all = [f("a", "low", false), f("b", "high", true), f("c", "high", false)];
+  assert.deepEqual(visibleFindings(all, "open", "all").map((x) => x.fingerprint), ["a", "c"]);
+  assert.deepEqual(visibleFindings(all, "handled", "all").map((x) => x.fingerprint), ["b"]);
+  assert.deepEqual(visibleFindings(all, "all", "high").map((x) => x.fingerprint), ["b", "c"]);
+  assert.deepEqual(dayChoices("accepted_risk"), [7, 30, 90]);
+  assert.deepEqual(dayChoices("false_positive"), [7, 30, 90, 365]);
+  const scan = (coverage: "scanned" | "failed", truncated = false) => ({ source: coverage, target: "t", coverage, findingCount: 0, truncated });
+  assert.equal(coverageGaps([scan("scanned"), scan("failed"), scan("scanned", true)]).length, 2);
 });

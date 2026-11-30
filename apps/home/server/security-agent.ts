@@ -31,7 +31,7 @@ const text = (v: unknown, max = 200): string | null => (typeof v === "string" ? 
 const count = (v: unknown): number | null => (typeof v === "number" && Number.isInteger(v) && v >= 0 ? v : null);
 const oneOf = <T extends string>(values: readonly T[], v: unknown): T | null => ((values as readonly unknown[]).includes(v) ? (v as T) : null);
 
-function parseFinding(v: unknown): SecurityFinding | null {
+export function parseFinding(v: unknown): SecurityFinding | null {
   if (!isObject(v)) return null;
   const ruleId = text(v.rule_id, 120);
   const source = text(v.source, 40);
@@ -45,6 +45,7 @@ function parseFinding(v: unknown): SecurityFinding | null {
 }
 
 const MAX_RECOVERY_KEYS = 20;
+const MAX_SUPPRESSED = 1000;
 const MAX_TIME_MS = 8.64e15;
 const iso = (v: unknown): string | null => {
   const n = count(v);
@@ -114,6 +115,11 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
 
   const scans: SecurityScanSummary[] = [];
   const findings: SecurityFinding[] = [];
+  const scopeOf = new Map<SecurityFinding, string>();
+  // Findings with a disposition in force, by scan target; an older agent sends no list and a malformed entry suppresses nothing.
+  const suppressed = new Set(
+    (Array.isArray(value.suppressed) ? value.suppressed.slice(0, MAX_SUPPRESSED) : []).flatMap((x) => (isObject(x) && typeof x.target === "string" && typeof x.fingerprint === "string" ? [`${x.target}\0${x.fingerprint}`] : []))
+  );
   let scannedAt: string | null = null;
   if (value.last_scan !== undefined && value.last_scan !== null) {
     const last = value.last_scan;
@@ -127,18 +133,22 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
       if (!source || target === null || !coverage) return null;
       const parsed = s.findings.map(parseFinding);
       if (parsed.some((f) => f === null)) return null;
+      // The agent names suppressed findings by the full target, before it is shortened for display.
+      for (const f of parsed as SecurityFinding[]) scopeOf.set(f, s.target as string);
       findings.push(...(parsed as SecurityFinding[]));
       scans.push({ source, target, coverage, findingCount: parsed.length, truncated: s.truncated === true });
     }
   }
   const rank = (s: FindingSeverity) => FINDING_SEVERITIES.indexOf(s);
-  findings.sort((a, b) => rank(b.severity) - rank(a.severity));
+  const open = findings.filter((f) => !suppressed.has(`${scopeOf.get(f)}\0${f.fingerprint}`));
+  open.sort((a, b) => rank(b.severity) - rank(a.severity));
   return {
     version,
     scannedAt,
     scans,
-    findings: findings.slice(0, MAX_FINDINGS),
-    findingTotal: findings.length,
+    findings: open.slice(0, MAX_FINDINGS),
+    findingTotal: open.length,
+    suppressedTotal: findings.length - open.length,
     audit: { state: auditState, events },
     recovery: {
       keysActive,
@@ -162,8 +172,8 @@ export function assess(report: SecurityAgentReport): SecurityPosture["assessment
   return "ok";
 }
 
-export async function readCapped(response: Response): Promise<string | null> {
-  if (Number(response.headers.get("content-length") ?? 0) > MAX_POSTURE_BYTES || !response.body) {
+export async function readCapped(response: Response, max = MAX_POSTURE_BYTES): Promise<string | null> {
+  if (Number(response.headers.get("content-length") ?? 0) > max || !response.body) {
     await response.body?.cancel();
     return null;
   }
@@ -174,7 +184,7 @@ export async function readCapped(response: Response): Promise<string | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_POSTURE_BYTES) {
+    if (size > max) {
       await reader.cancel();
       return null;
     }

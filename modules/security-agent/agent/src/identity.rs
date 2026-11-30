@@ -194,7 +194,10 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/permissions"
             | "/v1/permissions/check"
             | "/v1/permissions/grant"
-            | "/v1/permissions/revoke"),
+            | "/v1/permissions/revoke"
+            | "/v1/detection"
+            | "/v1/detection/mark"
+            | "/v1/detection/reopen"),
         ) => {
             let Some(token) = req.session else {
                 return err(401, "session-required");
@@ -445,6 +448,13 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
                 if ok { Outcome::Allow } else { Outcome::Deny },
                 &result,
             );
+        }
+        return (r, false);
+    }
+    if path == "/v1/detection" || path.starts_with("/v1/detection/") {
+        let (r, event) = crate::detection_api::handle(paths, me, method, path, body, now);
+        if let Some((op, ok, result)) = event {
+            audit(paths, &me.principal, op, "detection", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
         }
         return (r, false);
     }
