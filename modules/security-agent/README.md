@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check`, `/v1/auth` and `/v1/vault` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity`, `service` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules + runtime detection over the audit log), `serve` (loopback posture, `/v1/check`, `/v1/auth` and `/v1/vault` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity`, `service` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `account reset --user U [--clear-mfa] [--generate]` (recovery-key sign-in recovery: new password, lockout cleared, all the account's sessions ended, second factor optionally removed; works with the agent and HOME down), `backup create` (the DevMoter data dir by default, plus consistent `--sqlite`/`--postgres` dumps; result recorded for `doctor`), `backup schedule --every hourly|daily|weekly` (systemd user timer running `backup run-scheduled`), `backup forget` (retention preview; `--apply` with the key prunes), `backup diff`, `restore preview` (snapshot vs live dir), `restore`, `restore test` (restores into a fresh dir under the state dir and records the result for `doctor`) |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -38,6 +38,15 @@ then keeps the assessment at "unknown". Betterleaks always runs with
 `--redact` and without validation; only `PATH` and `HOME` are passed to
 scanners. Bundled ast-grep rules are in `agent/rules/ast-grep/`. Scan state
 lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`).
+
+`scan` also runs runtime detection (`dsa_rule.runtime`) over the last 24 h
+of the audit log: failed sign-ins per account (10 within 15 min) and across
+accounts (25 within 15 min), permission and lease changes, released
+countermeasures and disabled MFA, modules stopped (`*.stop`/`*.disable`),
+configuration changes (`config.*`, `vault_rotate`), and API use per principal
+(120 calls or 10 denied calls within 10 min). Records from AI principals
+(Agent events) are reported one severity higher. No audit log yet is
+`not_scanned`; a chain that does not verify is `failed`.
 
 ## Vault
 
