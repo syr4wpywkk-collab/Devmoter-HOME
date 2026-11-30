@@ -1,7 +1,9 @@
 import JSZip from "jszip";
+import { assertZipWithinLimits } from "@devmoter/office-ooxml";
 
 /** Load a .xlsx (zip) archive from bytes. */
 export async function loadXlsx(data: Uint8Array): Promise<JSZip> {
+  await assertZipWithinLimits(data);
   return JSZip.loadAsync(data);
 }
 

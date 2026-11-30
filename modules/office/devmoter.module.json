@@ -1,0 +1,75 @@
+{
+  "schemaVersion": 1,
+  "id": "office",
+  "name": {
+    "ja": "DevMoter Office",
+    "en": "DevMoter Office"
+  },
+  "description": {
+    "ja": "文書・表計算・プレゼンテーション処理の共通ライブラリ基盤。独立したHTTP runtimeは持たない。",
+    "en": "Shared library foundation for document, spreadsheet and presentation processing. It has no independent HTTP runtime."
+  },
+  "version": "0.1.0",
+  "kind": "library",
+  "boundary": {
+    "process": "library",
+    "inbound": "none",
+    "egress": "none",
+    "authentication": ["none"],
+    "secrets": ["none"],
+    "telemetry": "disabled"
+  },
+  "capabilities": [
+    {
+      "id": "pptx",
+      "status": "available",
+      "label": { "ja": "PPTX 生成・編集", "en": "PPTX generation and editing" }
+    },
+    {
+      "id": "pdf",
+      "status": "available",
+      "label": { "ja": "PDF 操作", "en": "PDF manipulation" }
+    },
+    {
+      "id": "xlsx",
+      "status": "available",
+      "label": { "ja": "XLSX 読み書き", "en": "XLSX reading and writing" }
+    },
+    {
+      "id": "document-operations",
+      "status": "available",
+      "label": { "ja": "in-process 文書操作契約", "en": "in-process document operation contract" }
+    },
+    {
+      "id": "ooxml-safety",
+      "status": "available",
+      "label": { "ja": "OOXML ZIP/XML 入力制限", "en": "OOXML ZIP/XML input limits" }
+    },
+    {
+      "id": "math-engine-interface",
+      "status": "available",
+      "label": { "ja": "Math Engine アダプタ境界", "en": "Math Engine adapter boundary" }
+    },
+    {
+      "id": "docx",
+      "status": "not-integrated",
+      "label": { "ja": "DOCX 処理", "en": "DOCX processing" }
+    },
+    {
+      "id": "base-artifact-metadata",
+      "status": "not-integrated",
+      "label": { "ja": "BASE 成果物メタデータ連携", "en": "BASE artifact metadata integration" }
+    },
+    {
+      "id": "fast-devagent-consumption",
+      "status": "not-integrated",
+      "label": { "ja": "FAST / DevAgent からの利用配線", "en": "FAST / DevAgent consumption wiring" }
+    },
+    {
+      "id": "editor",
+      "status": "planned",
+      "label": { "ja": "HOME からの文書作成", "en": "Document authoring from HOME" }
+    }
+  ],
+  "dependencies": []
+}

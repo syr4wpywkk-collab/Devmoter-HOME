@@ -2,11 +2,12 @@ import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import type { TextItem } from "pdfjs-dist/types/src/display/api";
+import { assertPdfInput } from "./internal/guard.js";
 
 // Locate the standard-font files bundled with pdfjs-dist so font metrics are
 // exact (otherwise pdf.js warns and falls back to approximations).
 // Under Node, pdf.js reads this "URL" via fs, so it must be a plain path.
-const standardFontDataUrl =
+export const standardFontDataUrl =
   join(
     dirname(createRequire(import.meta.url).resolve("pdfjs-dist/package.json")),
     "standard_fonts"
@@ -73,13 +74,15 @@ function joinItems(items: ExtractedItem[]): string {
 }
 
 export async function extractText(data: Uint8Array): Promise<ExtractResult> {
-  const doc = await getDocument({
+  assertPdfInput(data);
+  const loadingTask = getDocument({
     data,
     isEvalSupported: false,
     standardFontDataUrl,
     // Avoids requiring system font/canvas packages under Node.
     disableFontFace: true,
-  }).promise;
+  });
+  const doc = await loadingTask.promise;
 
   try {
     const meta = await doc.getMetadata().catch(() => null);
@@ -114,6 +117,6 @@ export async function extractText(data: Uint8Array): Promise<ExtractResult> {
 
     return { pageCount: doc.numPages, metadata, pages };
   } finally {
-    await doc.destroy();
+    await loadingTask.destroy();
   }
 }
