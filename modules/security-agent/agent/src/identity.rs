@@ -169,7 +169,11 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/vault/lock"
             | "/v1/vault/secrets"
             | "/v1/vault/leases"
-            | "/v1/vault/leases/revoke"),
+            | "/v1/vault/leases/revoke"
+            | "/v1/permissions"
+            | "/v1/permissions/check"
+            | "/v1/permissions/grant"
+            | "/v1/permissions/revoke"),
         ) => {
             let Some(token) = req.session else {
                 return err(401, "session-required");
@@ -340,6 +344,21 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
         let (r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, now);
         if let Some((op, ok, result)) = event {
             audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+        }
+        return (r, false);
+    }
+    if path == "/v1/permissions" || path.starts_with("/v1/permissions/") {
+        let first = store.users.iter().min_by_key(|(n, u)| (u.created_at, (*n).clone())).map(|(n, _)| n.as_str());
+        let (r, event) = crate::permissions_api::handle(paths, first, me, method, path, body, now);
+        if let Some((op, ok, result)) = event {
+            audit(
+                paths,
+                &me.principal,
+                op,
+                "permissions",
+                if ok { Outcome::Allow } else { Outcome::Deny },
+                &result,
+            );
         }
         return (r, false);
     }
