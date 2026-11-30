@@ -209,5 +209,22 @@ network give it a name with a certificate (e.g. `https://home.devmoter.lan` from
 `GET status` reports `passkeys.available`, the RP ID and origins; a misconfigured pair turns
 passkeys off (503) without affecting passwords.
 
+## Supply chain
+
+`scan` also reads every `package-lock.json` (v2/v3) and `Cargo.lock` under the root
+(skipping `node_modules`, `target`, `.git`, `dist`, `build`) and reports two scans:
+
+- `supply.licenses`: npm packages whose license expression contains an id the policy denies
+  (medium), or that declare none (low). The default denied list is AGPL, SSPL, BUSL-1.1 and
+  Commons-Clause; replace it with `{"denied_licenses": [...]}` in `supply-policy.json` in the
+  state dir. Cargo.lock records no licenses, so crates are not license-checked.
+- `supply.dependencies`: every `ecosystem:name@version` not in the approved set (medium).
+  `not_scanned` until `devmoter-security supply approve` records the set (audited).
+
+An unreadable lockfile or policy makes the scan `failed`, never clean. `supply list` prints
+the inventory, `supply sbom [--out FILE]` writes a CycloneDX 1.5 SBOM (purl, SHA-512/SHA-256
+from the lockfile, license expression) and `supply diff` shows what was added or removed
+since the last approval. Nothing is fetched or sent.
+
 ## Not done yet (later phases)
 Sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.

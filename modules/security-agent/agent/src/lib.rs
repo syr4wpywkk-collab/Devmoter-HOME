@@ -13,6 +13,7 @@ pub mod sandbox;
 pub mod sandbox_cli;
 pub mod server;
 pub mod service_tokens;
+pub mod supply;
 pub mod vault_api;
 pub mod vault_cli;
 

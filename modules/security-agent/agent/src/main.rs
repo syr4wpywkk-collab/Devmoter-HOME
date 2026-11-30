@@ -2,13 +2,14 @@
 //!   scan [--root DIR]            run local scanners, store the posture report
 //!   serve [--host H] [--port N]  posture, check and auth API on loopback (default 127.0.0.1:8795)
 //!   status                       print the posture as JSON
+//!   supply ...                   dependency inventory, SBOM, approved dependency set
 //!   vault ...                    local encrypted Vault (see `vault help`)
 //!   identity ...                 owner accounts, sessions and login activity
 //!   incident ... / counter ...   Incident Controller and countermeasures
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, service_tokens, state_dir, vault_cli};
+use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -41,6 +42,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
         adapters::crowdsec(&System, &root),
     ];
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
+    scans.extend(supply::scan(&root, &state_dir()));
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),
@@ -66,6 +68,117 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
         .and_then(|mut l| l.append(rec, now_ms()))
         .map_err(|e| format!("audit: {e}"))?;
     Ok(report)
+}
+
+fn audit_append(resource: String, operation: &str, result: String) -> Result<(), String> {
+    let rec = AuditRecord {
+        actor: Principal::new(PrincipalKind::User, "local-cli"),
+        resource,
+        module: "security-agent".into(),
+        operation: operation.into(),
+        outcome: Outcome::Allow,
+        policy: None,
+        approval: None,
+        incident_id: None,
+        result,
+    };
+    AuditLog::open(&state_dir().join("audit"), None, Limits::default())
+        .and_then(|mut l| l.append(rec, now_ms()))
+        .map(|_| ())
+        .map_err(|e| format!("audit: {e}"))
+}
+
+/// Stages `bytes` next to `path`, records the audit event, then renames the staged file into
+/// place: a change takes effect only once it is audited, and is audited only once it is on disk.
+fn save_audited(path: &std::path::Path, bytes: &[u8], resource: String, operation: &str, result: String) -> Result<(), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let staged = path.with_file_name(format!("{name}.pending"));
+    dsa_core::defense::write_durable(&staged, bytes, 0o600).map_err(|e| format!("{name}: {e}"))?;
+    if let Err(e) = audit_append(resource, operation, result) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+    std::fs::rename(&staged, path).map_err(|e| format!("{name}: {e}"))?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
+const SUPPLY_USAGE: &str = "supply (list | sbom [--out FILE] | diff | approve) [--root DIR]";
+
+fn supply_cli(args: &[String]) -> Result<(), String> {
+    let root = flag(args, "--root").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+    let inv = supply::inventory(&root);
+    for (f, e) in &inv.errors {
+        eprintln!("warning: {f}: {e}");
+    }
+    if inv.lockfiles.is_empty() {
+        return Err("no readable package-lock.json or Cargo.lock under the root".into());
+    }
+    match args.get(1).map(String::as_str) {
+        Some("list") => {
+            for c in &inv.components {
+                println!("{}\t{}\t{}", c.key(), c.license.as_deref().unwrap_or("-"), c.lockfile);
+            }
+            Ok(())
+        }
+        Some("sbom") => {
+            let name = root.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+            let stamp = supply::rfc3339(now_ms());
+            let doc = serde_json::to_string_pretty(&supply::sbom(&inv.components, &name, &stamp)).expect("sbom serializes");
+            match flag(args, "--out") {
+                Some(out) => std::fs::write(&out, doc + "\n").map_err(|e| format!("{out}: {e}")),
+                None => {
+                    println!("{doc}");
+                    Ok(())
+                }
+            }
+        }
+        Some("diff") => {
+            let b = supply::load_baseline(&state_dir())?.ok_or("no approved dependency set; run `supply approve` first")?;
+            let d = supply::diff(&inv.components, &b);
+            for c in &d.added {
+                println!("+ {}\t{}", c.key(), c.lockfile);
+            }
+            for k in &d.removed {
+                println!("- {k}");
+            }
+            Ok(())
+        }
+        Some("approve") => {
+            if let Some((f, e)) = inv.errors.first() {
+                return Err(format!("{f}: {e}; fix it before approving, or the approved set would miss its dependencies"));
+            }
+            let state = state_dir();
+            let previous = supply::load_baseline(&state)?;
+            let components: std::collections::BTreeSet<String> = inv.components.iter().map(|c| c.key()).collect();
+            let (added, removed) = match &previous {
+                Some(b) => {
+                    let d = supply::diff(&inv.components, b);
+                    (d.added.len(), d.removed.len())
+                }
+                None => (components.len(), 0),
+            };
+            let b = supply::Baseline {
+                approved_at_ms: now_ms(),
+                components,
+            };
+            std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+            save_audited(
+                &supply::baseline_path(&state),
+                &serde_json::to_vec_pretty(&b).expect("baseline serializes"),
+                format!("supply:{}", root.display()),
+                "supply_approve",
+                format!("{} dependencies approved (+{added} -{removed})", b.components.len()),
+            )?;
+            println!("approved {} dependencies (+{added} -{removed})", b.components.len());
+            Ok(())
+        }
+        _ => Err(format!("usage: {SUPPLY_USAGE}")),
+    }
 }
 
 fn posture_json() -> String {
@@ -138,12 +251,14 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("counter") => defense_cli::counter(&args),
         Some("sandbox") => devmoter_security::sandbox_cli::run(&args),
         Some("service") => service_tokens::cli(&args),
+        Some("supply") => supply_cli(&args),
         _ => Err(format!(
-            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {} | {}",
+            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {} | {} | {}",
             vault_cli::USAGE,
             service_tokens::USAGE,
             identity::USAGE,
-            defense_cli::USAGE
+            defense_cli::USAGE,
+            SUPPLY_USAGE
         )),
     }
 }
