@@ -6,6 +6,7 @@ import { filterCommands, type Command } from "../src/features/command-palette/co
 import { QUICK_ACTIONS } from "../src/features/quick-actions/actions.ts";
 import { deriveNotices } from "../src/features/notifications/notifications.ts";
 import { messages } from "../src/i18n/messages.ts";
+import { recoverySteps } from "../src/features/auth/recovery-methods.ts";
 import { collapseHistory, depthOf, groupBySubject, splitPrincipal } from "../src/features/permissions/model.ts";
 
 test("preferences keep only known non-sensitive fields", () => {
@@ -90,4 +91,15 @@ test("permission history folds the owner bootstrap into one row", () => {
   const h = (grantId: string, kind = "bootstrap", at = "t1") => ({ at, actor: "service:security-agent/core", kind, grantId, subject: "" });
   const rows = collapseHistory([h("o1"), h("o2"), h("o3"), h("a1", "grant"), h("o4", "bootstrap", "t2"), { ...h("gone", "revoke", "t3"), subject: "agent:old" }], (id) => (id.startsWith("o") ? "user:owner" : "agent:a"));
   assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.count]), [["bootstrap", "user:owner", 3], ["grant", "agent:a", 1], ["bootstrap", "user:owner", 1], ["revoke", "agent:old", 1]]);
+});
+
+test("recovery methods point to the offline recovery tool and flag what is due", () => {
+  const status = { keysActive: 1, backupEngine: true, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
+  const steps = recoverySteps(status, "alice");
+  assert.deepEqual(steps.map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", false], ["auth.recovery.revoke", false], ["auth.recovery.reset", false]]);
+  assert.ok(steps.every((s) => s.command.startsWith("devmoter-recovery ")));
+  assert.equal(steps.at(-1)!.command, "devmoter-recovery account reset --user alice [--clear-mfa]");
+  assert.deepEqual(recoverySteps({ ...status, keysActive: 0, keys: [] }, "x").map((s) => s.label), ["auth.recovery.create", "auth.recovery.reset"]);
+  assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter-recovery account reset --user NAME [--clear-mfa]"]);
+  for (const s of recoverySteps(status, "alice")) assert.ok(messages.en[s.label] && messages.ja[s.label]);
 });

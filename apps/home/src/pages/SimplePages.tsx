@@ -5,7 +5,7 @@ import { RecentActivity } from "../features/activity/RecentActivity.tsx";
 import { SecurityCenter } from "../features/security/SecurityCenter.tsx";
 import type { OverviewState } from "../hooks/useOverview.ts";
 import type { Preferences, ThemePreference } from "../hooks/preferences.ts";
-import type { HomeAuthStatus } from "@devmoter/contracts";
+import type { HomeAuthStatus, SecurityRecoveryStatus } from "@devmoter/contracts";
 import { AuthCenter } from "../features/auth/AuthCenter.tsx";
 import { VaultCenter } from "../features/vault/VaultCenter.tsx";
 import { PermissionCenter } from "../features/permissions/PermissionCenter.tsx";
@@ -38,7 +38,7 @@ export function SecurityPage({ overview, modules }: { overview: OverviewState; m
   return <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} />;
 }
 
-export function SettingsPage({ preferences, update, auth, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; onAuthChanged: () => void }) {
+export function SettingsPage({ preferences, update, auth, recovery, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; recovery: SecurityRecoveryStatus | null; onAuthChanged: () => void }) {
   const { t } = useI18n();
   const themes: ThemePreference[] = ["system", "light", "dark"];
   return (
@@ -76,7 +76,7 @@ export function SettingsPage({ preferences, update, auth, onAuthChanged }: { pre
         </fieldset>
         <p className="dm-muted">{t("settings.storageNote")}</p>
       </div>
-      {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
+      {auth ? <AuthCenter status={auth} recovery={recovery} onChanged={onAuthChanged} /> : null}
       {auth?.session ? <PermissionCenter /> : null}
       {auth?.session ? <VaultCenter /> : null}
       <div className="dm-card">

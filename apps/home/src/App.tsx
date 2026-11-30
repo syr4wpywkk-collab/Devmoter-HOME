@@ -81,7 +81,11 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} />;
   else if (route === "projects") page = <ProjectsPage />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
-  else if (route === "settings") page = <SettingsPage preferences={preferences} update={update} auth={auth} onAuthChanged={onAuthChanged} />;
+  else if (route === "settings") {
+    const security = overview.data?.security;
+    const recovery = security?.agent === "connected" ? (security.report?.recovery ?? null) : null;
+    page = <SettingsPage preferences={preferences} update={update} auth={auth} recovery={recovery} onAuthChanged={onAuthChanged} />;
+  }
   else page = <HomePage overview={overview} modules={modules} />;
 
   return (

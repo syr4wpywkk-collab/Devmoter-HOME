@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState, type FormEvent } from "react";
-import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity, HomePasskey, HomeTrustedDevice } from "@devmoter/contracts";
+import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity, HomePasskey, HomeTrustedDevice, SecurityRecoveryStatus } from "@devmoter/contracts";
+import { StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import { AuthApiError, addPasskey, confirmMfa, disableMfa, enrollMfa, getMfa, listActivity, listDevices, listPasskeys, listSessions, logout, removeDevice, removePasskey, revokeOtherSessions, revokeSession, revokeSuspiciousSessions } from "../../services/auth-api.ts";
 import { passkeysSupported } from "../../services/passkey.ts";
+import { recoverySteps } from "./recovery-methods.ts";
 
 const EVENTS: Record<string, MessageKey> = {
   login: "auth.event.login",
@@ -16,7 +18,9 @@ const EVENTS: Record<string, MessageKey> = {
   recovery_reset: "auth.event.recoveryReset",
   passkey_added: "auth.event.passkeyAdded",
   passkey_removed: "auth.event.passkeyRemoved",
-  passkey_cloned: "auth.event.passkeyCloned"
+  passkey_cloned: "auth.event.passkeyCloned",
+  mfa_enabled: "auth.event.mfaEnabled",
+  mfa_disabled: "auth.event.mfaDisabled"
 };
 
 const MFA_ERRORS: Record<string, MessageKey> = {
@@ -96,7 +100,33 @@ function MfaSection({ onChanged }: { onChanged: () => void }) {
 }
 
 /** Authentication Center: who is signed in, from where, and what happened recently. */
-export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onChanged: () => void }) {
+function RecoverySection({ recovery, user }: { recovery: SecurityRecoveryStatus | null; user: string }) {
+  const { t } = useI18n();
+  return (
+    <>
+      <h3>{t("auth.recovery.title")}</h3>
+      <p className="dm-muted">{t("auth.recovery.note")}</p>
+      {recovery ? (
+        <p>{t("securityCenter.recoveryKeys", { count: recovery.keysActive })}</p>
+      ) : (
+        <p className="dm-muted">{t("auth.recovery.unknown")}</p>
+      )}
+      <ul className="dm-auth__list">
+        {recoverySteps(recovery, user).map((s) => (
+          <li key={s.label}>
+            <span>
+              {t(s.label)}
+              <code className="dm-muted">{s.command}</code>
+            </span>
+            {s.due ? <StatusBadge tone="warning" label={t("auth.recovery.due")} /> : null}
+          </li>
+        ))}
+      </ul>
+    </>
+  );
+}
+
+export function AuthCenter({ status, recovery, onChanged }: { status: HomeAuthStatus; recovery: SecurityRecoveryStatus | null; onChanged: () => void }) {
   const { t, locale } = useI18n();
   const eventLabel = (e: string) => {
     const key = EVENTS[e];
@@ -245,6 +275,7 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
         </div>
       )}
       {passkeyError ? <p className="dm-login__error" role="alert">{t(passkeyError)}</p> : null}
+      <RecoverySection recovery={recovery} user={me?.user ?? ""} />
       <h3>{t("auth.activity")}</h3>
       {activity && activity.length > 0 ? (
         <ul className="dm-auth__list dm-auth__activity">
