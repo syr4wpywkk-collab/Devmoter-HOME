@@ -43,6 +43,19 @@ fn ecosystem(osv: &str) -> Option<&'static str> {
     }
 }
 
+/// OSV ecosystem name of an inventory ecosystem (`cargo` → `crates.io`).
+pub fn osv_name(eco: &str) -> &str {
+    ecosystem_osv(eco).unwrap_or(eco)
+}
+
+fn ecosystem_osv(eco: &str) -> Option<&'static str> {
+    match eco {
+        "npm" => Some("npm"),
+        "cargo" => Some("crates.io"),
+        _ => None,
+    }
+}
+
 fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"-_.".contains(&b)) && !id.starts_with('.')
 }
@@ -55,11 +68,20 @@ fn usable(v: &Value) -> bool {
             .is_some_and(|a| a.iter().any(|x| x["package"]["ecosystem"].as_str().and_then(ecosystem).is_some()))
 }
 
+/// OSV `introduced: "0"` means every version, prereleases of 0.0.0 included; `0.0.0-0` is the
+/// lowest SemVer version. Ecosystem versions such as `13.0` or `2` are padded to three parts.
 fn parse_version(s: &str) -> Option<Version> {
     if s == "0" {
-        return Some(Version::new(0, 0, 0));
+        return Version::parse("0.0.0-0").ok();
     }
-    Version::parse(s.trim_start_matches('v')).ok()
+    let s = s.trim_start_matches('v');
+    let split = s.find(['-', '+']).unwrap_or(s.len());
+    let (core, rest) = s.split_at(split);
+    let parts = core.split('.').count();
+    if (1..3).contains(&parts) && core.split('.').all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_digit())) {
+        return Version::parse(&format!("{core}{}{rest}", ".0".repeat(3 - parts))).ok();
+    }
+    Version::parse(s).ok()
 }
 
 /// OSV `SEMVER`/`ECOSYSTEM` range events, evaluated in version order.
@@ -145,7 +167,13 @@ pub fn check_record(components: &[Component], record: &Value) -> Vec<Finding> {
 
 pub enum Outcome {
     Missing,
-    Checked { findings: Vec<Finding>, stale: bool },
+    /// `uncovered`: ecosystems in the inventory with no record in the database, so their
+    /// packages were not checked.
+    Checked {
+        findings: Vec<Finding>,
+        stale: bool,
+        uncovered: Vec<String>,
+    },
 }
 
 /// Match every imported record. Unreadable records fail the scan instead of being skipped.
@@ -153,6 +181,7 @@ pub fn check(components: &[Component], state: &Path, now_ms: u64) -> Result<Outc
     let Some(meta) = load_meta(state)? else { return Ok(Outcome::Missing) };
     let names: BTreeSet<(&str, &str)> = components.iter().map(|c| (c.ecosystem.as_str(), c.name.as_str())).collect();
     let mut findings = Vec::new();
+    let mut covered = BTreeSet::new();
     let entries = std::fs::read_dir(dir(state)).map_err(|e| format!("osv: {e}"))?;
     for e in entries {
         let path = e.map_err(|e| format!("osv: {e}"))?.path();
@@ -161,6 +190,13 @@ pub fn check(components: &[Component], state: &Path, now_ms: u64) -> Result<Outc
         }
         let bytes = std::fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
         let record: Value = serde_json::from_slice(&bytes).map_err(|e| format!("{}: {e}", path.display()))?;
+        covered.extend(
+            record["affected"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|a| a["package"]["ecosystem"].as_str().and_then(ecosystem)),
+        );
         let relevant = record["affected"].as_array().into_iter().flatten().any(|a| {
             match (a["package"]["ecosystem"].as_str().and_then(ecosystem), a["package"]["name"].as_str()) {
                 (Some(eco), Some(name)) => names.contains(&(eco, name)),
@@ -172,9 +208,18 @@ pub fn check(components: &[Component], state: &Path, now_ms: u64) -> Result<Outc
         }
     }
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.fingerprint.cmp(&b.fingerprint)));
+    let uncovered = components
+        .iter()
+        .map(|c| c.ecosystem.as_str())
+        .filter(|e| ecosystem_osv(e).is_some() && !covered.contains(e))
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .map(String::from)
+        .collect();
     Ok(Outcome::Checked {
         findings,
         stale: now_ms.saturating_sub(meta.imported_at_ms) > STALE_AFTER_MS,
+        uncovered,
     })
 }
 

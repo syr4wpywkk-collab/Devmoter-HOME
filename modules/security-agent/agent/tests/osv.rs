@@ -36,6 +36,12 @@ fn ranges_follow_osv_event_semantics() {
         assert_eq!(osv::affects(&a, v), hit, "{v}");
     }
     assert!(osv::affects(&json!({"versions":["0.0.1-weird"]}), "0.0.1-weird"));
+    let short = json!({"ranges":[{"type":"ECOSYSTEM","events":[{"introduced":"13.0"},{"fixed":"14"}]}]});
+    for (v, hit) in [("12.9.9", false), ("13.0.0", true), ("13.5.1", true), ("14.0.0", false)] {
+        assert_eq!(osv::affects(&short, v), hit, "short bounds: {v}");
+    }
+    let all = json!({"ranges":[{"type":"SEMVER","events":[{"introduced":"0"},{"fixed":"1.0.0"}]}]});
+    assert!(osv::affects(&all, "0.0.0-alpha"), "introduced 0 covers prereleases of 0.0.0");
     assert!(!osv::affects(&json!({"ranges":[{"type":"GIT","events":[{"introduced":"0"}]}]}), "1.0.0"));
 }
 
@@ -94,6 +100,17 @@ fn scan_needs_an_imported_database_and_goes_stale() {
         "an unaudited import does not take effect"
     );
     assert_eq!(vulns(2_000).findings.len(), 1, "a failed import keeps the old database");
+
+    std::fs::write(
+        root.join("Cargo.lock"),
+        "version = 3\n\n[[package]]\nname = \"serde\"\nversion = \"1.0.0\"\nsource = \"registry+https://github.com/rust-lang/crates.io-index\"\nchecksum = \"00\"\n",
+    )
+    .unwrap();
+    let r = vulns(2_000);
+    assert_eq!(r.coverage, Coverage::NotScanned, "crates.io packages with only npm records are not checked");
+    assert!(r.note.unwrap().contains("crates.io"));
+    assert_eq!(r.findings.len(), 1, "npm findings are still reported");
+    std::fs::remove_file(root.join("Cargo.lock")).unwrap();
 
     std::fs::write(osv::dir(&state).join("GHSA-x.json"), "{").unwrap();
     assert_eq!(vulns(2_000).coverage, Coverage::Failed, "an unreadable record is not skipped");

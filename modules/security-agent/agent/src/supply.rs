@@ -428,9 +428,16 @@ pub fn scan(root: &Path, state: &Path, now_ms: u64) -> Vec<ScanResult> {
         Err(e) => ScanResult::failed("supply.dependencies", &target, &e),
     };
     let vulns = match crate::osv::check(&inv.components, state, now_ms) {
-        Ok(crate::osv::Outcome::Checked { findings, stale }) => {
+        Ok(crate::osv::Outcome::Checked { findings, stale, uncovered }) => {
             let mut r = partial(ScanResult::scanned("supply.vulnerabilities", &target, findings, None));
-            if stale && r.coverage == dsa_core::detection::Coverage::Scanned {
+            if !uncovered.is_empty() && r.coverage == dsa_core::detection::Coverage::Scanned {
+                let names: Vec<&str> = uncovered.iter().map(|e| crate::osv::osv_name(e)).collect();
+                r.coverage = dsa_core::detection::Coverage::NotScanned;
+                r.note = Some(format!(
+                    "the local OSV database has no {} records; import them with `supply osv import`",
+                    names.join(" or ")
+                ));
+            } else if stale && r.coverage == dsa_core::detection::Coverage::Scanned {
                 r.coverage = dsa_core::detection::Coverage::Stale;
                 r.note = Some("the local OSV database is older than 30 days; run `supply osv import`".into());
             }
