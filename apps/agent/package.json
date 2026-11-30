@@ -10,6 +10,7 @@
     "dev:web": "vite --config web/vite.config.ts",
     "build": "vite build --config web/vite.config.ts",
     "start": "node server/src/main.ts",
+    "hermes:broker": "node server/src/hermes-broker.ts",
     "start:mock": "DEVMOTER_AGENT_ENGINE=mock node server/src/main.ts",
     "typecheck": "tsc -p server/tsconfig.json && tsc -p web/tsconfig.json",
     "test": "vitest run",
