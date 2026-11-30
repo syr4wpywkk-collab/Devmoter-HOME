@@ -137,6 +137,52 @@ pub fn route_broker(host: Option<&str>, authorization: Option<&str>, method: &st
     crate::broker::handle_service(paths, &caller, path.split('?').next().unwrap_or(""), body, now)
 }
 
+/// `/v1/broker/forward/<lease>/<path>`: the service's own token as `Authorization: Bearer`,
+/// `x-api-key` or `x-goog-api-key`, so an API client pointed at the Agent works unchanged.
+pub fn route_forward(
+    host: Option<&str>,
+    headers: &[(String, String)],
+    method: &str,
+    rest: &str,
+    body: &[u8],
+    now: u64,
+    sender: &dyn Fn(&crate::broker::Outbound) -> crate::broker::SendResult,
+) -> crate::broker::Forwarded {
+    let err = |status: u16, e: &str| crate::broker::Forwarded {
+        status,
+        content_type: "application/json; charset=utf-8".into(),
+        body: format!(r#"{{"error":"{e}"}}"#).into_bytes(),
+    };
+    match forward_caller(host, headers) {
+        Ok((paths, caller)) => crate::broker::forward(paths, &caller, method, rest, headers, body, now, sender),
+        Err((status, e)) => err(status, e),
+    }
+}
+
+/// Host and service-token checks for `/v1/broker/forward/*`, done before the body is read so
+/// a caller without a token cannot hold a forward-sized buffer.
+pub fn forward_caller(
+    host: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<(&'static crate::broker::BrokerPaths, dsa_core::Principal), (u16, &'static str)> {
+    if !host.is_some_and(host_header_ok) {
+        return Err((421, "misdirected-request"));
+    }
+    let Some(paths) = crate::broker::configured() else {
+        return Err((503, "broker-unavailable"));
+    };
+    let header = |k: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim());
+    let token = header("authorization")
+        .and_then(|v| v.strip_prefix("Bearer "))
+        .or_else(|| header("x-api-key"))
+        .or_else(|| header("x-goog-api-key"))
+        .map(str::trim);
+    let Some(caller) = token.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t)) else {
+        return Err((401, "unauthorized"));
+    };
+    Ok((paths, caller))
+}
+
 pub type AuthFn = Arc<dyn Fn(&crate::identity::AuthRequest) -> Response + Send + Sync>;
 
 /// `/v1/auth/*`: same Host and API-token checks as the rest of the API, then
@@ -177,9 +223,13 @@ fn reason(status: u16) -> &'static str {
         423 => "Locked",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        411 => "Length Required",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
         429 => "Too Many Requests",
+        500 => "Internal Server Error",
+        502 => "Bad Gateway",
+        504 => "Gateway Timeout",
         503 => "Service Unavailable",
         _ => "Bad Request",
     }
@@ -194,7 +244,7 @@ fn handle(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD + MAX_REDACT_BODY as u64));
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD + crate::broker::MAX_FORWARD_BODY as u64));
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
     let mut parts = request_line.split_whitespace();
@@ -205,6 +255,8 @@ fn handle(
     let mut passive = false;
     let mut device = None;
     let mut length: Option<usize> = None;
+    let mut chunked = false;
+    let mut headers: Vec<(String, String)> = Vec::new();
     let mut head = request_line.len();
     loop {
         let mut line = String::new();
@@ -216,6 +268,7 @@ fn handle(
             return Err(std::io::Error::other("request head too large"));
         }
         if let Some((k, v)) = line.split_once(':') {
+            headers.push((k.trim().to_string(), v.trim().to_string()));
             if k.eq_ignore_ascii_case("host") {
                 host = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("authorization") {
@@ -228,8 +281,38 @@ fn handle(
                 passive = v.trim() == "1";
             } else if k.eq_ignore_ascii_case("content-length") {
                 length = Some(v.trim().parse().unwrap_or(usize::MAX));
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = true;
             }
         }
+    }
+    if let Some(rest) = path.strip_prefix("/v1/broker/forward/") {
+        let refuse = |status: u16, e: &str| crate::broker::Forwarded {
+            status,
+            content_type: "application/json; charset=utf-8".into(),
+            body: format!(r#"{{"error":"{e}"}}"#).into_bytes(),
+        };
+        let (paths, caller) = match forward_caller(host.as_deref(), &headers) {
+            Ok(c) => c,
+            Err((status, e)) => return write_forwarded(stream, &refuse(status, e)),
+        };
+        if chunked {
+            return write_forwarded(stream, &refuse(411, "length-required"));
+        }
+        let n = length.unwrap_or(0);
+        if n > crate::broker::MAX_FORWARD_BODY {
+            return write_forwarded(stream, &refuse(413, "payload-too-large"));
+        }
+        let mut buf = vec![0u8; n];
+        reader.read_exact(&mut buf)?;
+        // The token may have been revoked while the body was arriving.
+        match forward_caller(host.as_deref(), &headers) {
+            Ok((_, again)) if again == caller => {}
+            _ => return write_forwarded(stream, &refuse(401, "unauthorized")),
+        }
+        let now = dsa_core::crypto::now_ms();
+        let r = crate::broker::forward(paths, &caller, &method, rest, &headers, &buf, now, &crate::broker::send);
+        return write_forwarded(stream, &r);
     }
     let r = if path.starts_with("/v1/auth/")
         || path.starts_with("/v1/vault/")
@@ -273,6 +356,19 @@ fn handle(
         route_with(&method, &path, host.as_deref(), authorization.as_deref(), token, posture, check)
     };
     write_response(stream, &method, &r)
+}
+
+fn write_forwarded(mut stream: TcpStream, r: &crate::broker::Forwarded) -> std::io::Result<()> {
+    write!(
+        stream,
+        "HTTP/1.1 {} {}\r\nContent-Type: {}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nX-Content-Type-Options: nosniff\r\nConnection: close\r\n\r\n",
+        r.status,
+        reason(r.status),
+        r.content_type.replace(['\r', '\n'], ""),
+        r.body.len()
+    )?;
+    stream.write_all(&r.body)?;
+    stream.flush()
 }
 
 fn write_response(stream: TcpStream, method: &str, r: &Response) -> std::io::Result<()> {

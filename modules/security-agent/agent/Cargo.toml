@@ -11,10 +11,12 @@ name = "devmoter-security"
 path = "src/main.rs"
 
 [dependencies]
+base64.workspace = true
 dsa-core = { path = "../core" }
 serde.workspace = true
 serde_json.workspace = true
 rpassword = "7"
+ureq = { version = "2.12", default-features = false, features = ["tls"] }
 zeroize.workspace = true
 
 [dev-dependencies]

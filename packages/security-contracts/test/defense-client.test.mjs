@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { checkOperation, defenseConfigFromEnv, redactForAi, useLeasedSecret } from '../src/defense-client.mjs';
+import { brokerForwardBase, checkOperation, defenseConfigFromEnv, redactForAi, useLeasedSecret } from '../src/defense-client.mjs';
 
 const TOKEN = 'k'.repeat(32);
 
@@ -95,4 +95,17 @@ test('secret broker client posts leases with the token and fails closed', async 
   assert.equal((await redactForAi(config, 'x')).ok, false, 'unreachable agent: do not send');
   assert.equal((await redactForAi(null, 'x')).ok, false);
   assert.equal((await useLeasedSecret({ url: 'http://example.com', token: TOKEN }, lease)).error, 'agent url must be loopback http');
+});
+
+test('forward base points an API client at the broker with the service token', () => {
+  const config = { url: 'http://127.0.0.1:8795', token: TOKEN };
+  assert.deepEqual(brokerForwardBase(config, 'lease_abc1', 'https://api.openai.com/v1/'), {
+    ok: true,
+    baseUrl: 'http://127.0.0.1:8795/v1/broker/forward/lease_abc1/v1',
+    apiKey: TOKEN,
+  });
+  assert.equal(brokerForwardBase(config, 'lease_a', 'https://api.anthropic.com').baseUrl, 'http://127.0.0.1:8795/v1/broker/forward/lease_a');
+  assert.equal(brokerForwardBase(config, '../x', 'https://api.openai.com').ok, false);
+  assert.equal(brokerForwardBase({ url: 'http://example.com', token: TOKEN }, 'lease_a', 'https://api.openai.com').error, 'agent url must be loopback http');
+  assert.equal(brokerForwardBase(null, 'lease_a', 'https://api.openai.com').ok, false);
 });
