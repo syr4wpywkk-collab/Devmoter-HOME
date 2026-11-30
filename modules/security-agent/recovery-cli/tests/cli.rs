@@ -426,7 +426,7 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     let preview = cli(&["backup", "forget", "--repo", "/repo", "--keep-daily", "3"], None);
     assert!(preview.status.success(), "{}", err(&preview));
     assert!(stdout(&preview).contains("preview only"));
-    assert!(logged().contains("--keep-daily 3") && logged().contains("--dry-run") && !logged().contains("--prune"));
+    assert!(logged().contains("--keep-daily 3") && logged().contains("--group-by host,paths") && logged().contains("--dry-run") && !logged().contains("--prune"));
     assert!(!cli(&["backup", "forget", "--repo", "/repo", "--apply"], None).status.success());
     assert!(!logged().contains("--prune"), "pruning needs the recovery key");
     assert!(cli(&["backup", "forget", "--repo", "/repo", "--apply"], Some(&good)).status.success());

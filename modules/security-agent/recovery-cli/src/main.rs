@@ -587,7 +587,7 @@ fn backup_forget(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         keep.push(f.to_string());
         keep.push(v);
     }
-    let mut a: Vec<&str> = vec!["forget", "--filter-tags", "devmoter", "--group-by", "host"];
+    let mut a: Vec<&str> = vec!["forget", "--filter-tags", "devmoter", "--group-by", "host,paths"];
     a.extend(keep.iter().map(String::as_str));
     if !has(args, "--apply") {
         a.push("--dry-run");
