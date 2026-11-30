@@ -22,12 +22,23 @@ use super::{arg_num, opt_num};
 
 /// Cumulative depreciation from period `0` to time `t`
 /// (`0 <= t <= life`), linear within each period.
-fn cum_dep(cost: f64, salvage: f64, life: f64, factor: f64, no_switch: bool, t: f64) -> f64 {
+fn cum_dep(
+    ctx: &mut EvalContext<'_>,
+    cost: f64,
+    salvage: f64,
+    life: f64,
+    factor: f64,
+    no_switch: bool,
+    t: f64,
+) -> Result<f64, EvalError> {
     let rate = factor / life;
     let mut book = cost;
     let mut dep = 0.0;
     let mut elapsed = 0.0;
     while elapsed < t {
+        // `life` is an unbounded scalar input. Account each period so huge
+        // lifetimes observe the engine step/time/cancellation budgets.
+        ctx.step()?;
         let frac = (t - elapsed).min(1.0);
         let room = (book - salvage).max(0.0);
         let ddb = (book * rate).min(room);
@@ -41,7 +52,7 @@ fn cum_dep(cost: f64, salvage: f64, life: f64, factor: f64, no_switch: bool, t: 
         book -= charge * frac;
         elapsed += 1.0;
     }
-    dep
+    Ok(dep)
 }
 
 pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError> {
@@ -83,8 +94,8 @@ pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError
         return Ok(Value::Error(CalcError::Num));
     }
     Ok(Value::Number(
-        cum_dep(cost, salvage, life, factor, no_switch, end)
-            - cum_dep(cost, salvage, life, factor, no_switch, start),
+        cum_dep(ctx, cost, salvage, life, factor, no_switch, end)?
+            - cum_dep(ctx, cost, salvage, life, factor, no_switch, start)?,
     ))
 }
 

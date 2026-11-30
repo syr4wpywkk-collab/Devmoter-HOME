@@ -4,14 +4,19 @@
 //! Unlike `CONCAT`, range arguments are NOT flattened: scalar text
 //! coercion makes a multi-cell range `#VALUE!` (the spec doc marks
 //! legacy implicit-intersection behavior SPEC-OPEN). Blank cells
-//! contribute `""`; errors propagate; no output-length cap (same
-//! SPEC-OPEN as `CONCAT`).
+//! contribute `""`; errors propagate. Results use the same
+//! 32,767-character cell cap as `CONCAT`/`TEXTJOIN` (`#CALC!` when
+//! exceeded; exact Excel error kind remains SPEC-OPEN).
 
 use crate::common::coercion;
 use calc_core::ast::Expr;
+use calc_core::error::CalcError;
 use calc_core::eval::{EvalContext, EvalError};
 use calc_core::registry::{MAX_ARGS, check_arity};
 use calc_core::value::Value;
+
+/// Excel's maximum cell text length (same shared cap as `TEXTJOIN`).
+const MAX_TEXT_LEN: usize = 32_767;
 
 pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError> {
     if let Err(e) = check_arity(args, 1, MAX_ARGS) {
@@ -20,7 +25,12 @@ pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError
     let mut out = String::new();
     for arg in args {
         match coercion::eval_text(ctx, arg)? {
-            Ok(s) => out.push_str(&s),
+            Ok(s) => {
+                if out.len() + s.len() > MAX_TEXT_LEN {
+                    return Ok(Value::Error(CalcError::Calc));
+                }
+                out.push_str(&s);
+            }
             Err(e) => return Ok(Value::Error(e)),
         }
     }
@@ -112,5 +122,13 @@ mod tests {
     #[test]
     fn arity_error() {
         assert_eq!(e(&eval("=CONCATENATE()")), CalcError::Value);
+    }
+
+    #[test]
+    fn output_is_capped_at_cell_text_limit() {
+        assert_eq!(
+            e(&eval(r#"=CONCATENATE(REPT("a",32767),"x")"#)),
+            CalcError::Calc
+        );
     }
 }

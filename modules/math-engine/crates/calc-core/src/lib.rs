@@ -26,11 +26,13 @@ pub use cell::{
     CellId, CellRef, MAX_COLS, MAX_ROWS, RangeRef, RefParseError, RefParseErrorKind, RefTarget,
     SheetQualifiedRef,
 };
-pub use engine::{CalcEngine, EngineError, RecalcReport};
+pub use engine::{CalcEngine, DEFAULT_EVALUATION_TIMEOUT, EngineError, RecalcReport};
 pub use error::CalcError;
+#[cfg(not(target_arch = "wasm32"))]
+pub use eval::SystemMonotonicClock;
 pub use eval::{
-    ArgValue, Clock, EvalContext, EvalError, FixedClock, MAX_EVAL_STEPS, RngSource, SplitMix64,
-    SystemClock,
+    ArgValue, CancellationToken, Clock, EvalContext, EvalError, FixedClock, MAX_EVAL_STEPS,
+    MonotonicClock, NoMonotonicClock, RngSource, SplitMix64, SystemClock,
 };
 pub use graph::Dep;
 pub use lambda::LambdaValue;

@@ -32,6 +32,12 @@ pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError
     let mut i = k;
     while i >= 2.0 {
         acc *= i;
+        // The product is monotone for positive inputs; after f64 overflow
+        // the final result is already known and a huge input must not turn
+        // overflow reporting into an unbounded loop.
+        if !acc.is_finite() {
+            break;
+        }
         i -= 2.0;
     }
     if !acc.is_finite() {

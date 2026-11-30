@@ -25,18 +25,30 @@ therefore reaches the parser and evaluator directly.
 
 Per plan §10.4, the engine enforces configurable limits; initial values:
 
-| Resource                | Limit       |
-|-------------------------|-------------|
-| Formula length          | 64 KiB      |
-| AST nodes               | 10,000      |
-| Recursion depth         | 256         |
-| Evaluation steps        | 1,000,000   |
+| Resource                | Limit/default |
+|-------------------------|---------------|
+| Formula length          | 64 KiB        |
+| AST nodes               | 10,000        |
+| Recursion depth         | 256           |
+| Evaluation steps        | 1,000,000 (configurable) |
+| Evaluation wall clock   | 10 seconds (configurable; can be disabled) |
 | Dynamic array size      | 1,000,000 cells |
+| Sheet bounds            | 1,048,576 rows × 16,384 columns |
+| Recalculation passes    | 128           |
+| CLI batch payload       | 1 MiB         |
 
-Exceeding a limit must produce a regular error value/result, never a panic,
-abort, or unbounded allocation. Evaluation is subject to a wall-clock/compute
-budget and must support cancellation; each workbook carries a memory budget.
-These values are tuned against real measurements and may change before v1.0.
+Exceeding input-shape or array limits must produce a regular error
+value/result, never a panic, abort, or unbounded allocation. Evaluation has a
+cooperative cancellation token and a monotonic wall-clock deadline in addition
+to the deterministic step budget. Iterative kernels whose input magnitude is
+unbounded must either terminate once overflow makes the result known or
+account iterations against those shared limits.
+
+Memory is constrained indirectly through input, AST, array, text-output, and
+work budgets. Exact byte accounting for every workbook object is not yet
+implemented; hosts processing untrusted large workbooks must enforce memory
+at their process/container boundary. These values are tuned against real
+measurements and may change before v1.0.
 
 ## Fuzzing policy
 

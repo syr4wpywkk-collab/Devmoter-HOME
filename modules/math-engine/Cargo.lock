@@ -41,6 +41,8 @@ version = "0.1.0"
 dependencies = [
  "calc-core",
  "calc-functions",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]

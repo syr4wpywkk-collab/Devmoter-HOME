@@ -16,6 +16,10 @@
 
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::array::ArrayValue;
 use crate::ast::{BinaryOp, Expr, Literal, UnaryOp};
@@ -23,7 +27,7 @@ use crate::cell::{CellId, CellRef, RangeRef, RefTarget, parse_sheet_qualified_re
 use crate::error::CalcError;
 use crate::lambda::LambdaValue;
 use crate::reference::{MAX_REF_TEXT_LEN, RefValue};
-use crate::value::Value;
+use crate::value::{Value, round_15};
 use crate::workbook::{DateSystem, Workbook};
 
 /// Evaluation step budget per recalculation (plan §10.4: 評価ステップ100万).
@@ -32,6 +36,83 @@ pub const MAX_EVAL_STEPS: usize = 1_000_000;
 /// Maximum nested call/unary/binary depth during evaluation. Matches the
 /// parser's depth cap so a parsed formula can never exceed it.
 pub const MAX_EVAL_DEPTH: usize = crate::parser::MAX_DEPTH;
+
+/// Cooperative cancellation shared by a host and a running evaluation.
+///
+/// The engine is synchronous; cancellation is observed at evaluation
+/// steps and instrumented iterative function kernels. Cancelling never
+/// corrupts workbook state: cells not yet evaluated simply stay dirty.
+#[derive(Debug, Clone, Default)]
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> CancellationToken {
+        CancellationToken::default()
+    }
+
+    /// Request cancellation. This is idempotent and cheap to call from
+    /// another thread while evaluation is running.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+/// Monotonic millisecond clock used only for evaluation deadlines.
+///
+/// It is deliberately separate from [`Clock`], which is the workbook's
+/// volatile date/time oracle and may be fixed or otherwise controlled
+/// by tests. Returning `None` means the platform cannot provide a
+/// monotonic clock; deadline enforcement is then disabled until the
+/// host injects a suitable implementation.
+pub trait MonotonicClock {
+    fn now_millis(&self) -> Option<u64>;
+}
+
+/// Monotonic clock backed by [`std::time::Instant`] on native targets.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct SystemMonotonicClock {
+    start: std::time::Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SystemMonotonicClock {
+    pub fn new() -> SystemMonotonicClock {
+        SystemMonotonicClock {
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for SystemMonotonicClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MonotonicClock for SystemMonotonicClock {
+    fn now_millis(&self) -> Option<u64> {
+        Some(self.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
+    }
+}
+
+/// Clock for platforms with no ambient monotonic time source.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoMonotonicClock;
+
+impl MonotonicClock for NoMonotonicClock {
+    fn now_millis(&self) -> Option<u64> {
+        None
+    }
+}
 
 /// Fatal evaluation conditions that cannot be represented as a cell
 /// `#ERR!` value. These abort the whole recalculation.
@@ -43,6 +124,10 @@ pub enum EvalError {
     /// Expression nesting exceeded [`MAX_EVAL_DEPTH`]. Unreachable for
     /// parser-produced ASTs; kept for manually-constructed ones.
     DepthExceeded,
+    /// The configured wall-clock evaluation deadline expired.
+    Timeout,
+    /// The host cancelled evaluation through a [`CancellationToken`].
+    Cancelled,
 }
 
 impl fmt::Display for EvalError {
@@ -50,6 +135,8 @@ impl fmt::Display for EvalError {
         match self {
             EvalError::StepBudgetExceeded => write!(f, "evaluation step budget exceeded"),
             EvalError::DepthExceeded => write!(f, "evaluation depth exceeded"),
+            EvalError::Timeout => write!(f, "evaluation timed out"),
+            EvalError::Cancelled => write!(f, "evaluation cancelled"),
         }
     }
 }
@@ -162,6 +249,7 @@ pub struct EvalContext<'a> {
     clock: &'a dyn Clock,
     rng: &'a dyn RngSource,
     registry: &'a dyn crate::registry::FunctionRegistry,
+    monotonic: &'a dyn MonotonicClock,
     /// Cell the evaluated formula lives on. The sheet part resolves
     /// unqualified references; the full position anchors R1C1-relative
     /// and "current cell" semantics (v3 reference functions).
@@ -169,6 +257,8 @@ pub struct EvalContext<'a> {
     max_steps: usize,
     steps: usize,
     depth: usize,
+    deadline_millis: Option<u64>,
+    cancellation: Option<CancellationToken>,
     /// Lexical scope chain for `LET` bindings and `LAMBDA` invocation.
     /// Frames are ordered outermost-first; lookup scans innermost-first.
     /// Names are stored lower-cased (Excel names are case-insensitive).
@@ -190,10 +280,13 @@ impl<'a> EvalContext<'a> {
             clock,
             rng,
             registry,
+            monotonic: &NoMonotonicClock,
             caller,
             max_steps: MAX_EVAL_STEPS,
             steps: 0,
             depth: 0,
+            deadline_millis: None,
+            cancellation: None,
             scopes: Vec::new(),
         }
     }
@@ -201,6 +294,42 @@ impl<'a> EvalContext<'a> {
     /// Override the step budget (tests, tighter engine configs).
     pub fn set_max_steps(&mut self, max_steps: usize) {
         self.max_steps = max_steps;
+    }
+
+    /// Override the monotonic clock used for deadline checks (engine composition).
+    pub fn set_monotonic_clock(&mut self, monotonic: &'a dyn MonotonicClock) {
+        self.monotonic = monotonic;
+    }
+
+    /// Set the absolute deadline on this monotonic clock, in milliseconds.
+    pub fn set_deadline_millis(&mut self, deadline_millis: Option<u64>) {
+        self.deadline_millis = deadline_millis;
+    }
+
+    /// Attach cooperative cancellation to this evaluation.
+    pub fn set_cancellation_token(&mut self, cancellation: Option<CancellationToken>) {
+        self.cancellation = cancellation;
+    }
+
+    /// Check cancellation and the wall-clock deadline immediately.
+    /// Iterative worksheet-function kernels call this (usually through
+    /// [`Self::step`]) so a single function cannot monopolize the host.
+    pub fn check_limits(&mut self) -> Result<(), EvalError> {
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(EvalError::Cancelled);
+        }
+        if let Some(deadline) = self.deadline_millis {
+            if let Some(now) = self.monotonic.now_millis() {
+                if now >= deadline {
+                    return Err(EvalError::Timeout);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Steps consumed so far.
@@ -417,31 +546,31 @@ impl<'a> EvalContext<'a> {
             )),
             Expr::Unary { op, operand } => {
                 let v = self.eval(operand)?;
-                Ok(ArgValue::Scalar(unary_op(*op, &v)))
+                self.charged(finite(lift_unary(&v, |x| unary_op(*op, x))))
             }
             Expr::Percent(operand) => {
                 let v = self.eval(operand)?;
-                Ok(ArgValue::Scalar(match v.error() {
+                self.charged(lift_unary(&v, |x| match x.error() {
                     Some(e) => Value::Error(e),
-                    None => match v.to_number() {
-                        Ok(n) => Value::Number(n / 100.0),
+                    None => match x.to_number() {
+                        Ok(n) => finite(Value::Number(n / 100.0)),
                         Err(e) => Value::Error(e),
                     },
                 }))
             }
             Expr::Binary { op, left, right } => {
                 let l = self.eval(left)?;
-                if let Some(e) = l.error() {
-                    return Ok(ArgValue::Scalar(Value::Error(e)));
-                }
                 let r = self.eval(right)?;
-                if let Some(e) = r.error() {
-                    return Ok(ArgValue::Scalar(Value::Error(e)));
+                let is_array = |v: &Value| matches!(v, Value::Array(_));
+                if !is_array(&l) && !is_array(&r) {
+                    if let Some(e) = l.error().or_else(|| r.error()) {
+                        return Ok(ArgValue::Scalar(Value::Error(e)));
+                    }
                 }
-                Ok(ArgValue::Scalar(binary_op(*op, &l, &r)))
+                self.charged(finite(lift_binary(*op, &l, &r)))
             }
             Expr::Call { name, args } => match self.registry.dispatch(name, self, args) {
-                Some(result) => result.map(ArgValue::Scalar),
+                Some(result) => result.map(|v| ArgValue::Scalar(finite(v))),
                 // Not a registered function: a bound name holding a lambda
                 // is invoked (`LET(f,LAMBDA(x,x+1),f(5))`), else `#NAME?`.
                 None => match self.lookup_local(name).cloned() {
@@ -649,11 +778,36 @@ impl<'a> EvalContext<'a> {
         args.iter().map(|a| self.eval(a)).collect()
     }
 
+    /// Count each cell of an element-wise array result against the budget.
+    fn charged(&mut self, v: Value) -> Result<ArgValue, EvalError> {
+        if let Value::Array(a) = &v {
+            self.steps = self.steps.saturating_add(a.len());
+            if self.steps > self.max_steps {
+                return Err(EvalError::StepBudgetExceeded);
+            }
+        }
+        Ok(ArgValue::Scalar(v))
+    }
+
     /// Count one unit of work against the budget.
     pub fn step(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
         if self.steps > self.max_steps {
             return Err(EvalError::StepBudgetExceeded);
+        }
+        // Cancellation is a single atomic load and can be observed
+        // promptly. Clock reads are more expensive, so deadlines are
+        // sampled periodically; iterative kernels account each loop as
+        // a step, bounding the extra work after expiry to 63 iterations.
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(EvalError::Cancelled);
+        }
+        if self.steps % 64 == 0 {
+            self.check_limits()?;
         }
         Ok(())
     }
@@ -665,6 +819,92 @@ fn literal_value(l: &Literal) -> Value {
         Literal::Text(s) => Value::Text(s.clone()),
         Literal::Bool(b) => Value::Boolean(*b),
         Literal::Error(e) => Value::Error(*e),
+    }
+}
+
+/// Apply a unary operator to each element of an array operand.
+fn lift_unary(v: &Value, f: impl Fn(&Value) -> Value) -> Value {
+    match v {
+        Value::Array(a) => {
+            let cells = a.iter().map(&f).collect();
+            match ArrayValue::new(a.rows(), a.cols(), cells) {
+                Ok(array) => Value::Array(array),
+                Err(e) => Value::Error(e),
+            }
+        }
+        other => f(other),
+    }
+}
+
+/// Apply a binary operator element-wise when either operand is an array.
+///
+/// As in Excel, a scalar, a single row or a single column is repeated to the
+/// other operand's size; positions outside a smaller operand are `#N/A`.
+fn lift_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
+    if !matches!(l, Value::Array(_)) && !matches!(r, Value::Array(_)) {
+        return binary_op(op, l, r);
+    }
+    let dims = |v: &Value| match v {
+        Value::Array(a) => (a.rows(), a.cols()),
+        _ => (1, 1),
+    };
+    let (lr, lc) = dims(l);
+    let (rr, rc) = dims(r);
+    let (rows, cols) = (lr.max(rr), lc.max(rc));
+    if u64::from(rows) * u64::from(cols) > crate::array::MAX_ARRAY_CELLS as u64 {
+        return Value::Error(CalcError::Value);
+    }
+    let at = |v: &Value, (vr, vc): (u32, u32), row: u32, col: u32| -> Option<Value> {
+        let row = if vr == 1 { 0 } else { row };
+        let col = if vc == 1 { 0 } else { col };
+        match v {
+            Value::Array(a) => a.get(row, col).cloned(),
+            other if row == 0 && col == 0 => Some(other.clone()),
+            _ => None,
+        }
+    };
+    let mut cells = Vec::with_capacity(rows as usize * cols as usize);
+    for row in 0..rows {
+        for col in 0..cols {
+            cells.push(
+                match (at(l, (lr, lc), row, col), at(r, (rr, rc), row, col)) {
+                    (Some(a), Some(b)) => match (a.error(), b.error()) {
+                        (Some(e), _) | (None, Some(e)) => Value::Error(e),
+                        (None, None) => binary_op(op, &a, &b),
+                    },
+                    _ => Value::Error(CalcError::NA),
+                },
+            );
+        }
+    }
+    match ArrayValue::new(rows, cols, cells) {
+        Ok(array) => Value::Array(array),
+        Err(e) => Value::Error(e),
+    }
+}
+
+/// A number that has no finite double form (an overflow, or NaN) is `#NUM!`,
+/// as in Excel: a `Value::Number` never holds infinity or NaN.
+fn finite(v: Value) -> Value {
+    match v {
+        Value::Number(n) if !n.is_finite() => Value::Error(CalcError::Num),
+        Value::Array(a)
+            if a.iter()
+                .any(|c| matches!(c, Value::Number(n) if !n.is_finite())) =>
+        {
+            let cells = a
+                .iter()
+                .map(|c| match c {
+                    Value::Number(n) if !n.is_finite() => Value::Error(CalcError::Num),
+                    other => other.clone(),
+                })
+                .collect();
+            match ArrayValue::new(a.rows(), a.cols(), cells) {
+                Ok(array) => Value::Array(array),
+                Err(e) => Value::Error(e),
+            }
+        }
+        other => other,
     }
 }
 
@@ -738,7 +978,10 @@ fn type_rank(v: &Value) -> u8 {
 fn compare_values(l: &Value, r: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (l, r) {
-        (Value::Number(a), Value::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        // Excel compares numbers at the 15 digits it keeps: `0.1+0.2=0.3` is TRUE.
+        (Value::Number(a), Value::Number(b)) => round_15(*a)
+            .partial_cmp(&round_15(*b))
+            .unwrap_or(Ordering::Equal),
         (Value::Text(a), Value::Text(b)) => a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
         (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
         (Value::Blank, Value::Blank) => Ordering::Equal,
