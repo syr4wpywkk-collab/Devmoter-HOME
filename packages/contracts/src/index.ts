@@ -229,6 +229,8 @@ export interface HomePermissionChange {
   actor: HomePrincipal;
   kind: string;
   grantId: string;
+  /** Whose grant changed; empty when the Agent did not say. */
+  subject: HomePrincipal;
 }
 
 export interface HomePermissions {

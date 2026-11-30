@@ -57,7 +57,7 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/passkeys/register/options") return reply(200, { publicKey: { challenge: "Y2g", user: { id: "dXNlcg" } } });
       if (url.pathname === "/v1/auth/passkeys/register") return reply(200, { passkey: { id: "cred2" } });
       if (url.pathname === "/v1/auth/passkeys/remove") return reply(200, { removed: 1, revoked: 2 });
-      if (url.pathname === "/v1/permissions") return reply(200, { grants: [{ id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false }, { nope: 1 }], findings: [{ kind: "non_expiring_ai_grant", severity: "medium", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }], graph: { nodes: [], edges: [] }, history: [{ at: 2, actor: { kind: "user", id: "owner" }, kind: "grant", grant_id: "g1" }] });
+      if (url.pathname === "/v1/permissions") return reply(200, { grants: [{ id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false }, { nope: 1 }], findings: [{ kind: "non_expiring_ai_grant", severity: "medium", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }], graph: { nodes: [], edges: [] }, history: [{ at: 2, actor: { kind: "user", id: "owner" }, kind: "grant", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }] });
       if (url.pathname === "/v1/permissions/grant") return reply(200, { grant: { id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false } });
       if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
       if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
@@ -262,6 +262,7 @@ test("Permission Center data is filtered and changes are validated before they r
   }]);
   assert.deepEqual(list.json.findings, [{ kind: "non_expiring_ai_grant", severity: "medium", grantId: "g1", subject: "agent:fast/coder-1" }]);
   assert.equal((list.json.history as { actor: string }[])[0]!.actor, "user:owner");
+  assert.equal((list.json.history as { subject: string }[])[0]!.subject, "agent:fast/coder-1");
 
   const good = { subject: { kind: "agent", id: "fast/coder-1" }, actions: ["read"], resource: { kind: "project", id: "*" }, effect: "deny", ttlMs: 3600000 };
   const granted = await call("POST", `${P}/auth/permissions/grant`, { cookie, body: JSON.stringify(good) });

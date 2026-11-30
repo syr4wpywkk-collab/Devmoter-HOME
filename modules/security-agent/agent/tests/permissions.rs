@@ -373,5 +373,12 @@ fn long_ended_grants_drop_out_of_the_view() {
     let (_, v) = e.call("GET", "/v1/permissions", Some(&token), "", later + 1);
     assert!(!has(&v), "long-expired grants drop out");
     assert!(!v["graph"].to_string().contains(&id));
+    let change = v["history"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|h| h["grant_id"] == id.as_str())
+        .expect("change kept");
+    assert_eq!(change["subject"]["id"], "fast/coder-1", "history still names the subject");
     assert!(!v["grants"].as_array().unwrap().is_empty(), "owner grants stay");
 }

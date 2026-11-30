@@ -404,7 +404,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         }),
         history: (Array.isArray(b.history) ? b.history : []).slice(0, 200).map((h): HomePermissionChange => {
           const r = rec(h);
-          return { at: iso(r.at), actor: principal(r.actor), kind: str(r.kind, 32), grantId: str(r.grant_id, 80) };
+          return { at: iso(r.at), actor: principal(r.actor), kind: str(r.kind, 32), grantId: str(r.grant_id, 80), subject: r.subject ? principal(r.subject) : "" };
         })
       }));
     }

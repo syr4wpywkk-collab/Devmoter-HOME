@@ -111,7 +111,20 @@ fn view(e: &PermissionEngine, now: u64) -> Value {
             v
         })
         .collect();
-    let history: Vec<&dsa_core::permissions::PermissionChange> = e.history().iter().rev().take(HISTORY).collect();
+    // Each change names its subject so history stays readable after the grant drops out of the view.
+    let history: Vec<Value> = e
+        .history()
+        .iter()
+        .rev()
+        .take(HISTORY)
+        .map(|h| {
+            let mut v = serde_json::to_value(h).unwrap_or(Value::Null);
+            if let (Some(o), Some(g)) = (v.as_object_mut(), e.grant_by_id(&h.grant_id)) {
+                o.insert("subject".into(), serde_json::to_value(&g.subject).unwrap_or(Value::Null));
+            }
+            v
+        })
+        .collect();
     json!({ "grants": grants, "findings": e.analyze(now), "graph": graph, "history": history })
 }
 

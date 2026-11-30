@@ -58,7 +58,7 @@ export interface ChangeRow { at: string; actor: string; kind: string; subject: s
 export function collapseHistory(history: HomePermissionChange[], subjectOf: (grantId: string) => string): ChangeRow[] {
   const rows: ChangeRow[] = [];
   for (const h of history) {
-    const subject = subjectOf(h.grantId);
+    const subject = h.subject || subjectOf(h.grantId);
     const last = rows.at(-1);
     if (last && last.kind === h.kind && last.actor === h.actor && last.subject === subject && last.at === h.at) last.count += 1;
     else rows.push({ at: h.at, actor: h.actor, kind: h.kind, subject, count: 1 });

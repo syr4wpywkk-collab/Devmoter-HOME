@@ -87,7 +87,7 @@ test("permission groups put risky subjects first and the owner last, with delega
 });
 
 test("permission history folds the owner bootstrap into one row", () => {
-  const h = (grantId: string, kind = "bootstrap", at = "t1") => ({ at, actor: "service:security-agent/core", kind, grantId });
-  const rows = collapseHistory([h("o1"), h("o2"), h("o3"), h("a1", "grant"), h("o4", "bootstrap", "t2")], (id) => (id.startsWith("o") ? "user:owner" : "agent:a"));
-  assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.count]), [["bootstrap", "user:owner", 3], ["grant", "agent:a", 1], ["bootstrap", "user:owner", 1]]);
+  const h = (grantId: string, kind = "bootstrap", at = "t1") => ({ at, actor: "service:security-agent/core", kind, grantId, subject: "" });
+  const rows = collapseHistory([h("o1"), h("o2"), h("o3"), h("a1", "grant"), h("o4", "bootstrap", "t2"), { ...h("gone", "revoke", "t3"), subject: "agent:old" }], (id) => (id.startsWith("o") ? "user:owner" : "agent:a"));
+  assert.deepEqual(rows.map((r) => [r.kind, r.subject, r.count]), [["bootstrap", "user:owner", 3], ["grant", "agent:a", 1], ["bootstrap", "user:owner", 1], ["revoke", "agent:old", 1]]);
 });
