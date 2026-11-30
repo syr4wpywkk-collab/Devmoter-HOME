@@ -438,5 +438,9 @@ export function createSessionControl({ homeDir, inspectSession, dispatchQueued, 
     }
   }
 
-  return { handle, reconcile };
+  async function snapshot() {
+    return structuredClone(await ensureLoaded());
+  }
+
+  return { handle, reconcile, snapshot };
 }

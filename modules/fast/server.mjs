@@ -41,6 +41,15 @@ import { createAutomationApi, AUTOMATION_API_VERSION } from "./server/automation
 import { createUploadRegistry } from "./server/upload-registry.mjs";
 import { ControlPlane } from "./server/control-plane.mjs";
 import { createWorkspaceControl, handleWorkspaceControlRequest } from "./server/workspace-control.mjs";
+import { createHomeIntegrationAuth, createHomeSummaryService } from "./server/home-integration.mjs";
+import {
+  createHomeIntegrationContract,
+  INTEGRATION_PATHS,
+  INTEGRATION_PUBLIC_PATHS,
+  INTEGRATION_SERVICE_PATHS,
+  isKnownIntegrationPath,
+  moduleErrorBody
+} from "./server/home-integration-contract.mjs";
 import { handleBrowserApiRequest } from "./server/browser-api.mjs";
 import { remoteBrowserHostCapability } from "./server/browser-session.mjs";
 import {
@@ -479,6 +488,77 @@ const automationApi = createAutomationApi({
   trustedProxies: DEVMOTER_TRUSTED_PROXIES
 });
 
+
+// HOME integration is deliberately passive: it observes backends that are
+// already running and never launches Codex/Devin merely because HOME polled.
+function passiveCodexBackendHealth() {
+  const online = Boolean(codex.ready && codex.child && !codex.child.killed && codex.child.stdin?.writable);
+  return {
+    online,
+    ready: online,
+    ...(!online && codex.launchCode ? { code: codex.launchCode } : {})
+  };
+}
+
+function passiveDevinBackendHealth() {
+  const online = Boolean(devin.adapter?.initialized && devin.adapter.child && !devin.adapter.child.killed && devin.adapter.child.stdin?.writable);
+  return {
+    online,
+    ready: online,
+    loggedIn: devin.loggedIn === true ? true : null,
+    ...(!online && devin.launchCode ? { code: devin.launchCode } : {})
+  };
+}
+
+const homeIntegrationAuth = createHomeIntegrationAuth({ securityAgentGate });
+const homeSummaryService = createHomeSummaryService({
+  version: process.env.DEVMOTER_VERSION || "0.2.0",
+  health: async () => ({
+    opencode: await opencodeHealth(),
+    codex: passiveCodexBackendHealth(),
+    devin: passiveDevinBackendHealth()
+  }),
+  listProjects: readProjectRegistrySnapshot,
+  listProviders: async () => publicMultiApiProviders(await multiApiStore.listResolved()),
+  listAgentRuns: () => agentRunService.list(),
+  sessionControlState: () => sessionControl.snapshot(),
+  listOpenCodeSessions: async () => {
+    const [raw, active] = await Promise.all([
+      fetchOpenCodeJson("/api/session?limit=80&order=desc", { signal: AbortSignal.timeout(1500) }),
+      openCode.active().catch(() => ({}))
+    ]);
+    const sessions = Array.isArray(raw) ? raw : Array.isArray(raw?.data) ? raw.data : [];
+    return sessions.map(session => ({ ...session, active: Boolean(session?.id && active?.[session.id]) }));
+  },
+  listCodexThreads: async () => {
+    if (!passiveCodexBackendHealth().online || !codex.ready || !codex.child?.stdin?.writable) return [];
+    return codex.request("thread/list", {}, { timeoutMs: 1500, skipStart: true });
+  },
+  listDevinSessions: async () => {
+    if (!passiveDevinBackendHealth().online || !devin.adapter?.initialized || !devin.adapter.child?.stdin?.writable) return { sessions: [] };
+    return devin.request("session/list", {}, { timeoutMs: 1500, skipConnect: true });
+  },
+  authHistory: () => authAudit.history({ initialize: false }),
+  knowledgeStats: () => knowledgeStore.stats(),
+  securityAgent: {
+    configured: Boolean(securityAgentGate),
+    signInEnabled: Boolean(securityAgentGate?.signIn.enabled)
+  },
+  securityAgentStatus: async () => {
+    if (!securityAgentGate) return { configured: false, available: false, signInEnabled: false };
+    const ping = typeof securityAgentGate.ping === "function" ? await securityAgentGate.ping() : { available: true };
+    return {
+      configured: true,
+      available: ping.available === true,
+      signInEnabled: Boolean(securityAgentGate.signIn.enabled)
+    };
+  }
+});
+const homeIntegrationContract = createHomeIntegrationContract({
+  version: process.env.DEVMOTER_VERSION || "0.2.0",
+  summaryService: homeSummaryService
+});
+
 function codexThreadIdFromEvent(params = {}) {
   return String(
     params?.threadId ||
@@ -612,6 +692,26 @@ function json(res, status, body) {
   res.end(stringifyRedactedJson(body));
 }
 
+function integrationJson(req, res, status, body, headers = {}) {
+  if (endIfResponseStarted(res)) return;
+  res.writeHead(status, {
+    "content-type": "application/json; charset=utf-8",
+    "cache-control": "no-store",
+    ...headers
+  });
+  res.end(req.method === "HEAD" ? undefined : stringifyRedactedJson(body));
+}
+
+function integrationError(req, res, status, code, message, { retryable, retryAfterSeconds } = {}) {
+  integrationJson(
+    req,
+    res,
+    status,
+    moduleErrorBody(code, message, { retryable }),
+    retryAfterSeconds ? { "retry-after": String(retryAfterSeconds) } : {}
+  );
+}
+
 function jsonWithCookie(res, status, body, cookie) {
   if (endIfResponseStarted(res)) return;
   res.writeHead(status, {
@@ -731,6 +831,18 @@ async function readProjectRegistry() {
 
   await writeProjectRegistry(projects);
   return projects;
+}
+
+// HOME polling must not bootstrap or rewrite the registry. This snapshot is
+// intentionally weaker than readProjectRegistry(): malformed or absent state is
+// simply reported as no projects, with no filesystem side effects.
+async function readProjectRegistrySnapshot() {
+  try {
+    const parsed = JSON.parse(await readFile(PROJECTS_FILE, "utf8"));
+    return Array.isArray(parsed?.projects) ? parsed.projects : [];
+  } catch {
+    return [];
+  }
 }
 
 async function writeProjectRegistry(projects) {
@@ -3387,9 +3499,38 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    // Canonical health/readiness metadata is public by contract and contains no
+    // user data. Capability/summary routes still require owner or service-token
+    // authentication below. Unknown/mutating integration routes fail closed and
+    // never enter the legacy Basic-auth failure counter merely because they
+    // presented a bearer token.
+    if (url.pathname.startsWith("/v1/integration/")) {
+      if (!isKnownIntegrationPath(url.pathname)) {
+        integrationError(req, res, 404, "not_found", "Integration endpoint not found");
+        return;
+      }
+      if (req.method !== "GET" && req.method !== "HEAD") {
+        integrationError(req, res, 405, "method_not_allowed", "Integration endpoints are read-only");
+        return;
+      }
+      if (INTEGRATION_PUBLIC_PATHS.has(url.pathname)) {
+        try {
+          const payload = url.pathname === INTEGRATION_PATHS.health
+            ? homeIntegrationContract.health()
+            : await homeIntegrationContract.readiness();
+          integrationJson(req, res, 200, payload);
+        } catch (error) {
+          console.error("HOME integration readiness failed", redactLog(errorMessage(error)));
+          integrationError(req, res, 500, "internal_error", "Integration readiness is unavailable", { retryable: true });
+        }
+        return;
+      }
+    }
+
     req.basicAuthStatus = "missing";
     const authorization = req.headers.authorization;
-    if (authorization) {
+    const integrationBearerCandidate = INTEGRATION_SERVICE_PATHS.has(url.pathname) && /^bearer(?:\s|$)/i.test(String(authorization || ""));
+    if (authorization && !integrationBearerCandidate) {
       const credentials = parseBasicAuthorization(authorization);
       const basic = await basicAuthGuard.verify(req, credentials?.username ?? null, credentials?.password ?? null);
       req.basicAuthStatus = basic.status;
@@ -3419,25 +3560,49 @@ const server = http.createServer(async (req, res) => {
 
     const basicAuthenticated = req.basicAuthStatus === "ok";
     const ownerSession = await externalAuth.session(req);
+    let homeServiceAuthorized = false;
+    if (
+      (req.method === "GET" || req.method === "HEAD") &&
+      INTEGRATION_SERVICE_PATHS.has(url.pathname) &&
+      !basicAuthenticated &&
+      !ownerSession &&
+      /^bearer(?:\s|$)/i.test(String(req.headers.authorization || ""))
+    ) {
+      const serviceAuth = await homeIntegrationAuth.authenticate(req);
+      if (!serviceAuth.ok) {
+        integrationError(req, res, serviceAuth.status || 401, serviceAuth.code || "unauthorized", serviceAuth.error, {
+          retryable: serviceAuth.retryable,
+          retryAfterSeconds: serviceAuth.retryAfterSeconds
+        });
+        return;
+      }
+      homeServiceAuthorized = true;
+    }
     if (req.basicAuthStatus === "locked" && !ownerSession) {
       res.writeHead(429, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store", "retry-after": "1" });
       res.end(JSON.stringify({ error: "Too many authentication attempts. Try again later." }));
       return;
     }
     if (!basicAuthenticated && !ownerSession) {
-      if (
-        (req.method === "GET" || req.method === "HEAD") &&
-        !url.pathname.startsWith("/api/")
-      ) {
-        res.writeHead(302, {
-          "location": "/login.html",
-          "cache-control": "no-store"
-        });
-        res.end();
-      } else {
-        json(res, 401, { error: "Authentication required", login: "/login.html" });
+      if (!homeServiceAuthorized) {
+        if (url.pathname.startsWith("/v1/integration/")) {
+          integrationError(req, res, 401, "unauthorized", "Authentication required");
+          return;
+        }
+        if (
+          (req.method === "GET" || req.method === "HEAD") &&
+          !url.pathname.startsWith("/api/")
+        ) {
+          res.writeHead(302, {
+            "location": "/login.html",
+            "cache-control": "no-store"
+          });
+          res.end();
+        } else {
+          json(res, 401, { error: "Authentication required", login: "/login.html" });
+        }
+        return;
       }
-      return;
     }
 
     if (!requireSameOriginMutation(req, res, DEVMOTER_PUBLIC_ORIGIN)) return;
@@ -3446,8 +3611,9 @@ const server = http.createServer(async (req, res) => {
 
     if (
       PASSKEY_REQUIRED &&
-      url.pathname.startsWith("/api/") &&
-      url.pathname !== "/api/health"
+      (url.pathname.startsWith("/api/") || INTEGRATION_SERVICE_PATHS.has(url.pathname)) &&
+      url.pathname !== "/api/health" &&
+      !(INTEGRATION_SERVICE_PATHS.has(url.pathname) && homeServiceAuthorized)
     ) {
       if (await stepUpRequired(req, ownerSession)) {
         json(res, 401, { error: "Passkey authentication required" });
@@ -4418,6 +4584,36 @@ const server = http.createServer(async (req, res) => {
 
     if (req.method === "GET" && url.pathname === "/api/cli") {
       json(res, 200, { clis: await inspectKnownClis() });
+      return;
+    }
+
+    if ((req.method === "GET" || req.method === "HEAD") && url.pathname === INTEGRATION_PATHS.capabilities) {
+      try {
+        integrationJson(req, res, 200, await homeIntegrationContract.capabilities());
+      } catch (error) {
+        console.error("HOME capability discovery failed", redactLog(errorMessage(error)));
+        integrationError(req, res, 500, "internal_error", "Capability discovery is unavailable", { retryable: true });
+      }
+      return;
+    }
+
+    if ((req.method === "GET" || req.method === "HEAD") && url.pathname === INTEGRATION_PATHS.summary) {
+      try {
+        integrationJson(req, res, 200, await homeIntegrationContract.summary());
+      } catch (error) {
+        console.error("HOME canonical summary failed", redactLog(errorMessage(error)));
+        integrationError(req, res, 500, "internal_error", "HOME summary is unavailable", { retryable: true });
+      }
+      return;
+    }
+
+    if (req.method === "GET" && url.pathname === "/api/home/summary") {
+      try {
+        json(res, 200, await homeSummaryService.summary());
+      } catch (error) {
+        console.error("HOME summary failed", redactLog(errorMessage(error)));
+        json(res, 500, { error: "HOME summary unavailable" });
+      }
       return;
     }
 
