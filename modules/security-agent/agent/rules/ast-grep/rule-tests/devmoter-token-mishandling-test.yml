@@ -12,6 +12,7 @@ valid:
   - "api('/artifacts?session=' + encodeURIComponent(s))"
   - "document.cookie = `${SIDEBAR_COOKIE_NAME}=${open}; path=/`"
 invalid:
+  - "const preview = items.find(item => item.token === token)"
   - "document.cookie = `sid=${id}`"
   - "fetch(`${base}/api/items?token=${token}`)"
   - "const u = '/ws?access_token=' + t"
