@@ -8,6 +8,7 @@ pub mod identity;
 pub mod posture;
 pub mod server;
 pub mod service_tokens;
+pub mod vault_api;
 pub mod vault_cli;
 
 use std::path::PathBuf;
