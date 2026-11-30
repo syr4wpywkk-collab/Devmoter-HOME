@@ -96,13 +96,14 @@ export interface HomeAuth {
 export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (url, init) => fetch(url, init), timeoutMs = 3000): HomeAuth {
   const mode = readAuthMode(env);
 
-  async function agent(method: "GET" | "POST", path: string, session: string | null, body?: string): Promise<AgentReply | "not-connected"> {
+  async function agent(method: "GET" | "POST", path: string, session: string | null, body?: string, passive = false): Promise<AgentReply | "not-connected"> {
     if (!env[SECURITY_URL_ENV]) return "not-connected";
     const base = parseLoopbackUrl(env[SECURITY_URL_ENV]);
     const token = base ? await readToken(env) : null;
     if (!base || !token) return { status: "unreachable" };
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${token}` };
     if (session) headers["x-devmoter-session"] = session;
+    if (passive) headers["x-devmoter-passive"] = "1";
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
       const response = await fetcher(new URL(path, base), { method, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", headers, body });
@@ -131,7 +132,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
   async function current(req: IncomingMessage): Promise<{ session: HomeAuthSession; failed: number | null } | "none" | "unavailable"> {
     const token = sessionToken(req);
     if (!token) return "none";
-    const reply = await agent("GET", "/v1/auth/session", token);
+    // Automatic refreshes (`X-DevMoter-Background: 1`) must not keep an unattended session alive.
+    const reply = await agent("GET", "/v1/auth/session", token, undefined, req.headers["x-devmoter-background"] === "1");
     if (reply === "not-connected" || reply.status === "unreachable" || reply.status >= 500) return "unavailable";
     if (reply.status !== 200) return "none";
     const session = parseSession(reply.body.session, deviceId(req));

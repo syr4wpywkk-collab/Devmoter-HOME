@@ -19,13 +19,13 @@ export function useOverview(onUnauthorized?: () => void): OverviewState {
   const [state, setState] = useState<Omit<OverviewState, "refresh">>({ connection: "connecting", data: null, updatedAt: null });
   const inFlight = useRef<AbortController | null>(null);
 
-  const load = useCallback(async () => {
+  const load = useCallback(async (background = false) => {
     inFlight.current?.abort();
     const controller = new AbortController();
     inFlight.current = controller;
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
-      const data = await fetchOverview(controller.signal);
+      const data = await fetchOverview(controller.signal, background);
       setState({ connection: "connected", data, updatedAt: new Date().toISOString() });
     } catch (error) {
       if (error instanceof HomeApiError && error.status === 401) onUnauthorized?.();
@@ -38,10 +38,10 @@ export function useOverview(onUnauthorized?: () => void): OverviewState {
   useEffect(() => {
     void load();
     const timer = setInterval(() => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true);
     }, INTERVAL_MS);
     const onVisible = () => {
-      if (document.visibilityState === "visible") void load();
+      if (document.visibilityState === "visible") void load(true);
     };
     document.addEventListener("visibilitychange", onVisible);
     return () => {

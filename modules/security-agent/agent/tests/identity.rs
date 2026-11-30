@@ -35,7 +35,7 @@ impl Env {
             defense: &self.defense,
             audit: None,
         };
-        let r: Response = identity::handle(&paths, &AuthRequest { method, path, session, body }, now);
+        let r: Response = identity::handle(&paths, &AuthRequest { method, path, session, body, passive: false }, now);
         (r.status, serde_json::from_str(&r.body).unwrap())
     }
 

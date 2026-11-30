@@ -23,12 +23,12 @@ export function isHomeOverview(value: unknown): value is HomeOverview {
   );
 }
 
-export async function fetchOverview(signal?: AbortSignal): Promise<HomeOverview> {
+export async function fetchOverview(signal?: AbortSignal, background = false): Promise<HomeOverview> {
   const response = await fetch(`${HOME_API_PREFIX}/overview`, {
     signal,
     credentials: "same-origin",
     cache: "no-store",
-    headers: { accept: "application/json" }
+    headers: background ? { accept: "application/json", "x-devmoter-background": "1" } : { accept: "application/json" }
   });
   if (!response.ok) throw new HomeApiError(`HTTP ${response.status}`, response.status);
   const body: unknown = await response.json();
