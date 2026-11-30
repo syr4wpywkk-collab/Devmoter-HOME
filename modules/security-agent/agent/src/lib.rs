@@ -3,6 +3,7 @@
 //! Adapters never enable credential validation or any other network use.
 
 pub mod adapters;
+pub mod broker;
 pub mod defense_cli;
 pub mod identity;
 pub mod passkey;

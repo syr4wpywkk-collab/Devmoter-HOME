@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';
-import { checkOperation, defenseConfigFromEnv } from '../src/defense-client.mjs';
+import { checkOperation, defenseConfigFromEnv, redactForAi, useLeasedSecret } from '../src/defense-client.mjs';
 
 const TOKEN = 'k'.repeat(32);
 
@@ -70,4 +70,29 @@ test('times out into a denial', async () => {
   assert.equal(r.allowed, false);
   server.closeAllConnections();
   server.close();
+});
+
+test('secret broker client posts leases with the token and fails closed', async () => {
+  const seen = [];
+  const server = await agent((req, res) => {
+    let raw = '';
+    req.on('data', (c) => (raw += c));
+    req.on('end', () => {
+      const body = JSON.parse(raw);
+      seen.push({ url: req.url, auth: req.headers.authorization, body });
+      res.writeHead(body.lease_id === 'lease-bad' ? 403 : 200, { 'content-type': 'application/json' });
+      if (req.url === '/v1/broker/redact') return res.end(JSON.stringify({ text: '[REDACTED]', redacted: true }));
+      res.end(JSON.stringify(body.lease_id === 'lease-bad' ? { error: 'lease-denied' } : { value: 'v4lue' }));
+    });
+  });
+  const config = { url: `http://127.0.0.1:${server.address().port}`, token: TOKEN };
+  const lease = { leaseId: 'lease-1', secretId: 'sec-1', purpose: 'codex run', destination: 'https://api.openai.com', operation: 'chat' };
+  assert.deepEqual(await useLeasedSecret(config, lease), { ok: true, value: 'v4lue' });
+  assert.deepEqual(seen[0], { url: '/v1/broker/use', auth: `Bearer ${TOKEN}`, body: { lease_id: 'lease-1', secret_id: 'sec-1', purpose: 'codex run', destination: 'https://api.openai.com', operation: 'chat' } });
+  assert.deepEqual(await useLeasedSecret(config, { ...lease, leaseId: 'lease-bad' }), { ok: false, error: 'lease-denied' });
+  assert.deepEqual(await redactForAi(config, 'sk-secret'), { ok: true, text: '[REDACTED]', redacted: true });
+  server.close();
+  assert.equal((await redactForAi(config, 'x')).ok, false, 'unreachable agent: do not send');
+  assert.equal((await redactForAi(null, 'x')).ok, false);
+  assert.equal((await useLeasedSecret({ url: 'http://example.com', token: TOKEN }, lease)).error, 'agent url must be loopback http');
 });

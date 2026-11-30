@@ -43,7 +43,7 @@ impl ServiceTokens {
         }
     }
 
-    fn save(&self, p: &Path) -> Result<(), String> {
+    pub fn save(&self, p: &Path) -> Result<(), String> {
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         write_durable(p, &bytes, 0o600).map_err(|e| format!("service token store write failed: {e}"))
     }
