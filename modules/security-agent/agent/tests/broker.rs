@@ -109,7 +109,7 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
 
     let grant = |holder: &str, dest: &str| {
         json!({ "secret_id": id, "holder": holder, "purpose": "codex run", "destinations": [dest],
-                "operations": ["chat"], "ttl_minutes": 10, "max_uses": 2 })
+                "operations": ["chat"], "ttl_minutes": 10, "max_uses": 2, "delivery": "value" })
         .to_string()
     };
     let leases = "/v1/vault/leases";

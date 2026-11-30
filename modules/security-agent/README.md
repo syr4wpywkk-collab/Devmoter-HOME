@@ -75,21 +75,25 @@ data key is rotated on disk, and when the agent stops. No route returns values.
 
 ### Secret Broker
 
-A signed-in human whose session used MFA grants a service a lease; the
-service then fetches the value with its own service token
-(`devmoter-security service issue`) and injects it into one outgoing request
-or child process.
+A signed-in human whose session used MFA grants a service a lease. The
+service sends its request through the Agent with its own service token
+(`devmoter-security service issue`); the Agent adds the value and sends it to
+the lease's destination, so the service never holds it. Point an API client's
+base URL at `http://127.0.0.1:<port>/v1/broker/forward/<lease>` plus the
+provider's path prefix and use the service token as its API key.
 
 | Route | Caller | |
 |---|---|---|
 | `GET /v1/vault/leases` | session | leases with state (`active`, `expired`, `used_up`, `revoked`), never values |
-| `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100}` |
+| `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100,"inject":"bearer","delivery":"proxy"}`; `inject` is `bearer`, `x_api_key` or `x_goog_api_key`; `delivery: "value"` allows `/v1/broker/use` |
 | `POST /v1/vault/leases/revoke` `{"id"}` | session | |
+| `POST /v1/vault/leases/budget` `{"id","max_uses"}` | session + MFA | change a live lease's use budget, never below its uses so far |
 | `GET /v1/permissions` | human session | Permission Center: grants with state (`active`, `expired`, `revoked`; ended grants drop out after 7 days), over-privilege findings, graph, last 200 changes; the first local account (`identity init`) becomes owner on its first visit with a second factor |
 | `POST /v1/permissions/grant` | session + MFA | `{"subject":{"kind":"agent","id":"fast/coder-1"},"actions":["read"],"resource":{"kind":"project","id":"home"},"ttl_ms":3600000,"effect":"allow"}`; `ttl_ms` 1 min to 1 year makes it temporary |
 | `POST /v1/permissions/revoke` | session + MFA | `{"id"}` (and its delegations) or `{"subject"}` (every root grant of that subject); your own owner grant cannot be revoked |
 | `POST /v1/permissions/check` | human session | `{"subject","action","resource","mfa"?}` → the decision the engine would make now |
-| `POST /v1/broker/use` | service token | `{"lease_id","secret_id","purpose","destination","operation"}` → `{"value","uses_left","expires_at"}` |
+| `GET/POST/PUT/PATCH/DELETE /v1/broker/forward/<lease>/<path>` | service token as `Authorization: Bearer`, `x-api-key` or `x-goog-api-key` | sent to the lease's destination + `<path>` with the value in the lease's header; only `content-type`, `accept`, `anthropic-*` and `openai-*` request headers pass; no redirects, 120 s timeout, 16 MiB bodies; the answer comes back with the value replaced by `[REDACTED]`. `x-devmoter-destination` / `x-devmoter-operation` pick one when the lease has several |
+| `POST /v1/broker/use` | service token | `delivery: "value"` leases only (else 403 `proxy-only`): `{"lease_id","secret_id","purpose","destination","operation"}` → `{"value","uses_left","expires_at"}` |
 | `POST /v1/broker/redact` `{"text"}` | service token | secret-shaped tokens, and the values of secrets the caller holds an active lease on, replaced by `[REDACTED]` (body up to 256 KiB) |
 
 A use must match the lease's holder, secret, purpose, destination
@@ -97,12 +101,15 @@ A use must match the lease's holder, secret, purpose, destination
 its expiry (capped at 24 h and at the secret's own expiry) and budget (max
 1000). It is refused while the vault is locked (423), while a countermeasure
 blocks the service's `secret_access` and while defense state is unreadable.
-The service receives the value itself, so the destination and operation
-it declares are checked, not enforced on the wire: grant leases only to
-services you run. Every use is audited as `broker.use` with the lease, operation and
-destination, never the value. `packages/security-contracts` exports
-`useLeasedSecret` and `redactForAi` (fail closed: `ok: false` means do not
-send) for Node products.
+A forward also needs the service's `network` to be allowed. One use is spent
+before the request leaves the host. Leases are `proxy` unless granted
+otherwise (leases from before this field read as `proxy`): the value only goes
+to the destination on the wire. With `delivery: "value"` the service receives
+the value itself, so what it declares is checked but not enforced. Every use
+is audited as `broker.forward` / `broker.use` with the lease, operation,
+destination and HTTP status, never the value. `packages/security-contracts`
+exports `brokerForwardBase`, `useLeasedSecret` and `redactForAi` (fail
+closed: `ok: false` means do not send) for Node products.
 
 ## Incidents and countermeasures
 

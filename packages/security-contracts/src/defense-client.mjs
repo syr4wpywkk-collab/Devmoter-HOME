@@ -84,6 +84,30 @@ async function brokerPost(config, path, body, { timeoutMs = 3000, fetchImpl = gl
 }
 
 /**
+ * Base URL and API key for an API client whose requests go through the Agent's
+ * Secret Broker: the Agent adds the leased value and sends the request to the
+ * lease's destination, so this process never holds it. `upstreamBaseUrl`'s path
+ * (e.g. `/v1` of `https://api.openai.com/v1`) is kept. Resolves
+ * `{ ok, baseUrl?, apiKey?, error? }`; the key is the service token, not the secret.
+ */
+export function brokerForwardBase(config, leaseId, upstreamBaseUrl) {
+  if (!config) return { ok: false, error: 'security agent not configured' };
+  let base;
+  let upstream;
+  try {
+    base = new URL(config.url);
+    upstream = new URL(upstreamBaseUrl);
+  } catch {
+    return { ok: false, error: 'invalid url' };
+  }
+  if (base.protocol !== 'http:' || !LOOPBACK.has(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
+  if (!config.token) return { ok: false, error: 'no token' };
+  if (typeof leaseId !== 'string' || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: 'invalid lease id' };
+  const prefix = upstream.pathname.replace(/\/+$/, '');
+  return { ok: true, baseUrl: `${base.origin}/v1/broker/forward/${leaseId}${prefix}`, apiKey: config.token };
+}
+
+/**
  * Asks the Secret Broker for a leased secret to inject into one outgoing
  * request or child process. Never log, persist or pass the value to a model.
  * Resolves `{ ok, value?, error? }`; never throws.

@@ -170,6 +170,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/vault/secrets"
             | "/v1/vault/leases"
             | "/v1/vault/leases/revoke"
+            | "/v1/vault/leases/budget"
             | "/v1/permissions"
             | "/v1/permissions/check"
             | "/v1/permissions/grant"

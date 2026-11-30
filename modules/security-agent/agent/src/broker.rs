@@ -1,8 +1,10 @@
 //! Secret Broker wiring. A signed-in human with MFA grants a service a lease
 //! (`/v1/vault/leases`): one secret, one purpose, fixed destinations and
-//! operations, an expiry and a use budget. The service then asks for the value
-//! with its own service token (`POST /v1/broker/use`) to inject it into the
-//! outgoing request or child process; it is never written to audit, logs or
+//! operations, an expiry and a use budget. The service sends its request through
+//! the Agent with its own service token (`/v1/broker/forward/<lease>/<path>`): the
+//! Agent adds the value to the request bound for the lease's destination and the
+//! service never sees it. Only a lease granted with `delivery: "value"` returns the
+//! plaintext (`POST /v1/broker/use`). Values are never written to audit, logs or
 //! AI context. `POST /v1/broker/redact` scrubs text bound for an AI model.
 
 use crate::server::Response;
@@ -10,7 +12,7 @@ use crate::vault_api;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::defense::{DefendedOp, DefenseState};
 use dsa_core::identity::Session;
-use dsa_core::secrets::{redact_secret_like, BrokerLease, BrokerRequest, Destination};
+use dsa_core::secrets::{redact_secret_like, BrokerLease, BrokerRequest, Delivery, Destination, Inject};
 use dsa_core::vault::VaultFile;
 use dsa_core::{Principal, PrincipalKind};
 use serde::{Deserialize, Serialize};
@@ -24,6 +26,19 @@ pub const MAX_TTL_MS: u64 = 24 * 60 * 60 * 1000;
 pub const DEFAULT_TTL_MS: u64 = 60 * 60 * 1000;
 pub const MAX_USES: u32 = 1000;
 pub const MAX_ACTIVE: usize = 256;
+/// Request and response bodies on `/v1/broker/forward` (model calls carry images).
+pub const MAX_FORWARD_BODY: usize = 16 * 1024 * 1024;
+const FORWARD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+/// Request headers a service may pass through; everything else, its own token included, stays here.
+const FORWARD_HEADERS: [&str; 7] = [
+    "content-type",
+    "accept",
+    "anthropic-version",
+    "anthropic-beta",
+    "openai-beta",
+    "openai-organization",
+    "openai-project",
+];
 
 #[derive(Debug, Clone)]
 pub struct BrokerPaths {
@@ -172,6 +187,7 @@ fn view(l: &BrokerLease, now: u64) -> Value {
         "purpose": l.purpose,
         "destinations": l.destinations.iter().map(|d| format!("{}://{}:{}", d.scheme, d.host, d.port)).collect::<Vec<_>>(),
         "operations": l.operations, "expires_at": l.expires_at, "max_uses": l.max_uses, "uses": l.uses,
+        "delivery": l.delivery, "inject": l.inject,
         "revoked_at": l.revoked_at, "state": state(l, now),
     })
 }
@@ -237,6 +253,15 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             let Some(secret_id) = body["secret_id"].as_str() else {
                 return bad("secret_id required");
             };
+            fn pick<T: serde::de::DeserializeOwned>(v: &Value) -> Option<Option<T>> {
+                match v {
+                    Value::Null => Some(None),
+                    v => serde_json::from_value(v.clone()).ok().map(Some),
+                }
+            }
+            let (Some(delivery), Some(inject)) = (pick::<Delivery>(&body["delivery"]), pick::<Inject>(&body["inject"])) else {
+                return bad("delivery proxy|value, inject bearer|x_api_key|x_goog_api_key");
+            };
             let Ok(file) = VaultFile::load(vault) else {
                 return (respond(404, json!({ "error": "vault-unavailable" })), None);
             };
@@ -255,6 +280,8 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             };
             let lease = BrokerLease {
                 id,
+                delivery: delivery.unwrap_or_default(),
+                inject: inject.unwrap_or_default(),
                 secret_id: secret_id.to_string(),
                 holder,
                 purpose: purpose.to_string(),
@@ -295,7 +322,228 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             }
             (respond(200, json!({ "lease": v })), Some(("lease_revoke", true, format!("lease {id}"))))
         }
+        ("POST", "/v1/vault/leases/budget") => {
+            if !me.mfa {
+                return (respond(403, json!({ "error": "mfa-required" })), None);
+            }
+            let (Some(id), Some(max)) = (body["id"].as_str(), body["max_uses"].as_u64()) else {
+                return (respond(400, json!({ "error": "id and max_uses required" })), None);
+            };
+            let Some(l) = leases.leases.iter_mut().find(|l| l.id == id) else {
+                return (respond(404, json!({ "error": "lease-not-found" })), None);
+            };
+            if l.revoked_at.is_some() || now >= l.expires_at {
+                return (respond(409, json!({ "error": "lease-ended" })), None);
+            }
+            if max == 0 || max > MAX_USES as u64 || max < l.uses as u64 {
+                return (respond(400, json!({ "error": "max_uses must be between the uses so far and 1000" })), None);
+            }
+            let before = l.max_uses;
+            l.max_uses = max as u32;
+            let v = view(l, now);
+            if save(vault, &leases).is_err() {
+                return (respond(503, json!({ "error": "broker-unavailable" })), None);
+            }
+            (
+                respond(200, json!({ "lease": v })),
+                Some(("lease_budget", true, format!("lease {id} uses {before} -> {max}"))),
+            )
+        }
         _ => (respond(405, json!({ "error": "method-not-allowed" })), None),
+    }
+}
+
+/// What `/v1/broker/forward` sends back: the destination's answer with the value scrubbed,
+/// or the Agent's own JSON error.
+#[derive(Debug)]
+pub struct Forwarded {
+    pub status: u16,
+    pub content_type: String,
+    pub body: Vec<u8>,
+}
+
+impl Forwarded {
+    fn error(status: u16, error: &str) -> Self {
+        Self {
+            status,
+            content_type: "application/json; charset=utf-8".into(),
+            body: json!({ "error": error }).to_string().into_bytes(),
+        }
+    }
+}
+
+/// A request to send to the lease's destination. `url` is always built by the Agent.
+pub struct Outbound<'a> {
+    pub method: &'a str,
+    pub url: String,
+    pub headers: Vec<(String, String)>,
+    pub body: &'a [u8],
+}
+
+/// `Ok((status, content_type, body))` for any HTTP answer, `Err` when nothing usable came back.
+pub type SendResult = Result<(u16, String, Vec<u8>), String>;
+
+/// No redirects (a 3xx goes back to the service as is, so the value never follows one),
+/// a fixed timeout, and a capped body.
+pub fn send(o: &Outbound) -> SendResult {
+    let agent = ureq::AgentBuilder::new()
+        .redirects(0)
+        .timeout_connect(std::time::Duration::from_secs(10))
+        .timeout(FORWARD_TIMEOUT)
+        .build();
+    let mut req = agent.request(o.method, &o.url);
+    for (k, v) in &o.headers {
+        req = req.set(k, v);
+    }
+    let resp = match req.send_bytes(o.body) {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(ureq::Error::Transport(t)) => return Err(t.kind().to_string()),
+    };
+    let (status, ct) = (resp.status(), resp.header("content-type").unwrap_or("application/octet-stream").to_string());
+    let mut body = Vec::new();
+    std::io::Read::read_to_end(&mut std::io::Read::take(resp.into_reader(), MAX_FORWARD_BODY as u64 + 1), &mut body).map_err(|e| e.to_string())?;
+    if body.len() > MAX_FORWARD_BODY {
+        return Err("response too large".into());
+    }
+    Ok((status, ct, body))
+}
+
+/// Visible ASCII only, rooted, no fragment: appended to the lease's origin, it can only name
+/// a path on that host.
+fn path_ok(p: &str) -> bool {
+    p.starts_with('/') && !p.starts_with("//") && p.len() <= 2048 && p.bytes().all(|b| (0x21..0x7f).contains(&b) && b != b'#' && b != b'\\')
+}
+
+fn origin(d: &Destination) -> String {
+    format!("{}://{}:{}", d.scheme, d.host, d.port)
+}
+
+/// `/v1/broker/forward/<lease>/<path>` for a service presenting its own token. The lease's
+/// destination, operation and use budget are checked and one use is spent before anything
+/// leaves the host.
+#[allow(clippy::too_many_arguments)]
+pub fn forward(
+    paths: &BrokerPaths,
+    caller: &Principal,
+    method: &str,
+    rest: &str,
+    headers: &[(String, String)],
+    body: &[u8],
+    now: u64,
+    sender: &dyn Fn(&Outbound) -> SendResult,
+) -> Forwarded {
+    let (lease_id, target) = rest.split_once('/').map_or((rest, String::new()), |(l, t)| (l, format!("/{t}")));
+    let resource = format!("lease:{lease_id}");
+    let deny = |status: u16, error: &str, why: &str| {
+        audit(paths.audit.as_deref(), caller, "forward", &resource, Outcome::Deny, why);
+        Forwarded::error(status, error)
+    };
+    if !["GET", "POST", "PUT", "PATCH", "DELETE"].contains(&method) {
+        return deny(405, "method-not-allowed", "method");
+    }
+    if !path_ok(&target) {
+        return deny(400, "invalid-path", "path");
+    }
+    let header = |k: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim());
+    let defense = DefenseState::load(&paths.defense);
+    if defense.fail_closed {
+        return deny(503, "defense-unavailable", "defense state unreadable");
+    }
+    if !defense.check(caller, DefendedOp::SecretAccess).allowed || !defense.check(caller, DefendedOp::Network).allowed {
+        return deny(403, "blocked-by-countermeasure", "countermeasure");
+    }
+    if !vault_api::is_unlocked(now) {
+        return deny(423, "vault-locked", "vault locked");
+    }
+    let (secret_id, dest, inject, purpose, operation) = {
+        let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+        let Ok(mut leases) = load(&paths.vault) else {
+            return deny(503, "broker-unavailable", "lease store unreadable");
+        };
+        let Some(lease) = leases.leases.iter_mut().find(|l| l.id == lease_id) else {
+            return deny(403, "lease-denied", "no such lease");
+        };
+        let only = |set: &BTreeSet<String>| (set.len() == 1).then(|| set.iter().next().cloned()).flatten();
+        let dests: BTreeSet<String> = lease.destinations.iter().map(origin).collect();
+        let dest = match header("x-devmoter-destination") {
+            Some(d) => Destination::parse(d).map(|d| origin(&d)),
+            None => only(&dests),
+        };
+        let operation = header("x-devmoter-operation").map(String::from).or_else(|| only(&lease.operations));
+        let (Some(dest), Some(operation)) = (dest, operation) else {
+            return deny(400, "destination-and-operation-required", "ambiguous lease");
+        };
+        let req = BrokerRequest {
+            holder: caller.clone(),
+            secret_id: lease.secret_id.clone(),
+            purpose: header("x-devmoter-purpose").map_or_else(|| lease.purpose.clone(), String::from),
+            destination: dest.clone(),
+            operation: operation.clone(),
+            now,
+        };
+        let d = lease.authorize_use(&req);
+        if !d.allowed {
+            let why = serde_json::to_value(d.reason)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default();
+            return deny(403, "lease-denied", &why);
+        }
+        let inject = lease.inject;
+        if save(&paths.vault, &leases).is_err() {
+            return deny(503, "broker-unavailable", "lease store unwritable");
+        }
+        (req.secret_id, dest, inject, req.purpose, operation)
+    };
+    let value = match vault_api::with_unlocked(&paths.vault, now, |f, u| f.value_for_broker(u, &secret_id, now)) {
+        Some(Ok(v)) => v,
+        Some(Err(e)) => return deny(403, "secret-unusable", &e.to_string()),
+        None => return deny(423, "vault-locked", "vault locked"),
+    };
+    let Ok(text) = std::str::from_utf8(&value) else {
+        return deny(422, "secret-not-text", "value is not UTF-8");
+    };
+    if text.contains(['\r', '\n']) {
+        return deny(422, "secret-not-header", "value has a line break");
+    }
+    let mut out: Vec<(String, String)> = headers
+        .iter()
+        .filter(|(k, _)| FORWARD_HEADERS.iter().any(|f| k.eq_ignore_ascii_case(f)))
+        .map(|(k, v)| (k.to_ascii_lowercase(), v.trim().to_string()))
+        .collect();
+    out.push((inject.header().into(), inject.header_value(text)));
+    let o = Outbound {
+        method,
+        url: format!("{dest}{target}"),
+        headers: out,
+        body,
+    };
+    let sent = sender(&o);
+    drop(o);
+    let route = target.split('?').next().unwrap_or("");
+    let (status, ct, body) = match sent {
+        Ok(r) => r,
+        Err(e) => return deny(502, "upstream-unreachable", &format!("{method} {route} to {dest}: {e}")),
+    };
+    let body = match std::str::from_utf8(&body) {
+        Ok(t) => redact_values(t, &[text]).into_bytes(),
+        Err(_) if body.windows(text.len().max(1)).any(|w| w == text.as_bytes()) => {
+            return deny(502, "upstream-echoed-secret", "binary response carried the value")
+        }
+        Err(_) => body,
+    };
+    audit(
+        paths.audit.as_deref(),
+        caller,
+        "forward",
+        &resource,
+        Outcome::Allow,
+        &format!("{operation}: {method} {route} to {dest} for {purpose}: HTTP {status}"),
+    );
+    Forwarded {
+        status,
+        content_type: if ct.contains(text) { "application/octet-stream".into() } else { ct },
+        body,
     }
 }
 
@@ -360,6 +608,9 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             let Some(lease) = leases.leases.iter_mut().find(|l| l.id == lease_id) else {
                 return deny(403, "lease-denied", "no such lease");
             };
+            if lease.delivery != Delivery::Value {
+                return deny(403, "proxy-only", "lease delivers through /v1/broker/forward");
+            }
             let req = BrokerRequest {
                 holder: caller.clone(),
                 secret_id: field("secret_id"),
