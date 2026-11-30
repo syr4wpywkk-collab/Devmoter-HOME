@@ -85,6 +85,10 @@ or child process.
 | `GET /v1/vault/leases` | session | leases with state (`active`, `expired`, `used_up`, `revoked`), never values |
 | `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100}` |
 | `POST /v1/vault/leases/revoke` `{"id"}` | session | |
+| `GET /v1/permissions` | human session | Permission Center: grants with state (`active`, `expired`, `revoked`), over-privilege findings, graph, last 200 changes; the first signed-in human is bootstrapped as owner |
+| `POST /v1/permissions/grant` | session + MFA | `{"subject":{"kind":"agent","id":"fast/coder-1"},"actions":["read"],"resource":{"kind":"project","id":"home"},"ttl_ms":3600000,"effect":"allow"}`; `ttl_ms` 1 min to 1 year makes it temporary |
+| `POST /v1/permissions/revoke` | session + MFA | `{"id"}` (and its delegations) or `{"subject"}` (every root grant of that subject); your own owner grant cannot be revoked |
+| `POST /v1/permissions/check` | human session | `{"subject","action","resource"}` → the decision the engine would make now |
 | `POST /v1/broker/use` | service token | `{"lease_id","secret_id","purpose","destination","operation"}` → `{"value","uses_left","expires_at"}` |
 | `POST /v1/broker/redact` `{"text"}` | service token | secret-shaped tokens, and the values of secrets the caller holds an active lease on, replaced by `[REDACTED]` (body up to 256 KiB) |
 

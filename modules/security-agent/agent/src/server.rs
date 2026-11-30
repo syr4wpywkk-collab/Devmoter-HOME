@@ -229,7 +229,12 @@ fn handle(
             }
         }
     }
-    let r = if path.starts_with("/v1/auth/") || path.starts_with("/v1/vault/") || path.starts_with("/v1/broker/") {
+    let r = if path.starts_with("/v1/auth/")
+        || path.starts_with("/v1/vault/")
+        || path.starts_with("/v1/broker/")
+        || path == "/v1/permissions"
+        || path.starts_with("/v1/permissions/")
+    {
         let limit = if path == "/v1/broker/redact" { MAX_REDACT_BODY } else { MAX_BODY };
         match length.unwrap_or(0) {
             n if n > limit => Response {
