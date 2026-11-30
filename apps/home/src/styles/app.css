@@ -227,6 +227,8 @@ button { font: inherit; color: inherit; }
 .dm-perm__actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 4px 12px; border: 0; padding: 0; margin: 0; }
 .dm-perm__actions legend { font-size: 13px; margin-bottom: 4px; }
 .dm-auth__add { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
+.dm-auth__add > p { flex-basis: 100%; margin: 0; }
+.dm-auth__secret { flex-basis: 100%; font-family: var(--font-mono); word-break: break-all; user-select: all; }
 .dm-login__or { margin: 0; text-align: center; font-size: 12px; }
 .dm-num { font-variant-numeric: tabular-nums; }
 

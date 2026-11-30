@@ -181,6 +181,17 @@ impl SessionRegistry {
         self.by_digest.get(&crypto::sha256_hex(token.as_bytes())).and_then(|id| self.sessions.get(id))
     }
 
+    /// The session's holder just proved the second factor (e.g. confirming a new authenticator).
+    pub fn mark_mfa(&mut self, session_id: &str) -> bool {
+        match self.sessions.get_mut(session_id) {
+            Some(s) if s.revoked_at.is_none() => {
+                s.mfa = true;
+                true
+            }
+            _ => false,
+        }
+    }
+
     pub fn revoke(&mut self, session_id: &str, now: u64) -> bool {
         match self.sessions.get_mut(session_id) {
             Some(s) if s.revoked_at.is_none() => {

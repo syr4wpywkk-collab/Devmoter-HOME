@@ -68,6 +68,10 @@ export async function addPasskey(name: string) {
   const options = publicKey(await call<Options>("POST", "/passkeys/register/options", {}));
   return call<{ ok: true }>("POST", "/passkeys/register", { ...(await createPasskey(options)), name });
 }
+export const getMfa = () => call<{ enabled: boolean; pending: boolean }>("GET", "/mfa");
+export const enrollMfa = (password: string) => call<{ otpauthUri: string; secret: string }>("POST", "/mfa/enroll", { password });
+export const confirmMfa = (code: string) => call<{ enabled: boolean; revoked: number; session: HomeAuthSession }>("POST", "/mfa/confirm", { code });
+export const disableMfa = (password: string, code: string) => call<{ enabled: boolean; revoked: number }>("POST", "/mfa/disable", { password, code });
 export const removePasskey = (id: string) => call<{ removed: number; revoked: number }>("POST", "/passkeys/remove", { id });
 
 export type PrincipalInput = { kind: string; id: string };

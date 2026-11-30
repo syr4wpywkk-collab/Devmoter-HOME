@@ -14,6 +14,7 @@ writeFileSync(path.join(root, "api-token"), API);
 const TOKEN = `dsasess_${"a".repeat(64)}`;
 const TRUSTED = `dsadev_${"b".repeat(64)}`;
 const STALE = `dsadev_${"c".repeat(64)}`;
+const ROTATED = `dsasess_${"d".repeat(64)}`;
 
 type Seen = { method: string; path: string; headers: Record<string, string>; body?: string };
 const seen: Seen[] = [];
@@ -57,6 +58,10 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/auth/passkeys/register/options") return reply(200, { publicKey: { challenge: "Y2g", user: { id: "dXNlcg" } } });
       if (url.pathname === "/v1/auth/passkeys/register") return reply(200, { passkey: { id: "cred2" } });
       if (url.pathname === "/v1/auth/passkeys/remove") return reply(200, { removed: 1, revoked: 2 });
+      if (url.pathname === "/v1/auth/mfa") return reply(200, { enabled: false, pending: true });
+      if (url.pathname === "/v1/auth/mfa/enroll") return reply(200, { otpauth_uri: "otpauth://totp/DevMoter:owner?secret=ABC", secret: "ABC", extra: 1 });
+      if (url.pathname === "/v1/auth/mfa/confirm") return reply(200, { enabled: true, revoked: 2, token: ROTATED, session: session(true) });
+      if (url.pathname === "/v1/auth/mfa/disable") return reply(200, { enabled: false, revoked: 0 });
       if (url.pathname === "/v1/permissions") return reply(200, { grants: [{ id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false }, { nope: 1 }], findings: [{ kind: "non_expiring_ai_grant", severity: "medium", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }], graph: { nodes: [], edges: [] }, history: [{ at: 2, actor: { kind: "user", id: "owner" }, kind: "grant", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }] });
       if (url.pathname === "/v1/permissions/grant") return reply(200, { grant: { id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false } });
       if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
@@ -369,4 +374,24 @@ test("Vault data is filtered, values only come back from reveal, and inputs are 
   for (const bad of [{ id: "lease_1", maxUses: 0 }, { id: "lease_1" }, { id: "../x", maxUses: 5 }]) {
     assert.equal((await call("POST", `${P}/auth/vault/leases/budget`, { cookie, body: JSON.stringify(bad) })).status, 400);
   }
+});
+
+test("authenticator-app setup is relayed and its inputs are checked before the agent", async () => {
+  assert.equal((await call("GET", `${P}/auth/mfa`)).status, 401);
+  assert.deepEqual((await call("GET", `${P}/auth/mfa`, { cookie })).json, { enabled: false, pending: true });
+  const before = seen.length;
+  for (const [path, body] of [["enroll", {}], ["confirm", { code: "12345" }], ["disable", { password: "pw" }], ["disable", { code: "123456" }]] as const) {
+    assert.equal((await call("POST", `${P}/auth/mfa/${path}`, { cookie, body: JSON.stringify(body) })).status, 400);
+  }
+  assert.equal(seen.length, before, "nothing invalid reaches the agent");
+  const enrolled = await call("POST", `${P}/auth/mfa/enroll`, { cookie, body: JSON.stringify({ password: "pw", code: "999999" }) });
+  assert.deepEqual(enrolled.json, { otpauthUri: "otpauth://totp/DevMoter:owner?secret=ABC", secret: "ABC" });
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/mfa/enroll")!.body!), { password: "pw" });
+  const confirmed = await call("POST", `${P}/auth/mfa/confirm`, { cookie, body: JSON.stringify({ code: "123456" }) });
+  assert.deepEqual([confirmed.json.enabled, confirmed.json.revoked, typeof (confirmed.json.session as { id: string }).id], [true, 2, "string"]);
+  assert.ok(!JSON.stringify(confirmed.json).includes(ROTATED), "the new token stays out of the body");
+  assert.ok(((confirmed.headers["set-cookie"] ?? []) as string[])[0]!.startsWith(`devmoter_home_session=${ROTATED};`));
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/mfa/confirm")!.body!), { code: "123456" });
+  await call("POST", `${P}/auth/mfa/disable`, { cookie, body: JSON.stringify({ password: "pw", code: "123456" }) });
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/mfa/disable")!.body!), { password: "pw", code: "123456" });
 });

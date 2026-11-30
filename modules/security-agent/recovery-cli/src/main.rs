@@ -305,6 +305,7 @@ fn account_reset(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         if clear_mfa {
             u.totp = None;
             u.totp_pending = None;
+            u.totp_pending_session = None;
             // A lost authenticator may be the passkey's device as well.
             u.passkeys.clear();
         }

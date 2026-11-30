@@ -91,6 +91,14 @@ pub fn auto_lock(now: u64) -> bool {
     false
 }
 
+/// The unlocking session continues under a new id (token rotation): keep the vault unlocked for it.
+pub fn rebind_session(old: &str, new: &str) {
+    let mut s = state();
+    if let Some(h) = s.held.as_mut().filter(|h| h.session == old) {
+        h.session = new.to_string();
+    }
+}
+
 /// Locks when the vault was unlocked by `who` (countermeasure) or by `session` (logout).
 pub fn lock_for(who: Option<&Principal>, session: Option<&str>) {
     let mut s = state();

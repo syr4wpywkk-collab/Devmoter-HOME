@@ -34,6 +34,12 @@ pub struct UserRecord {
     /// Enrolled with `identity mfa enroll` but not yet confirmed with a code.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub totp_pending: Option<Totp>,
+    /// The session that started a pending enrollment over the API; only it can confirm it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_pending_session: Option<String>,
+    /// Wrong codes entered for the pending enrollment.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub totp_pending_failures: u32,
     /// Browsers remembered after a second-factor sign-in; they still need the password.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_devices: Vec<TrustedDevice>,
@@ -194,6 +200,8 @@ impl IdentityStore {
             password_changed_at: now,
             totp: None,
             totp_pending: None,
+            totp_pending_session: None,
+            totp_pending_failures: 0,
             trusted_devices: Vec::new(),
             passkeys: Vec::new(),
             webauthn_id: None,
@@ -232,4 +240,8 @@ pub fn lock(store: &Path) -> StoreLock {
         let _ = f.lock();
     }
     StoreLock { _thread: thread, _file: file }
+}
+
+fn is_zero(n: &u32) -> bool {
+    *n == 0
 }
