@@ -80,7 +80,8 @@ export function configModelBaseUrl(yaml: string): string {
 export function storedCredentials(authJson: string, provider: string, keyVars: string[]): string[] {
   let store: unknown;
   try {
-    store = JSON.parse(authJson);
+    // Hermes reads auth.json as utf-8-sig.
+    store = JSON.parse(authJson.replace(/^\uFEFF/, ''));
   } catch {
     return ['an unreadable auth.json'];
   }

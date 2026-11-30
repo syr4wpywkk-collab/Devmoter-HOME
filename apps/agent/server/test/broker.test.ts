@@ -49,6 +49,7 @@ describe('Hermes Secret Broker env', () => {
     // Hermes saves env rows without the value (secret_fingerprint only) and re-reads the variable.
     const own = { source: `env:${keyVar}`, secret_fingerprint: 'sha256:0123456789abcdef' };
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([own, { source: `env:${keyVar}_2` }])] }).ok).toBe(true);
+    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [`\uFEFF${auth([own])}`] }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([]), JSON.stringify({ credential_pool: { other: [{ source: 'manual' }] } })] }).ok).toBe(true);
     for (const bad of [
       [auth([own, { source: 'manual', label: 'work' }])],
