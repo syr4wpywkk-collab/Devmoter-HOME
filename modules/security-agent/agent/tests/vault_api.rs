@@ -179,5 +179,71 @@ fn the_vault_unlocks_for_a_session_and_locks_itself() {
     let later = t + 50 + vault_api::UNLOCK_BACKOFF_MS;
     let token = e.login(later);
     assert_eq!(e.unlock(&token, VAULT_PASS, later + 1).0, 200);
+
+    let n = later + 10;
+    let add = |name: &str, value: &str, exp: Value, at: u64| {
+        let body = json!({ "name": name, "category": "ai_api_key", "value": value, "expires_at": exp }).to_string();
+        e.call("POST", "/v1/vault/secrets", Some(&token), &body, at)
+    };
+    assert_eq!(add("", "v", Value::Null, n).0, 400);
+    assert_eq!(add("x", "", Value::Null, n).0, 400);
+    assert_eq!(add("x", "v", json!(n - 1), n).0, 400, "expiry in the past");
+    let (s, b) = add("openai", "sk-added-value", json!(n + 86_400_000), n + 1);
+    assert_eq!(s, 200, "{b}");
+    let added = b["id"].as_str().unwrap().to_string();
+    let (_, list) = e.call("GET", "/v1/vault/secrets", Some(&token), "", n + 2);
+    let row = list["secrets"].as_array().unwrap().iter().find(|r| r["id"] == added.as_str()).unwrap().clone();
+    assert_eq!(
+        (row["name"].as_str(), row["expiring_soon"].as_bool(), row["mine"].as_bool()),
+        (Some("openai"), Some(true), Some(true))
+    );
+    assert!(!list.to_string().contains("sk-added"), "no values in listings");
+
+    let reveal = |extra: Value, at: u64| {
+        let mut body = json!({ "id": added });
+        body.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        e.call("POST", "/v1/vault/secrets/reveal", Some(&token), &body.to_string(), at)
+    };
+    assert_eq!(reveal(json!({}), n + 3).0, 401, "needs the password again");
+    assert_eq!(reveal(json!({ "password": "wrong password!" }), n + 4).0, 401);
+    let (s, b) = reveal(json!({ "password": PW }), n + 5);
+    assert_eq!((s, b["value"].as_str()), (200, Some("sk-added-value")));
+    let (_, list) = e.call("GET", "/v1/vault/secrets", Some(&token), "", n + 6);
+    assert!(list["secrets"].as_array().unwrap().iter().any(|r| r["id"] == added.as_str() && r["reads"] == 1));
+
+    let other = e.login(n + 7);
+    let body = json!({ "id": added, "password": PW }).to_string();
+    assert_eq!(
+        e.call("POST", "/v1/vault/secrets/reveal", Some(&other), &body, n + 8).0,
+        423,
+        "only the unlocking session"
+    );
+
+    let (_, st) = e.call("GET", "/v1/vault/status", Some(&token), "", n + 9);
+    let generation = st["key_generation"].as_u64().unwrap();
+    assert_eq!(st["unlocked_by_me"], true);
+    let rotate = |pw: &str, pass: &str, at: u64| {
+        let body = json!({ "password": pw, "passphrase": pass }).to_string();
+        e.call("POST", "/v1/vault/rotate", Some(&token), &body, at)
+    };
+    assert_eq!(rotate("wrong password!", VAULT_PASS, n + 10).0, 401);
+    assert_eq!(rotate(PW, "wrong passphrase here", n + 11).0, 401);
+    let (s, st) = rotate(PW, VAULT_PASS, n + 12);
+    assert_eq!(s, 200, "{st}");
+    assert_eq!(
+        (st["key_generation"].as_u64(), st["key_rotated_at"].as_u64(), st["locked"].as_bool()),
+        (Some(generation + 1), Some(n + 12), Some(false))
+    );
+    let (s, b) = reveal(json!({ "password": PW }), n + 13);
+    assert_eq!(
+        (s, b["value"].as_str()),
+        (200, Some("sk-added-value")),
+        "still unlocked and readable after rotation"
+    );
+
+    let body = json!({ "id": added }).to_string();
+    let (s, b) = e.call("POST", "/v1/vault/secrets/revoke", Some(&token), &body, n + 14);
+    assert_eq!(s, 200, "{b}");
+    assert_eq!(reveal(json!({ "password": PW }), n + 15).0, 403, "revoked");
     vault_api::lock_all();
 }

@@ -51,6 +51,8 @@ pub struct VaultFile {
     pub kdf: KdfParams,
     pub wrapped_key: Sealed,
     pub key_generation: u32,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub key_rotated_at: Option<u64>,
     pub entries: BTreeMap<String, VaultEntry>,
 }
 
@@ -205,6 +207,7 @@ impl VaultFile {
             kdf,
             wrapped_key,
             key_generation: 1,
+            key_rotated_at: None,
             entries: BTreeMap::new(),
         })
     }
@@ -328,6 +331,7 @@ impl VaultFile {
         self.entries = entries;
         self.wrapped_key = wrapped;
         self.key_generation = next;
+        self.key_rotated_at = Some(now);
         u.key = new_key;
         Ok(())
     }
