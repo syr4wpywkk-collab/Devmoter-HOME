@@ -2769,7 +2769,13 @@ async function codexApproval(req, res) {
       return;
     }
     if (decision === "accept" || decision === "acceptForSession") {
-      await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+      try {
+        await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+      } catch (error) {
+        // Nothing reached Codex: let the same approval be retried once the measure is released.
+        operationRegistry.release(`${req.method}:/api/codex/approval`, operationId(req));
+        throw error;
+      }
     }
     codex.respondApproval(payload?.id, payload?.decision);
     json(res, 200, { ok: true });
