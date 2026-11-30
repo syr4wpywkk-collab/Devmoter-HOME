@@ -36,13 +36,16 @@ function publicIdentity(identity) {
 }
 
 export class ExternalAuth {
-  constructor({ configDir, githubClientId = "", fetchImpl = globalThis.fetch, sessionTtlMs = OWNER_SESSION_DEFAULT_TTL_MS, publicOrigin = "", pairedDeviceActive = async () => false, pairedDeviceMatches = async () => false }) {
+  constructor({ configDir, githubClientId = "", fetchImpl = globalThis.fetch, sessionTtlMs = OWNER_SESSION_DEFAULT_TTL_MS, publicOrigin = "", pairedDeviceActive = async () => false, pairedDeviceMatches = async () => false, verifySession = async () => false, endSession = async () => {} }) {
     this.configDir = configDir;
     this.githubClientId = String(githubClientId || "").trim();
     this.fetchImpl = fetchImpl;
     this.publicOrigin = publicOrigin;
     this.pairedDeviceActive = pairedDeviceActive;
     this.pairedDeviceMatches = pairedDeviceMatches;
+    // Sessions opened with a Security Agent account live only while the Agent accepts them.
+    this.verifySession = verifySession;
+    this.endSession = endSession;
     this.sessionTtlMs = sessionTtlMs;
     this.identities = createOwnerIdentityStore({ configDir });
     this.sessions = new OwnerSessionStore({ configDir, ttlMs: sessionTtlMs });
@@ -64,6 +67,7 @@ export class ExternalAuth {
     if (session.provider === "paired-device" && (!await this.pairedDeviceActive(session.identity.subject) || !await this.pairedDeviceMatches(session.identity.subject, req))) return null;
     // Disconnect takes effect even if revocation persistence races or fails.
     if (session.provider === "google") return null;
+    if (session.provider === "devmoter" && !await this.verifySession(session)) return null;
     if (["github", "microsoft"].includes(session.provider)) {
       if (!await this.identities.findOwner(session.provider, session.identity.subject, { issuer: session.identity.issuer || "", tenantId: session.identity.tenantId || "" })) return null;
     }
@@ -73,6 +77,7 @@ export class ExternalAuth {
     const state = await this.load(); if (state.ownerId !== ownerId) return null;
     const session = (await this.sessions.list({ ownerId })).find(s => s.id === id && s.host === host) || null;
     if (session?.provider === "paired-device" && !await this.pairedDeviceActive(session.identity.subject)) return null;
+    if (session?.provider === "devmoter" && !await this.verifySession(session)) return null;
     if (session && ["github", "google", "microsoft"].includes(session.provider) && !await this.identities.findOwner(session.provider, session.identity.subject, { issuer: session.identity.issuer || "", tenantId: session.identity.tenantId || "" })) return null;
     return session;
   }
@@ -81,7 +86,12 @@ export class ExternalAuth {
     const result = await this.sessions.create({ ownerId: owner, host: this.host(req), identity: publicIdentity(identity), assurance });
     await this.recordSignIn().catch(() => {});
     // Rotation prevents retaining an old owner bearer after reauthentication.
-    const old = this.token(req); if (old) await this.sessions.revoke(old);
+    const old = this.token(req);
+    if (old) {
+      const previous = await this.sessions.get(old, this.host(req));
+      await this.sessions.revoke(old);
+      if (previous?.provider === "devmoter") await this.endSession(previous);
+    }
     return { ok: true, identity: result.session.identity, session: result.session, cookie: cookie(req, result.token, Math.floor(this.sessionTtlMs / 1000), this.publicOrigin) };
   }
   // Only a counter: decides when the login screen offers Passkey registration.

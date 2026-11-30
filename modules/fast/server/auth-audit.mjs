@@ -1,7 +1,7 @@
 // Sign-in history kept in DevMoter Base. Base being down never blocks sign-in:
 // writes are best effort and reads report the history as unavailable.
 const TABLE = "devmoter_auth_events";
-const METHODS = new Set(["local", "github", "microsoft", "passkey", "paired-device"]);
+const METHODS = new Set(["local", "github", "microsoft", "passkey", "paired-device", "devmoter"]);
 const OUTCOMES = new Set(["success", "failure", "locked"]);
 const DAY_MS = 24 * 60 * 60 * 1000;
 // Remote, unauthenticated callers can cause failures, so they may not flood the history.

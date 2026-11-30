@@ -154,8 +154,9 @@ otherwise), and `/v1/posture` stays owner-only. A token issued with `--sign-in` 
 `status` (`403 service-scope` for anything else). The Agent puts the device names it sends in a
 namespace derived from its principal and only lets it reach sessions opened there, so it never
 sees or ends a session HOME or another service opened. This lets FAST offer sign-in with the
-owner's accounts next to its own sign-in methods. Failed sign-ins count toward the same lockout
-as HOME's, so give `--sign-in` only to services you trust with your password. An unreadable store accepts no service token.
+owner's accounts next to its own sign-in methods. Failed sign-ins lock the account for that service
+only (same limits as HOME's lockout), so guesses sent through FAST cannot lock you out of HOME.
+Give `--sign-in` only to services you trust with your password. An unreadable store accepts no service token.
 
 ## Login and sessions
 `devmoter-security identity init --user U` creates a local account (Argon2id hash, password read

@@ -311,7 +311,8 @@ fn account_reset(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         }
         had
     });
-    store.failures.remove(&user);
+    let service_buckets = format!("{user}@");
+    store.failures.retain(|k, _| k != &user && !k.starts_with(&service_buckets));
     let who = accounts::user_principal(&user);
     let revoked = store.registry.revoke_all(&who, now);
     store.registry.record(who, AuthMethod::Recovery, "recovery_reset", None, now);

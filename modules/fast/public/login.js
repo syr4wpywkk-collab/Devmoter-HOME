@@ -16,6 +16,13 @@
         usernameLabel: "Username",
         recoveryPasswordLabel: "Recovery password",
         continueRecovery: "Continue with recovery",
+        useDevmoterAccount: "Sign in with your DevMoter account",
+        agentPasswordLabel: "Password",
+        agentCodeLabel: "Code from your authenticator app",
+        continueAgent: "Sign in",
+        checkingAgent: "Checking your account…",
+        agentCodeRequired: "Enter the 6-digit code from your authenticator app.",
+        errAgentUnavailable: "The DevMoter Security Agent is not responding. Use another sign-in method or try again later.",
         sessionFoot: "Your session stays signed in securely on this device.",
         passkey: "Continue with a passkey",
         verifyPasskey: "Verify with Passkey",
@@ -68,6 +75,13 @@
         usernameLabel: "ユーザー名",
         recoveryPasswordLabel: "復旧パスワード",
         continueRecovery: "復旧パスワードで続ける",
+        useDevmoterAccount: "DevMoter アカウントでサインイン",
+        agentPasswordLabel: "パスワード",
+        agentCodeLabel: "認証アプリのコード",
+        continueAgent: "サインイン",
+        checkingAgent: "アカウントを確認しています…",
+        agentCodeRequired: "認証アプリに表示されている6桁のコードを入力してください。",
+        errAgentUnavailable: "DevMoter Security Agent が応答しません。ほかの方法でサインインするか、しばらくしてからもう一度お試しください。",
         sessionFoot: "セッションはこの端末上で安全に維持されます。",
         passkey: "パスキーで続ける",
         verifyPasskey: "パスキーで確認",
@@ -120,6 +134,13 @@
         usernameLabel: "用户名",
         recoveryPasswordLabel: "恢复密码",
         continueRecovery: "使用恢复密码继续",
+        useDevmoterAccount: "使用 DevMoter 账户登录",
+        agentPasswordLabel: "密码",
+        agentCodeLabel: "身份验证器应用中的验证码",
+        continueAgent: "登录",
+        checkingAgent: "正在验证账户…",
+        agentCodeRequired: "请输入身份验证器应用中的 6 位验证码。",
+        errAgentUnavailable: "DevMoter Security Agent 没有响应。请使用其他登录方式，或稍后重试。",
         sessionFoot: "您的会话将安全地保持在此设备上的登录状态。",
         passkey: "使用通行密钥继续",
         verifyPasskey: "使用通行密钥验证",
@@ -172,6 +193,13 @@
         usernameLabel: "使用者名稱",
         recoveryPasswordLabel: "復原密碼",
         continueRecovery: "使用復原密碼繼續",
+        useDevmoterAccount: "使用 DevMoter 帳戶登入",
+        agentPasswordLabel: "密碼",
+        agentCodeLabel: "驗證器應用程式中的驗證碼",
+        continueAgent: "登入",
+        checkingAgent: "正在驗證帳戶…",
+        agentCodeRequired: "請輸入驗證器應用程式中的 6 位數驗證碼。",
+        errAgentUnavailable: "DevMoter Security Agent 沒有回應。請使用其他登入方式，或稍後再試。",
         sessionFoot: "您的工作階段將安全地維持在此裝置的登入狀態。",
         passkey: "使用密碼金鑰繼續",
         verifyPasskey: "使用密碼金鑰驗證",
@@ -262,6 +290,7 @@
     const recovery = $("#recovery"), otherOptionsDivider = $("#otherOptionsDivider"), recoverySummary = $("#recoverySummary"), loginCard = $("#loginCard"), langSelect = $("#languageSelect");
     const device = $("#device"), userCode = $("#userCode"), verifyLink = $("#verifyLink"), copyCode = $("#copyCode"), message = $("#message");
     const recoveryForm = $("#recoveryForm"), recoveryRemote = $("#recoveryRemote"), mobileQr = $("#mobileQr");
+    const agentAccount = $("#agentAccount"), agentForm = $("#agentForm"), agentUser = $("#agentUser"), agentPassword = $("#agentPassword"), agentCode = $("#agentCode"), agentCodeRow = $("#agentCodeRow"), agentLogin = $("#agentLogin");
     const passkeyOffer = $("#passkeyOffer"), registerPasskey = $("#registerPasskey"), skipPasskey = $("#skipPasskey");
     let authStatus = null, activeFlow = "", pollTimer = 0, usernameApplied = false;
     const icons = {
@@ -341,6 +370,7 @@
       providerRoot.hidden = methods.length === 0;
       mobileQr.hidden = !mobile;
       recovery.hidden = stepUp || mobile;
+      agentAccount.hidden = stepUp || mobile || !authStatus.securityAgentSignIn;
       recoveryForm.hidden = !local;
       recoveryRemote.hidden = local;
       if (local && authStatus.localRecovery?.username && !usernameApplied) { username.value = authStatus.localRecovery.username; usernameApplied = true; }
@@ -412,6 +442,20 @@
       catch (error) { const desc = humanErrorDesc(error); setMessageKey(desc.key, desc.params, "error"); }
       finally { localLogin.disabled = false; }
     }
+    async function signInAgent() {
+      agentLogin.disabled = true; setMessageKey("checkingAgent");
+      try {
+        const body = { user: agentUser.value, password: agentPassword.value };
+        if (!agentCodeRow.hidden) body.code = agentCode.value.trim();
+        await json("/api/auth/agent/login", { method: "POST", body: JSON.stringify(body) });
+        agentPassword.value = ""; agentCode.value = ""; agentCodeRow.hidden = true; await loadStatus();
+      } catch (error) {
+        const raw = String(error?.message || "");
+        if (error?.status === 401 && raw === "mfa-required") { agentCodeRow.hidden = false; agentCode.focus(); setMessageKey("agentCodeRequired"); }
+        else if (error?.status === 503) setMessageKey("errAgentUnavailable", {}, "error");
+        else { const desc = humanErrorDesc(error); setMessageKey(desc.key, desc.params, "error"); }
+      } finally { agentLogin.disabled = false; }
+    }
     function decodeBase64url(value) { const normalized = String(value || "").replace(/-/g, "+").replace(/_/g, "/"); const raw = atob(normalized + "=".repeat((4 - normalized.length % 4) % 4)); return Uint8Array.from(raw, c => c.charCodeAt(0)); }
     function encodeBase64url(value) { const bytes = new Uint8Array(value); let raw = ""; bytes.forEach(byte => raw += String.fromCharCode(byte)); return btoa(raw).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/g, ""); }
     function credentialJSON(credential) {
@@ -474,6 +518,7 @@
       } catch { setMessageKey("copyCodeManual"); }
     });
     recoveryForm.addEventListener("submit", event => { event.preventDefault(); signInLocal(); });
+    agentForm.addEventListener("submit", event => { event.preventDefault(); signInAgent(); });
     const PASSKEY_OFFER_KEY = "devmoter-passkey-offer-skipped";
     function passkeyOfferSkipped() { try { return localStorage.getItem(PASSKEY_OFFER_KEY) === "1"; } catch { return false; } }
     function showPasskeyOffer() {

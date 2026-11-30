@@ -168,6 +168,8 @@ const externalAuth = new ExternalAuth({
   publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionTtlMs: AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
   pairedDeviceActive: id => systemFeatures.isDeviceActive(id),
+  verifySession: async session => Boolean(await securityAgentGate?.signIn.verify(session.id)),
+  endSession: async session => securityAgentGate?.signIn.logout(session.id),
   pairedDeviceMatches: async (id, req) => (await systemFeatures.authenticate(req, { optional: true }))?.id === id
 });
 const oidcAuth = new OidcAuth({
@@ -1563,6 +1565,7 @@ async function authStatus(req) {
   return { ...base, authenticated: ownerAuthenticated && !stepUp, ownerAuthenticated, stepUpRequired: stepUp,
     mode: PASSKEY_REQUIRED ? "passkey-step-up" : "normal",
     localRecovery: localRecoveryStatus(req),
+    securityAgentSignIn: Boolean(securityAgentGate?.signIn.enabled),
     mobileQrLogin: MOBILE_QR_LOGIN,
     passkeySuggested: ownerAuthenticated && !stepUp && !pk.credentialCount && passkeyRegistrableHere(req, pk) && await externalAuth.signInCount() >= 2,
     providers: {
@@ -1610,6 +1613,20 @@ async function externalAuthRoute(req, res, url) {
       }
       const result = await externalAuth.localLogin(req, payload, AUTH_CONFIG);
       await auditSignInSuccess(req, "local", "password");
+      jsonWithCookie(res, 200, { ok: true, identity: result.identity }, result.cookie); return true;
+    }
+    if (req.method === "POST" && url.pathname === "/api/auth/agent/login") {
+      if (!securityAgentGate?.signIn.enabled) throw Object.assign(new Error("DevMoter account sign-in is not configured"), { status: 404 });
+      const payload = await readJson(req, 64 * 1024);
+      const reply = await securityAgentGate.signIn.login({ user: payload?.user, password: payload?.password, code: payload?.code });
+      if (!reply.ok) {
+        if (reply.error !== "mfa-required") auditSignIn(req, "devmoter", reply.status === 429 || reply.status === 423 ? "locked" : "failure");
+        json(res, reply.status, { error: reply.error }); return true;
+      }
+      const assurance = reply.mfa ? "mfa" : "password";
+      const result = await externalAuth.createSession(req, { provider: "devmoter", subject: reply.user, login: reply.user, name: reply.user }, { assurance });
+      securityAgentGate.signIn.bind(result.session.id, reply);
+      await auditSignInSuccess(req, "devmoter", assurance);
       jsonWithCookie(res, 200, { ok: true, identity: result.identity }, result.cookie); return true;
     }
     if (req.method === "GET" && url.pathname === "/api/auth/account") {
@@ -1680,15 +1697,20 @@ async function externalAuthRoute(req, res, url) {
       const session = await requireOwner(req);
       const ownerId = session?.ownerId || await externalAuth.identities.ensureOwner();
       const result = await externalAuth.sessions.revokeById(revoke[1], { ownerId, currentToken: externalAuth.token(req) });
+      if (result) await securityAgentGate?.signIn.logout(revoke[1]);
       if (result && session?.id === revoke[1]) res.setHeader("set-cookie", [await externalAuth.logout(req), await passkeys.logout(req)]);
       json(res, 200, { ok: true, revoked: result }); return true;
     }
     if (req.method === "POST" && url.pathname === "/api/auth/sessions/revoke-others") {
       const session = await requireOwner(req);
       const ownerId = session?.ownerId || await externalAuth.identities.ensureOwner();
-      json(res, 200, { ok: true, revoked: await externalAuth.sessions.revokeOthers({ ownerId, currentToken: externalAuth.token(req) }) }); return true;
+      const revoked = await externalAuth.sessions.revokeOthers({ ownerId, currentToken: externalAuth.token(req) });
+      await securityAgentGate?.signIn.logoutExcept(session?.id);
+      json(res, 200, { ok: true, revoked }); return true;
     }
     if (req.method === "POST" && url.pathname === "/api/auth/logout") {
+      const current = await externalAuth.session(req);
+      if (current?.provider === "devmoter") await securityAgentGate?.signIn.logout(current.id);
       const cookies = [await externalAuth.logout(req), await passkeys.logout(req)];
       jsonWithCookie(res, 200, { ok: true }, cookies); return true;
     }
@@ -1738,6 +1760,8 @@ async function passkeyRoute(req, res, url) {
       return true;
     }
     if (req.method === "POST" && url.pathname === "/api/auth/passkey/logout") {
+      const current = await externalAuth.session(req);
+      if (current?.provider === "devmoter") await securityAgentGate?.signIn.logout(current.id);
       res.setHeader("set-cookie", [await externalAuth.logout(req), await passkeys.logout(req)]);
       json(res, 200, { ok: true });
       return true;

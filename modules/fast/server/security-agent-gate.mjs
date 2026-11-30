@@ -6,6 +6,7 @@
 // everything except reads (fail closed).
 
 import { readFile } from "node:fs/promises";
+import { createAgentSignIn } from "./security-agent-sign-in.mjs";
 
 const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
 const MAX_RESPONSE_CHARS = 64 * 1024;
@@ -13,8 +14,10 @@ const MAX_RESPONSE_CHARS = 64 * 1024;
 /** The principal FAST's Codex subagents present to the Security Agent. */
 export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
 
-export function createDefenseGate({ url, token, timeoutMs = 1500, fetchImpl = fetch }) {
+export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 1500, fetchImpl = fetch }) {
   return {
+    /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
+    signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
     /**
      * Base URL and API key that send a provider's requests through the
      * Agent's Secret Broker (`/v1/broker/forward/<lease>`); the key is FAST's
@@ -73,7 +76,7 @@ export async function defenseGateFromEnv(env = process.env) {
   if (!token && env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) {
     token = (await readFile(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, "utf8").catch(() => "")).trim();
   }
-  return createDefenseGate({ url, token });
+  return createDefenseGate({ url, token, signInUser: String(env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim() });
 }
 
 /** Throws a 403 error when `gate` denies `op` for `principal`; a null gate allows everything. */
