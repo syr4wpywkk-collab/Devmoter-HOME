@@ -62,7 +62,7 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
       if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
       if (url.pathname === "/v1/vault/status") return reply(200, { initialized: true, locked: false, unlocked_by_me: true, idle_ms: 900000, locks_at: 10, key_generation: 2, key_rotated_at: 5 });
-      if (url.pathname === "/v1/vault/secrets" && init.method === "GET") return reply(200, { secrets: [{ id: "sec_1", name: "openai", category: "ai_api_key", created_at: 1, expires_at: 9, revoked_at: null, expired: false, expiring_soon: true, mine: true, reads: 3, last_read_at: 4, value: "sk-leak" }, { id: "../x", name: "bad" }] });
+      if (url.pathname === "/v1/vault/secrets" && init.method === "GET") return reply(200, { secrets: [{ id: "sec_1", name: "openai", category: "ai_api_key", created_at: 1, expires_at: 9, revoked_at: null, expired: false, expiring_soon: true, mine: true, reads: 3, last_read_at: 4, value: "sk-leak" }, { id: "sec_far", name: "far", category: "password", created_at: 1, expires_at: 1e300 }, { id: "../x", name: "bad" }] });
       if (url.pathname === "/v1/vault/leases" && init.method === "GET") return reply(200, { leases: [{ id: "lease_1", secret_id: "sec_1", holder: "service:fast", purpose: "chat", destinations: ["https://api.openai.com:443"], operations: ["chat"], expires_at: 8, max_uses: 10, uses: 2, revoked_at: null, state: "active" }] });
       if (url.pathname === "/v1/vault/secrets") return reply(200, { id: "sec_2" });
       if (url.pathname === "/v1/vault/secrets/reveal") {
@@ -307,7 +307,8 @@ test("Vault data is filtered, values only come back from reveal, and inputs are 
   assert.equal(v.status, 200);
   assert.equal(JSON.stringify(v.json).includes("sk-leak"), false, "values never pass through listings");
   assert.deepEqual(v.json.status, { initialized: true, locked: false, unlockedByMe: true, locksAt: new Date(10).toISOString(), idleMs: 900000, keyGeneration: 2, keyRotatedAt: new Date(5).toISOString() });
-  assert.deepEqual((v.json.secrets as unknown[]).length, 1);
+  assert.deepEqual((v.json.secrets as unknown[]).length, 2);
+  assert.equal((v.json.secrets as { expiresAt: string }[])[1]!.expiresAt, "", "an unrepresentable date does not break the list");
   assert.equal((v.json.secrets as { expiringSoon: boolean }[])[0]!.expiringSoon, true);
   assert.deepEqual((v.json.leases as { destinations: string[] }[])[0]!.destinations, ["https://api.openai.com:443"]);
 
@@ -319,7 +320,8 @@ test("Vault data is filtered, values only come back from reveal, and inputs are 
     { name: "a\u0007", category: "ai_api_key", value: "x" },
     { name: "a", category: "nope", value: "x" },
     { name: "a", category: "password", value: "" },
-    { name: "a", category: "password", value: "x", expiresAt: -1 }
+    { name: "a", category: "password", value: "x", expiresAt: -1 },
+    { name: "a", category: "password", value: "x", expiresAt: 9e15 }
   ]) {
     const before = seen.length;
     assert.equal((await call("POST", `${P}/auth/vault/secrets`, { cookie, body: JSON.stringify(bad) })).status, 400);

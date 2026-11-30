@@ -38,7 +38,8 @@ export function parseCookies(header: string | undefined): Map<string, string> {
   return out;
 }
 
-const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) ? new Date(v).toISOString() : "");
+const MAX_DATE_MS = 8.64e15;
+const iso = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && Math.abs(v) <= MAX_DATE_MS ? new Date(v).toISOString() : "");
 const str = (v: unknown, max = 120) => (typeof v === "string" ? v.slice(0, max) : "");
 const KIND = /^[a-z_]{1,32}$/;
 const PRINCIPAL_ID = /^[A-Za-z0-9._@/*:-]{1,128}$/;
@@ -481,7 +482,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const name = typeof input.name === "string" ? input.name.trim() : "";
       const value = secretText(input.value, 3000);
       const category = typeof input.category === "string" && CATEGORIES.has(input.category) ? input.category : undefined;
-      const expires = input.expiresAt === undefined || input.expiresAt === null ? null : typeof input.expiresAt === "number" && Number.isInteger(input.expiresAt) && input.expiresAt > 0 ? input.expiresAt : undefined;
+      const expires = input.expiresAt === undefined || input.expiresAt === null ? null : typeof input.expiresAt === "number" && Number.isInteger(input.expiresAt) && input.expiresAt > 0 && input.expiresAt <= MAX_DATE_MS ? input.expiresAt : undefined;
       if (!name || name.length > 100 || /\p{Cc}/u.test(name) || !value || !category || expires === undefined) return sendJson(res, 400, { error: "invalid-request" });
       const body = JSON.stringify({ name, category, value, expires_at: expires });
       return relay(res, await agent("POST", "/v1/vault/secrets", token, body, false, device), (b) => ({ id: str(b.id, 80) }));
