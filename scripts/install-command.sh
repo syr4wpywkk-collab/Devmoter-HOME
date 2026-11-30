@@ -86,7 +86,7 @@ case "$MODE" in
 esac
 
 found="$(type -P devmoter || true)"
-if [ -n "$found" ] && [ "$found" != "$installed" ]; then
+if [ -n "$found" ] && [ "$found" != "$installed" ] && ! cmp -s "$staged" "$found"; then
   echo "PATH では先に $found が見つかるため、devmoter は HOME を起動しません。" >&2
   echo "上書きするには: sudo bash scripts/install-command.sh --system   (または $found を削除)" >&2
   exit 1

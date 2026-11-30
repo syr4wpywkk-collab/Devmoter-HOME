@@ -73,6 +73,25 @@ fast_port() {
   printf '%s' "${value:-8787}"
 }
 
+# Whether FAST is (or, when stopped, would be) listening on port $1. A running FAST is judged by
+# who actually holds the port, so config edits that FAST has not picked up yet do not matter.
+fast_uses_port() {
+  local pid pids
+  if ! systemctl --user is-active --quiet "$OLD_UNIT" 2>/dev/null; then
+    [ "$(fast_port)" = "$1" ]
+    return
+  fi
+  if ! command -v ss >/dev/null 2>&1; then
+    [ "$(fast_port)" = "$1" ]
+    return
+  fi
+  pids="$(ss -Hltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | cut -d= -f2 | sort -u)"
+  for pid in $pids; do
+    if grep -q "/$OLD_UNIT\(/\|\$\)" "/proc/$pid/cgroup" 2>/dev/null; then return 0; fi
+  done
+  return 1
+}
+
 build_fingerprint() {
   {
     local item
@@ -189,19 +208,22 @@ main() {
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
   url="http://$host:$port/"
-  if [ "$(fast_port)" = "$port" ]; then
+  local stop_fast=0
+  if fast_uses_port "$port"; then
     if systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
       systemctl --user disable --quiet "$OLD_UNIT"
       echo "旧 DevMoter FAST ($port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
     fi
     if systemctl --user is-active --quiet "$OLD_UNIT" 2>/dev/null; then
+      stop_fast=1
       echo "DevMoter FAST のターミナルから実行した場合、ここで接続が切れます。少し待ってから $url を開き直してください。"
-      # Queued in systemd, so FAST stops and HOME starts even if this terminal goes away.
-      systemctl --user stop --no-block "$OLD_UNIT"
     fi
   fi
   systemctl --user enable --quiet "$UNIT"
+  # HOME's start is queued before FAST is stopped: stopping FAST may kill this script when it runs
+  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=on-failure).
   systemctl --user restart --no-block "$UNIT"
+  if [ "$stop_fast" = 1 ]; then systemctl --user stop --no-block "$OLD_UNIT"; fi
 
   local ready=0 code
   for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
