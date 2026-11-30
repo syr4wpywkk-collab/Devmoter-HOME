@@ -464,7 +464,7 @@ pub fn revoke_blocked(paths: &AuthPaths, state: &DefenseState, now: u64) -> Resu
     Ok(revoked)
 }
 
-pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U] | mfa (enroll | confirm --code CODE | disable) --user U";
+pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U] | mfa (enroll | confirm | disable) --user U";
 
 pub fn store_path() -> std::path::PathBuf {
     crate::state_dir().join("identity.json")
@@ -487,6 +487,15 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let new_password = match sub {
         Some("init" | "passwd") => Some(crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?),
         _ => None,
+    };
+    // The confirmation code is read from stdin, never argv, where other local users could see it.
+    let confirm_code = if sub == Some("mfa") && args.get(2).map(String::as_str) == Some("confirm") {
+        eprint!("Code from the authenticator app: ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        Some(line.trim().to_string())
+    } else {
+        None
     };
     let mut guard = Some(lock(&path));
     let now = dsa_core::crypto::now_ms();
@@ -585,12 +594,12 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     });
                     store.save(&path, now)?;
                     audit(&paths, &who, "mfa_enroll", "account", Outcome::Allow, "pending");
-                    eprintln!("Add this to an authenticator app, then run `identity mfa confirm --user {user} --code CODE`:");
+                    eprintln!("Add this to an authenticator app, then run `identity mfa confirm --user {user}`:");
                     println!("{}", totp::otpauth_uri("DevMoter", &user, &secret));
                     println!("secret: {secret}");
                 }
                 Some("confirm") => {
-                    let code = flag(args, "--code").ok_or("--code is required")?;
+                    let code = confirm_code.unwrap_or_default();
                     let mut t = u.totp_pending.take().ok_or("run `identity mfa enroll` first")?;
                     let Some(step) = totp::verify(&t.secret, &code, now, None) else {
                         u.totp_pending = Some(t);

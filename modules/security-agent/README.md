@@ -90,7 +90,7 @@ before running queries and Codex tools.
 from the terminal or `DEVMOTER_IDENTITY_PASSWORD_FILE`); `passwd` changes it and ends that user's
 sessions; `users`, `sessions`, `revoke (--id ID | --user U --all)` and `activity` manage the rest.
 `identity mfa enroll --user U` prints an `otpauth://` URI for an authenticator app (RFC 6238,
-SHA-1, 6 digits, 30 s); `mfa confirm --user U --code CODE` turns it on and ends that user's
+SHA-1, 6 digits, 30 s); `mfa confirm --user U` (code read from stdin, never argv) turns it on and ends that user's
 password-only sessions; `mfa disable` turns it off. With MFA on, `login` needs `"code"` as well
 (`401 mfa-required` / `invalid-code`); a code works once, one step of clock drift is allowed, and
 wrong codes count toward the lockout.

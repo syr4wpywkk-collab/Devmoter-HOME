@@ -380,27 +380,33 @@ fn cli_enrolls_and_confirms_a_second_factor() {
     let dir = std::env::temp_dir().join(format!("dsa-id-cli-mfa-{}", dsa_core::crypto::random_id("t").unwrap()));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("pw"), PW).unwrap();
-    let run = |args: &[&str]| {
-        let o = Command::new(env!("CARGO_BIN_EXE_devmoter-security"))
+    let run_in = |args: &[&str], input: &str| {
+        use std::io::Write;
+        let mut child = Command::new(env!("CARGO_BIN_EXE_devmoter-security"))
             .arg("identity")
             .args(args)
             .env("DEVMOTER_SECURITY_DIR", dir.join("state"))
             .env("DEVMOTER_IDENTITY_PASSWORD_FILE", dir.join("pw"))
-            .output()
+            .stdin(std::process::Stdio::piped())
+            .stdout(std::process::Stdio::piped())
+            .spawn()
             .unwrap();
+        child.stdin.take().unwrap().write_all(input.as_bytes()).unwrap();
+        let o = child.wait_with_output().unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
     };
+    let run = |args: &[&str]| run_in(args, "");
     assert!(run(&["init", "--user", "owner"]).0);
     let (ok, out) = run(&["mfa", "enroll", "--user", "owner"]);
     assert!(ok && out.starts_with("otpauth://totp/DevMoter:owner?secret="), "{out}");
     let secret = out.lines().find_map(|l| l.strip_prefix("secret: ")).unwrap().to_string();
-    assert!(!run(&["mfa", "confirm", "--user", "owner", "--code", "12345"]).0);
+    assert!(!run_in(&["mfa", "confirm", "--user", "owner"], "12345\n").0);
     assert!(run(&["users"]).1.contains("mfa off"), "pending until confirmed");
     let code = dsa_core::totp::code(
         &dsa_core::totp::base32_decode(&secret).unwrap(),
         dsa_core::totp::step_at(dsa_core::crypto::now_ms()),
     );
-    assert!(run(&["mfa", "confirm", "--user", "owner", "--code", &code]).0);
+    assert!(run_in(&["mfa", "confirm", "--user", "owner"], &format!("{code}\n")).0);
     assert!(run(&["users"]).1.contains("mfa on"));
     assert!(run(&["mfa", "disable", "--user", "owner"]).0);
     assert!(run(&["users"]).1.contains("mfa off"));
