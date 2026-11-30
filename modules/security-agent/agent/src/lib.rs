@@ -11,6 +11,7 @@ pub mod permissions_api;
 pub mod posture;
 pub mod server;
 pub mod service_tokens;
+pub mod supply;
 pub mod vault_api;
 pub mod vault_cli;
 
