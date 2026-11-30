@@ -729,22 +729,27 @@ fn a_replaced_token_works_until_the_new_one_is_used_and_reuse_after_that_ends_th
         200,
         "the reply may not have arrived"
     );
-    let (_, again) = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1 + 2_000);
+    let (_, tab) = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1 + 2_000);
+    assert_eq!(
+        tab["rotated"], false,
+        "another tab rotating at the same time keeps the first reply's token: {tab}"
+    );
+    let (_, again) = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1 + 12_000);
     assert_eq!(again["rotated"], true, "{again}");
     let next = again["token"].as_str().unwrap().to_string();
     assert_eq!(
-        e.call("GET", "/v1/auth/session", Some(&lost), "", t1 + 3_000).0,
+        e.call("GET", "/v1/auth/session", Some(&lost), "", t1 + 13_000).0,
         401,
         "the lost token is dropped"
     );
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 4_000).0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 14_000).0, 200);
     assert_eq!(
-        e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 9_000).0,
+        e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 19_000).0,
         200,
         "a request already in flight"
     );
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 20_000).0, 401, "two holders");
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 21_000).0, 401, "the session is ended");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 30_000).0, 401, "two holders");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 31_000).0, 401, "the session is ended");
 }
 
 #[test]

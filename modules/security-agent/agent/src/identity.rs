@@ -9,7 +9,7 @@ use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
-use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry, REPLACED_TOKEN_RACE_MS};
 
 /// A session token older than this is replaced on the next `/v1/auth/rotate`.
 const ROTATE_AFTER_MS: u64 = 15 * 60 * 1000;
@@ -566,7 +566,11 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
         }
         ("POST", "/v1/auth/rotate") => {
             // A replaced token here means the browser never got the new one: issue it again.
-            if SessionRegistry::token_age(me, now) < ROTATE_AFTER_MS && !store.registry.is_replaced_token(token) {
+            // Within the race window it is another tab rotating at the same time instead, and
+            // issuing again would void the token that tab's reply carries.
+            let age = SessionRegistry::token_age(me, now);
+            let lost = store.registry.is_replaced_token(token) && age >= REPLACED_TOKEN_RACE_MS;
+            if age < ROTATE_AFTER_MS && !lost {
                 return (respond(200, json!({ "rotated": false })), false);
             }
             match store.registry.reissue_token(&me.id, now) {
