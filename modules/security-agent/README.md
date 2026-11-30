@@ -225,7 +225,7 @@ passkeys off (503) without affecting passwords.
   `SEMVER`/`ECOSYSTEM` ranges; severity from the GHSA rating, `MAL-` records are critical).
   The Agent never downloads it: fetch e.g. `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip`
   and `crates.io/all.zip` yourself, extract them, and run `supply osv import DIR` (replaces the
-  database, audited). `not_scanned` without a database, `stale` once it is older than 30 days.
+  database, audited; put every ecosystem's records in the one `DIR`). `not_scanned` without a database, or when an ecosystem in the inventory has no records, `stale` once it is older than 30 days.
 
 An unreadable lockfile, policy or OSV record makes the scan `failed`, never clean. `supply list` prints
 the inventory, `supply sbom [--out FILE]` writes a CycloneDX 1.5 SBOM (purl, SHA-512/SHA-256

@@ -434,7 +434,7 @@ pub fn scan(root: &Path, state: &Path, now_ms: u64) -> Vec<ScanResult> {
                 let names: Vec<&str> = uncovered.iter().map(|e| crate::osv::osv_name(e)).collect();
                 r.coverage = dsa_core::detection::Coverage::NotScanned;
                 r.note = Some(format!(
-                    "the local OSV database has no {} records; import them with `supply osv import`",
+                    "the local OSV database has no {} records; an import replaces the whole database, so import one directory holding every ecosystem's records (`supply osv import DIR`)",
                     names.join(" or ")
                 ));
             } else if stale && r.coverage == dsa_core::detection::Coverage::Scanned {
