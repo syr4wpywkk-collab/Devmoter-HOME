@@ -46,7 +46,7 @@ test("install-command writes a devmoter wrapper and replaces only DevMoter-manag
 
   const help = spawnSync(target, ["--help"], { env: box.env, encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /DevMoter HOME と Security Agent を再起動/);
+  assert.match(help.stdout, /DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動/);
 
   writeFileSync(target, "#!/bin/sh\necho mine\n");
   const refused = box.run("install-command.sh", "--user");
@@ -136,6 +136,35 @@ test("install-systemd-user adds the Security Agent unit once its binary is insta
   const refused = box.run("install-systemd-user.sh");
   assert.notEqual(refused.status, 0);
   assert.match(refused.stderr, /devmoter-security\.service was not written by DevMoter HOME/);
+});
+
+test("install-systemd-user adds the FAST, BASE and Agent units listed in DEVMOTER_HOME_MODULES", () => {
+  const box = sandbox();
+  const unitDir = path.join(box.home, ".config/systemd/user");
+  box.setEnv({ DEVMOTER_HOME_MODULES: "fast,base agent" });
+  const installed = box.run("install-systemd-user.sh");
+  assert.equal(installed.status, 0, installed.stderr);
+  for (const unit of ["fast", "base", "hermes", "agent"]) {
+    assert.match(installed.stdout, new RegExp(`devmoter-home-${unit}\\.service: installed`));
+  }
+  const home = readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8");
+  assert.match(home, /^Environment=DEVMOTER_HOME_FAST_URL=http:\/\/127\.0\.0\.1:8787$/m);
+  assert.match(home, /^Environment=DEVMOTER_HOME_BASE_URL=http:\/\/127\.0\.0\.1:8796$/m);
+  assert.match(home, /^Environment=DEVMOTER_HOME_AGENT_URL=http:\/\/127\.0\.0\.1:8650$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=POCKET_PORT=8787$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-base.service"), "utf8"), /^Environment=DEVMOTER_BASE_CONFIG=.*\/devmoter-home\/base\.config\.json$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-hermes.service"), "utf8"), /^Environment=API_SERVER_HOST=127\.0\.0\.1$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^Environment=HERMES_API_URL=http:\/\/127\.0\.0\.1:8642$/m);
+
+  box.setEnv({ DEVMOTER_HOME_MODULES: "office" });
+  const unknown = box.run("install-systemd-user.sh");
+  assert.notEqual(unknown.status, 0);
+  assert.match(unknown.stderr, /unknown module office/);
+  box.setEnv({ DEVMOTER_HOME_MODULES: "fast", DEVMOTER_BASE_PORT: "8787" });
+  assert.match(box.run("install-systemd-user.sh").stderr, /must differ/);
+  box.setEnv({});
+  assert.equal(box.run("install-systemd-user.sh").status, 0);
+  assert.doesNotMatch(readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8"), /FAST_URL/);
 });
 
 test("build-security-agent reports a missing build and refuses to install Rust when told not to", () => {

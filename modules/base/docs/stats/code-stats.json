@@ -3,10 +3,10 @@
   "summary": {
     "own": {
       "files": 31,
-      "lines": 4407,
+      "lines": 4409,
       "blank": 384,
-      "comment": 545,
-      "code": 3478
+      "comment": 546,
+      "code": 3479
     },
     "tests": {
       "files": 23,
@@ -38,28 +38,28 @@
     },
     "total": {
       "files": 30792,
-      "lines": 9883119,
+      "lines": 9883121,
       "blank": 1124857,
-      "comment": 1088011,
-      "code": 7670251
+      "comment": 1088012,
+      "code": 7670252
     }
   },
   "categories": {
     "own": {
       "total": {
         "files": 31,
-        "lines": 4407,
+        "lines": 4409,
         "blank": 384,
-        "comment": 545,
-        "code": 3478
+        "comment": 546,
+        "code": 3479
       },
       "languages": {
         "TypeScript": {
           "files": 25,
-          "lines": 4221,
+          "lines": 4223,
           "blank": 373,
-          "comment": 504,
-          "code": 3344
+          "comment": 505,
+          "code": 3345
         },
         "Shell": {
           "files": 5,

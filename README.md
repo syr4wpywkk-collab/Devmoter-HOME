@@ -84,6 +84,24 @@ devmoter security identity init --user NAME       # first account (prompts for a
 tailscale serve --bg http://127.0.0.1:8788        # https://your-pc.your-tailnet.ts.net/ → HOME
 ```
 
+### Modules started with HOME
+
+`devmoter` also prepares and starts FAST, BASE and Agent (`scripts/setup-modules.sh`, which reinstalls
+or rebuilds a module only when its lockfile or sources changed). A module that cannot be prepared is
+skipped with a message; HOME still starts. Office and Math Engine are libraries, not services: Office's
+engines are built into FAST, so they run inside FAST.
+
+| Unit | Port | What it runs |
+|---|---|---|
+| `devmoter-home-fast.service` | 8787 | `modules/fast` (needs `opencode` and `codex`: `npm i -g --prefix ~/.npm-global opencode-ai @openai/codex`). Replaces the old `devmoter-fast.service`. |
+| `devmoter-home-base.service` | 8796 | `modules/base` with the SQLite engine; config `~/.config/devmoter-home/base.config.json`, data in `~/.local/share/devmoter-home/base/`. |
+| `devmoter-home-hermes.service` | 8642 | Hermes API server from `modules/devagent` (`setup-hermes.sh --runtime-only`, about 2.3 GB; skipped below 3 GB free). |
+| `devmoter-home-agent.service` | 8650 | `apps/agent` control plane, talking to Hermes with a random key in `~/.config/devmoter-home/{hermes,agent}.env`. |
+
+All bind to 127.0.0.1, and HOME's `DEVMOTER_HOME_{FAST,BASE,AGENT}_URL` point at them. Choose modules
+with `DEVMOTER_HOME_MODULES=fast,base` (or `none`) in `~/.config/devmoter-home/env`;
+`devmoter logs fast|base|agent` shows one module's log.
+
 ## Layout
 
 ```
