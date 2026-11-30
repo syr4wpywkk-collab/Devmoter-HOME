@@ -92,15 +92,15 @@ apps/home/              HOME application (React 19 + TypeScript + Vite)
   server/               loopback-only Node server and read-only API
   recovery.html         standalone recovery guidance (no JS, no login)
   test/                 node:test suites
-packages/contracts/     shared types between server and UI (module states, overview, security posture)
-packages/module-registry/  ModuleDefinition / ModuleRegistry and the six built-in modules
+packages/contracts/     shared types plus the module integration wire contracts/schemas
+packages/module-registry/  ModuleDefinition / ModuleRegistry, active modules and dependency validation
 packages/ui/            local icon set and small UI primitives
 modules/                imported product sources (not built or bundled by HOME)
 ```
 
 ## Module Registry
 
-Each module is a `ModuleDefinition` (`packages/module-registry/src/types.ts`): id, nav section, icon, localized description, directory, kind (`service` / `library` / `sources-only`), optional version source, optional loopback health probe, manual start hint and capabilities (`available` or `planned`). Adding a module means appending one definition to `builtinModules`; the launcher, navigation, command palette and module page pick it up without layout changes. The registry rejects duplicate ids, nav sections, unsafe directories, health paths and env names.
+Each module is a `ModuleDefinition` (`packages/module-registry/src/types.ts`): id, nav section, icon, localized description, directory, kind (`service` / `library` / `sources-only`), optional version source, optional loopback health probe, manual start hint, capabilities (`available` or `planned`) and runtime dependencies. Adding an active module means appending one definition to `builtinModules`; the launcher, navigation, command palette and module page pick it up without layout changes. The registry rejects duplicate ids, nav sections, unsafe directories, health paths, invalid dependency graphs and unavailable dependency capabilities. The cross-module wire contract and module-owner adoption procedure live in `packages/contracts/INTEGRATION.md`.
 
 Module states come from facts, never from guesses:
 

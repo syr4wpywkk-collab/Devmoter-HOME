@@ -1,6 +1,6 @@
-import type { LocalizedText, ModuleId, ModuleKind, NavSection } from "@devmoter/contracts";
+import type { LocalizedText, ModuleDependency, ModuleId, ModuleKind, NavSection } from "@devmoter/contracts";
 
-export type ModuleIconName = "code" | "agent" | "database" | "document" | "sigma" | "shield";
+export type ModuleIconName = "code" | "agent" | "database" | "document" | "sigma" | "shield" | "archive";
 
 /** Where HOME reads a module's version from, relative to the module directory. */
 export type VersionSource =
@@ -41,5 +41,7 @@ export interface ModuleDefinition {
   /** How to start the module by hand, shown as guidance only. HOME never runs it. */
   startHint?: { cwd: string; command: string };
   capabilities: readonly ModuleCapability[];
+  /** Runtime dependencies on other registered modules. Build-time/vendored upstream code is not a runtime dependency. */
+  dependencies?: readonly ModuleDependency[];
   order: number;
 }

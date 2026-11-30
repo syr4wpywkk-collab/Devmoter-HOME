@@ -24,6 +24,11 @@ export const fastModule: ModuleDefinition = {
     { id: "ai-sessions", label: { ja: "AI セッション", en: "AI sessions" }, status: "available" },
     { id: "office", label: { ja: "Office 連携（一部）", en: "Office integration (partial)" }, status: "planned" }
   ],
+  // FAST's security gate/sign-in is opt-in; without the Security Agent URL it behaves as before.
+  dependencies: [
+    { module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["countermeasures", "secrets", "logins"], reason: "optional sign-in, defense gate and Secret Broker" },
+    { module: "base", version: "^0.1.0", optional: true, capabilities: ["rest-api"], reason: "optional sign-in history storage" }
+  ],
   order: 10
 };
 
@@ -51,6 +56,10 @@ export const devagentModule: ModuleDefinition = {
     { id: "approvals", label: { ja: "承認とポリシー", en: "Approvals and policy" }, status: "available" },
     { id: "automations", label: { ja: "自動化", en: "Automations" }, status: "planned" }
   ],
+  // The control plane can ask the Security Agent to approve sensitive Hermes operations.
+  dependencies: [
+    { module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["secrets", "countermeasures"], reason: "optional Secret Broker and fail-closed defense checks" }
+  ],
   order: 20
 };
 
@@ -75,6 +84,10 @@ export const baseModule: ModuleDefinition = {
     { id: "rest-api", label: { ja: "統合 REST API", en: "Unified REST API" }, status: "available" },
     { id: "admin-ui", label: { ja: "管理 UI", en: "Admin UI" }, status: "planned" }
   ],
+  // BASE's defense gate is opt-in; without the Security Agent URL it behaves as before.
+  dependencies: [
+    { module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["countermeasures"], reason: "optional defense gate for database mutations" }
+  ],
   order: 30
 };
 
@@ -93,6 +106,7 @@ export const officeModule: ModuleDefinition = {
   capabilities: [
     { id: "pptx", label: { ja: "PPTX 生成・編集", en: "PPTX generation and editing" }, status: "available" },
     { id: "pdf", label: { ja: "PDF 操作", en: "PDF manipulation" }, status: "available" },
+    { id: "xlsx", label: { ja: "XLSX 読み書き", en: "XLSX reading and writing" }, status: "available" },
     { id: "editor", label: { ja: "HOME からの文書作成", en: "Document authoring from HOME" }, status: "planned" }
   ],
   order: 40
@@ -134,12 +148,40 @@ export const securityAgentModule: ModuleDefinition = {
   capabilities: [
     { id: "permissions", label: { ja: "権限管理（Security Core）", en: "Permission management (Security Core)" }, status: "available" },
     { id: "recovery", label: { ja: "独立復旧 CLI", en: "Independent recovery CLI" }, status: "available" },
-    { id: "secrets", label: { ja: "パスワード・機密情報管理", en: "Password and secret management" }, status: "planned" },
-    { id: "logins", label: { ja: "ログイン情報管理", en: "Login management" }, status: "planned" },
+    { id: "secrets", label: { ja: "パスワード・機密情報管理", en: "Password and secret management" }, status: "available" },
+    { id: "logins", label: { ja: "ログイン情報管理", en: "Login management" }, status: "available" },
     { id: "detection", label: { ja: "インシデント発見（ローカルスキャン）", en: "Incident detection (local scans)" }, status: "available" },
-    { id: "countermeasures", label: { ja: "カウンター機構", en: "Countermeasures" }, status: "planned" }
+    { id: "countermeasures", label: { ja: "カウンター機構", en: "Countermeasures" }, status: "available" }
   ],
   order: 60
+};
+
+/**
+ * Wrapper is part of the module catalog but is not yet in builtinModules: its
+ * service has no integration health endpoint yet, and HOME navigation ownership
+ * belongs to the HOME UI/API tracks. It can be registered explicitly after those
+ * integration seams land; until then this definition is the shared identifier,
+ * capability and dependency inventory rather than a claim of HOME integration.
+ */
+export const wrapperModule: ModuleDefinition = {
+  id: "wrapper",
+  name: "DevMoter Wrapper",
+  nav: "projects",
+  icon: "archive",
+  description: {
+    ja: "既存の Web サービスや OpenAPI からローカルアプリを生成・検査・実行する Wrapper。",
+    en: "Generates, scans and runs local apps from existing web services or OpenAPI descriptions."
+  },
+  directory: "modules/wrapper",
+  kind: "service",
+  versionSource: { type: "package-json", file: "package.json" },
+  startHint: { cwd: "modules/wrapper", command: "npm ci && npm start" },
+  capabilities: [
+    { id: "app-generation", label: { ja: "アプリ生成（PWA / API Native）", en: "App generation (PWA / API Native)" }, status: "available" },
+    { id: "local-runtime", label: { ja: "隔離されたローカル実行", en: "Isolated local runtime" }, status: "available" },
+    { id: "binary-builds", label: { ja: "署名済みバイナリビルド", en: "Signed binary builds" }, status: "planned" }
+  ],
+  order: 70
 };
 
 export const builtinModules: readonly ModuleDefinition[] = [
@@ -150,3 +192,6 @@ export const builtinModules: readonly ModuleDefinition[] = [
   mathEngineModule,
   securityAgentModule
 ];
+
+/** Full product-module catalog, including definitions not yet active in HOME's navigation registry. */
+export const catalogModules: readonly ModuleDefinition[] = [...builtinModules, wrapperModule];
