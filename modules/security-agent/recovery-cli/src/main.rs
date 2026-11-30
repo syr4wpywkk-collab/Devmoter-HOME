@@ -412,7 +412,9 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
         sources.to_vec()
     };
     paths.dedup();
-    let stage = ctx.dir.join("staging").join(at.to_string());
+    // A fixed path keeps every snapshot's path set the same, so retention groups them together.
+    let stage = ctx.dir.join("staging").join("databases");
+    let _ = std::fs::remove_dir_all(&stage);
     let outcome = (|| {
         if !sqlite.is_empty() || !postgres.is_empty() {
             stage_databases(&stage, sqlite, postgres)?;
@@ -552,7 +554,7 @@ fn backup_forget(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         keep.push(f.to_string());
         keep.push(v);
     }
-    let mut a: Vec<&str> = vec!["forget", "--filter-tags", "devmoter"];
+    let mut a: Vec<&str> = vec!["forget", "--filter-tags", "devmoter", "--group-by", "host"];
     a.extend(keep.iter().map(String::as_str));
     if !has(args, "--apply") {
         a.push("--dry-run");
