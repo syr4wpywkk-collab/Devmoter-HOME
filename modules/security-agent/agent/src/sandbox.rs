@@ -336,28 +336,46 @@ fn record(ctx: &Ctx, rec: &RunRecord) -> Result<(), String> {
         s.runs.retain(|r| r.id != rec.id);
         s.runs.insert(0, rec.clone());
         // An evicted run can no longer be committed or rolled back by id, so
-        // its stage and backups go with it.
-        for old in s.runs.drain(MAX_RUNS.min(s.runs.len())..) {
+        // its stage and backups go with it, once the history no longer lists it.
+        let evicted: Vec<RunRecord> = s.runs.drain(MAX_RUNS.min(s.runs.len())..).collect();
+        save(&ctx.state, &s)?;
+        for old in evicted {
             let _ = std::fs::remove_dir_all(ctx.staging_root.join(&old.id));
         }
-        save(&ctx.state, &s)
+        Ok(())
     })
 }
 
-/// Detects edits to a host tree: paths, types, sizes, modes, mtimes and link targets.
+/// Content fingerprint of a tree as `copy_tree` copies it: paths, modes,
+/// file bytes and link targets (not mtimes, which copying changes).
 pub fn fingerprint(root: &Path) -> std::io::Result<String> {
     use std::hash::{Hash, Hasher};
+    use std::io::Read;
     use std::os::unix::fs::MetadataExt;
     fn walk(root: &Path, p: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> std::io::Result<()> {
         let m = std::fs::symlink_metadata(p)?;
+        let t = m.file_type();
+        if !(t.is_symlink() || t.is_dir() || t.is_file()) {
+            return Ok(());
+        }
         p.strip_prefix(root).unwrap_or(p).hash(h);
-        (m.mode(), m.len(), m.mtime(), m.mtime_nsec()).hash(h);
-        if m.file_type().is_symlink() {
+        if t.is_symlink() {
             std::fs::read_link(p)?.hash(h);
-        } else if m.is_dir() {
+        } else if t.is_file() {
+            (m.mode(), m.len()).hash(h);
+            let mut f = std::fs::File::open(p)?;
+            let mut buf = [0u8; 64 * 1024];
+            loop {
+                let n = f.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                h.write(&buf[..n]);
+            }
+        } else {
+            m.mode().hash(h);
             let mut names: Vec<_> = std::fs::read_dir(p)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
             names.sort();
-            names.len().hash(h);
             for n in names {
                 walk(root, &p.join(n), h)?;
             }
@@ -614,6 +632,9 @@ fn clear_dir(dir: &Path) -> std::io::Result<()> {
 }
 
 fn replace_contents(dir: &Path, with: &Path) -> std::io::Result<()> {
+    if !std::fs::symlink_metadata(with)?.is_dir() {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "replacement is not a directory"));
+    }
     clear_dir(dir)?;
     for e in std::fs::read_dir(with)? {
         let e = e?;
@@ -649,7 +670,15 @@ pub fn commit(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
         for n in 0..rec.staged.len() {
             let backup = run_dir.join("backup").join(n.to_string());
             let host = PathBuf::from(&rec.staged[n].host);
-            let res = match copy_tree(&host, &backup) {
+            let backed_up = copy_tree(&host, &backup).and_then(|_| {
+                // The backup must hold exactly the host as checked, or an edit
+                // made while copying would be lost.
+                match fingerprint(&backup)? == rec.staged[n].host_fingerprint.clone().unwrap_or_default() {
+                    true => Ok(()),
+                    false => Err(std::io::Error::other("host changed during commit")),
+                }
+            });
+            let res = match backed_up {
                 // The host was not touched, so only earlier mounts are restored.
                 Err(e) => Err((e, n)),
                 Ok(()) => {
@@ -702,17 +731,24 @@ pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
             }
             Staging::Committed => {
                 mutation_allowed(ctx)?;
+                // Mounts already matching their backup were restored by an
+                // interrupted earlier rollback; the rest must be as committed.
+                let mut pending = vec![];
                 for m in &rec.staged {
-                    let now = fingerprint(Path::new(&m.host)).map_err(|e| format!("{}: {e}", m.host))?;
+                    let b = m.backup.as_deref().ok_or("commit has no backup")?;
+                    let fp = |p: &str| fingerprint(Path::new(p)).map_err(|e| format!("{p}: {e}"));
+                    let now = fp(&m.host)?;
+                    if now == fp(b)? {
+                        continue;
+                    }
                     if m.committed_fingerprint.as_deref() != Some(now.as_str()) {
                         return Err(format!("{} changed since run {id} was committed; refusing to overwrite it", m.host));
                     }
-                    m.backup.as_ref().ok_or("commit has no backup")?;
+                    pending.push((m.host.as_str(), b));
                 }
                 ctx.audit("sandbox.rollback", id, AuditOutcome::Allow, "from Committed")?;
-                for m in &rec.staged {
-                    let b = m.backup.as_deref().unwrap_or_default();
-                    replace_contents(Path::new(&m.host), Path::new(b)).map_err(|e| format!("restore {} failed: {e}", m.host))?;
+                for (host, b) in pending {
+                    replace_contents(Path::new(host), Path::new(b)).map_err(|e| format!("restore {host} failed: {e}"))?;
                 }
             }
             other => return Err(format!("run {id} cannot be rolled back ({other:?})")),

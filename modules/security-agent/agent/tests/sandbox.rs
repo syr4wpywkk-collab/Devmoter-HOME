@@ -323,3 +323,37 @@ fn evicted_runs_lose_their_stage() {
     }
     assert!(!c.staging_root.join(&first.record.id).exists());
 }
+
+#[test]
+fn stacked_commits_roll_back_in_order() {
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("stacked");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("f"), "a").unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let p = policy(vec![rw(&proj, "/work")]);
+    let one = sandbox::run(&c, &p, &sh("echo b > f"), None).unwrap();
+    sandbox::commit(&c, &one.record.id).unwrap();
+    let two = sandbox::run(&c, &p, &sh("echo c > f"), None).unwrap();
+    sandbox::commit(&c, &two.record.id).unwrap();
+    sandbox::rollback(&c, &two.record.id).unwrap();
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "b\n");
+    sandbox::rollback(&c, &one.record.id).unwrap();
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "a");
+}
+
+#[test]
+fn same_size_same_mtime_edit_is_detected() {
+    let root = tmp("fp");
+    std::fs::write(root.join("f"), "aaaa").unwrap();
+    let f = std::fs::File::options().write(true).open(root.join("f")).unwrap();
+    let t = f.metadata().unwrap().modified().unwrap();
+    let before = sandbox::fingerprint(&root).unwrap();
+    std::fs::write(root.join("f"), "bbbb").unwrap();
+    f.set_modified(t).unwrap();
+    assert_ne!(before, sandbox::fingerprint(&root).unwrap());
+}
