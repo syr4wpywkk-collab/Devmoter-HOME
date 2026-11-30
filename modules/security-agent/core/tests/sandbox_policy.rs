@@ -168,7 +168,9 @@ fn bubblewrap_plan_unshares_everything_and_applies_rlimits() {
 fn container_plans_drop_privileges_and_never_pass_the_socket() {
     let g = policy().plan(Backend::Gvisor, &cmd()).unwrap();
     assert!(g.contains(&"--runtime=runsc".to_string()));
-    let d = policy().plan(Backend::RootlessDocker, &cmd()).unwrap();
+    let docker_ok = SandboxPolicy { acceptable: vec![Backend::RootlessDocker], ..policy() };
+    let d = docker_ok.plan(Backend::RootlessDocker, &cmd()).unwrap();
+    assert_eq!(policy().plan(Backend::RootlessDocker, &cmd()), Err(PolicyError::BackendNotAcceptable(Backend::RootlessDocker)));
     assert!(!d.iter().any(|x| x.starts_with("--runtime")));
     for a in [&g, &d] {
         for f in [

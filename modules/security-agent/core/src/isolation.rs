@@ -140,6 +140,7 @@ pub enum PolicyError {
     NoBackend,
     /// None of the acceptable backends is usable here; nothing runs.
     Unavailable,
+    BackendNotAcceptable(Backend),
     /// `allowlist` needs an egress proxy, which the sandbox does not have yet.
     NetworkModeUnsupported(NetworkMode),
     ForbiddenMount(String),
@@ -157,6 +158,7 @@ impl std::fmt::Display for PolicyError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::NoBackend => f.write_str("no acceptable sandbox backend listed"),
+            Self::BackendNotAcceptable(b) => write!(f, "backend {b:?} is not acceptable for this policy"),
             Self::Unavailable => f.write_str("no acceptable sandbox backend is available; refusing to run on the host"),
             Self::NetworkModeUnsupported(m) => write!(f, "network mode {m:?} is not supported by the sandbox"),
             Self::ForbiddenMount(m) => write!(f, "mount {m} is forbidden"),
@@ -306,6 +308,9 @@ impl SandboxPolicy {
     /// `runsc` runtime registered for `Gvisor`.
     pub fn plan(&self, backend: Backend, command: &[String]) -> Result<Vec<String>, PolicyError> {
         self.validate()?;
+        if !self.acceptable.contains(&backend) {
+            return Err(PolicyError::BackendNotAcceptable(backend));
+        }
         if command.is_empty() || command[0].is_empty() {
             return Err(PolicyError::EmptyCommand);
         }
