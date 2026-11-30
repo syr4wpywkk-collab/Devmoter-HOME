@@ -188,8 +188,23 @@ fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, 
     }
 }
 
-fn blocked(defense: &Path, who: &Principal) -> bool {
-    !DefenseState::load(defense).check(who, DefendedOp::Read).allowed
+#[derive(PartialEq)]
+enum Defense {
+    Allowed,
+    Blocked,
+    /// `defense.json` is unreadable: refuse, but keep sessions so a repaired file restores them.
+    Unavailable,
+}
+
+fn defense(path: &Path, who: &Principal) -> Defense {
+    let state = DefenseState::load(path);
+    if state.fail_closed {
+        Defense::Unavailable
+    } else if state.check(who, DefendedOp::Read).allowed {
+        Defense::Allowed
+    } else {
+        Defense::Blocked
+    }
 }
 
 /// Handles `/v1/auth/*` once the caller presented the agent API token.
@@ -216,9 +231,20 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             };
             let previous = store.registry.peek(token).map(|s| s.last_seen);
             let session = match store.registry.validate(token, Domain::Normal, now) {
-                Ok(s) if !blocked(paths.defense, &s.principal) && store.users.contains_key(&s.principal.id) => s,
+                Ok(s) if store.users.contains_key(&s.principal.id) => s,
                 _ => return err(401, "session-invalid"),
             };
+            match defense(paths.defense, &session.principal) {
+                Defense::Allowed => {}
+                Defense::Unavailable => return err(503, "defense-unavailable"),
+                Defense::Blocked => {
+                    // A countermeasure ends the session for good; lifting it must not revive a leaked token.
+                    store.registry.revoke(&session.id, now);
+                    let _ = store.save(paths.store, now);
+                    audit(paths, &session.principal, "revoke", &session.id, Outcome::Deny, "blocked_by_countermeasure");
+                    return err(401, "session-invalid");
+                }
+            }
             let touched = previous.is_some_and(|p| now.saturating_sub(p) >= TOUCH_EVERY_MS);
             let r = authed(paths, &mut store, &session, m, p, &body, now);
             if (touched || r.1) && store.save(paths.store, now).is_err() {
@@ -252,7 +278,12 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
         return err(401, "invalid-credentials");
     }
-    if blocked(paths.defense, &who) {
+    let d = defense(paths.defense, &who);
+    if d == Defense::Unavailable {
+        audit(paths, &who, "login", "session", Outcome::Deny, "defense_unavailable");
+        return err(503, "defense-unavailable");
+    }
+    if d == Defense::Blocked {
         store.registry.record(who.clone(), AuthMethod::Password, "login_blocked", None, now);
         let _ = store.save(paths.store, now);
         audit(paths, &who, "login", "session", Outcome::Deny, "blocked_by_countermeasure");
