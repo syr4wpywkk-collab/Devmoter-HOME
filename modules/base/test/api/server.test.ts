@@ -421,3 +421,49 @@ test('Security Agent countermeasures gate queries and commands before they reach
     await stopApiServer(server, 100);
   }
 });
+
+test('read-only PostgreSQL is checked as a mutation, and a caller gone while the agent answers is not run', async () => {
+  const asked: string[] = [];
+  let answer: (() => void) | undefined;
+  const defense: DefenseGate = {
+    async check(_principal, op) {
+      asked.push(op);
+      if (asked.length === 2) await new Promise<void>((resolve) => (answer = resolve));
+      return { allowed: true, reason: 'ok' };
+    },
+  };
+  const ran: string[] = [];
+  const adapter = fakeAdapter(async (sql) => {
+    ran.push(sql);
+    return [{ ok: 1 }];
+  });
+  const pg: SqlAdapter = { ...adapter, engine: 'postgresql' };
+  const server = createApiServer({
+    databases: [
+      { name: 'pg', engine: 'postgresql', readOnly: true, adapter: pg },
+      { name: 'app', engine: 'sqlite', readOnly: false, adapter },
+    ],
+    logger: createLogger({ level: 'silent' }),
+    defense,
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as AddressInfo).port;
+  try {
+    assert.equal((await call(port, 'POST', '/v1/databases/pg/query', json({ sql: 'SELECT 1' }))).status, 200);
+    assert.deepEqual(asked, ['mutation']);
+
+    const { headers, body } = json({ sql: 'DELETE FROM t' });
+    const request = http.request({ host: '127.0.0.1', port, method: 'POST', path: '/v1/databases/app/query', headers });
+    request.on('error', () => {});
+    request.end(body);
+    for (let waited = 0; answer === undefined && waited < 2000; waited += 10) await new Promise((resolve) => setTimeout(resolve, 10));
+    request.destroy();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    answer?.();
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.deepEqual(ran, ['SELECT 1']);
+  } finally {
+    await stopApiServer(server, 100);
+  }
+});
+

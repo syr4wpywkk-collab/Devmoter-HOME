@@ -42,7 +42,8 @@ export interface ApiOptions {
   audit?: AuditLog;
   /**
    * When set, queries and commands are refused while a Security Agent countermeasure blocks them.
-   * Read-only databases are checked as reads, writable ones as mutations.
+   * Read-only SQLite, DuckDB and Valkey databases are checked as reads; everything else (PostgreSQL's
+   * readOnly can be undone from SQL) as mutations.
    */
   defense?: DefenseGate;
 }
@@ -241,11 +242,15 @@ export function createApiServer(options: ApiOptions): http.Server {
         throw new HttpError(400, 'unsupported_operation', `${database.engine} databases do not support /${operation}; use /v1/databases/${database.name}/${instead}`);
       }
       if (options.defense) {
-        const decision = await options.defense.check(DEFENSE_PRINCIPAL, database.readOnly ? 'read' : 'mutation');
+        // PostgreSQL's readOnly can be undone from SQL (docs/api/v1.md), so it is not a read.
+        const reads = database.readOnly && database.engine !== 'postgresql';
+        const decision = await options.defense.check(DEFENSE_PRINCIPAL, reads ? 'read' : 'mutation');
         if (!decision.allowed) {
           log.defense = 'denied';
           throw new HttpError(403, 'blocked_by_security_agent', `the DevMoter Security Agent blocked this operation: ${decision.reason}`);
         }
+        // The close listener below is not registered yet: a caller gone while the agent answered must not run.
+        if (response.destroyed || request.socket.destroyed) throw new HttpError(499, 'cancelled', 'the request was cancelled');
       }
       if (runningQueries >= maxConcurrentQueries) {
         throw new HttpError(429, 'too_many_requests', 'too many queries are running; try again shortly', { 'Retry-After': '1' });
