@@ -54,11 +54,35 @@ bash scripts/install-command.sh   # installs the `devmoter` command (replaces an
 devmoter                          # backup → latest main → npm ci/build if needed → restart
 ```
 
-`devmoter` installs and restarts the `devmoter-home.service` user unit on `127.0.0.1:8788`
-(it stops and disables `devmoter-fast.service` only when FAST uses the same port). Settings live in
-`~/.config/devmoter-home/env` (`KEY=value`); the installer writes this PC's Tailscale name there as a
-commented-out `DEVMOTER_HOME_ALLOWED_HOSTS` line. Uncommenting it lets every tailnet device reach HOME
-through Tailscale Serve, so set `DEVMOTER_HOME_AUTH=required` first. Run `devmoter` again after editing. Other subcommands: `devmoter status`, `devmoter logs`, `devmoter stop`.
+`devmoter` installs and restarts two user units: `devmoter-security.service` (the Security Agent,
+`devmoter-security serve` on `127.0.0.1:8795`) and `devmoter-home.service` (HOME on `127.0.0.1:8788`,
+with `DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:8795`). It stops and disables `devmoter-fast.service`
+only when FAST uses the same port.
+
+The Security Agent is built from `modules/security-agent` by `scripts/build-security-agent.sh` only when
+its sources change. It uses `cargo` from PATH or `~/.cargo/bin`; without one it installs Rust with
+rustup (`--profile minimal`, checksum-verified, about 700 MB in `~/.rustup` and `~/.cargo`; set
+`DEVMOTER_INSTALL_RUST=0` to refuse). The binaries go to `~/.local/share/devmoter-home/bin`, and the
+build directory (about 250 MB, needs 1.5 GB free) is deleted afterwards. A C compiler is needed
+(`sudo apt-get install -y build-essential`). `DEVMOTER_SECURITY_AGENT=off` skips it.
+
+Settings live in `~/.config/devmoter-home/env` (`KEY=value`); the installer writes this PC's Tailscale
+name there as commented-out lines. `devmoter` refuses `DEVMOTER_HOME_ALLOWED_HOSTS` without
+`DEVMOTER_HOME_AUTH=required`, and `required` without the Security Agent. Run `devmoter` again after
+editing. Other subcommands: `devmoter status`, `devmoter logs`, `devmoter stop`,
+`devmoter security …` (agent CLI with the same settings) and `devmoter recovery …`.
+
+Sign-in over Tailscale:
+
+```bash
+cat >> ~/.config/devmoter-home/env <<'ENV'
+DEVMOTER_HOME_AUTH=required
+DEVMOTER_HOME_ALLOWED_HOSTS=your-pc.your-tailnet.ts.net
+ENV
+devmoter                                          # builds + starts the Security Agent, then HOME
+devmoter security identity init --user NAME       # first account (prompts for a password)
+tailscale serve --bg http://127.0.0.1:8788        # https://your-pc.your-tailnet.ts.net/ → HOME
+```
 
 ## Layout
 

@@ -91,4 +91,4 @@ if [ -n "$found" ] && [ "$found" != "$installed" ] && ! cmp -s "$staged" "$found
   echo "上書きするには: sudo bash scripts/install-command.sh --system   (または $found を削除)" >&2
   exit 1
 fi
-echo "使い方: devmoter   (退避 → 最新 main → 再ビルド → DevMoter HOME を再起動)"
+echo "使い方: devmoter   (退避 → 最新 main → 再ビルド → Security Agent と DevMoter HOME を再起動)"
