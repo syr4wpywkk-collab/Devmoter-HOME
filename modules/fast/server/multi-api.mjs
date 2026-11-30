@@ -129,7 +129,7 @@ export const MULTI_API_PRESETS = [
 ];
 
 function isLoopback(hostname) {
-  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1";
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
 }
 
 function normalizeBaseUrl(value) {
