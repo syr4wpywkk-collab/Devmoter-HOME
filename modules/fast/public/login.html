@@ -91,6 +91,14 @@
         <p data-i18n="passkeyOfferPrompt">Sign in faster next time with a Passkey on this device.</p>
         <div class="device-actions"><button id="registerPasskey" class="primary" type="button" data-i18n="registerPasskey">Register Passkey</button><button id="skipPasskey" class="copy" type="button" data-i18n="notNow">Not now</button></div>
       </div>
+      <details id="agentAccount" hidden><summary data-i18n="useDevmoterAccount">Sign in with your DevMoter account</summary>
+        <form id="agentForm" method="post">
+          <label for="agentUser" data-i18n="usernameLabel">Username</label><input id="agentUser" name="user" autocomplete="username" />
+          <label for="agentPassword" data-i18n="agentPasswordLabel">Password</label><input id="agentPassword" name="password" type="password" autocomplete="current-password" />
+          <div id="agentCodeRow" hidden><label for="agentCode" data-i18n="agentCodeLabel">Code from your authenticator app</label><input id="agentCode" name="code" inputmode="numeric" autocomplete="one-time-code" maxlength="6" pattern="[0-9]{6}" /></div>
+          <button id="agentLogin" class="recovery" type="submit" data-i18n="continueAgent">Sign in</button>
+        </form>
+      </details>
       <details id="recovery"><summary id="recoverySummary" data-i18n="useLocalRecovery">Can't sign in?</summary>
         <form id="recoveryForm" method="post">
           <label for="username" data-i18n="usernameLabel">Username</label><input id="username" name="username" autocomplete="username" value="devmoter" />
