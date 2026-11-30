@@ -310,3 +310,57 @@ fn bundled_ast_grep_rules_match_fixture_when_tool_present() {
     assert_eq!(lines, expected);
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn check_api_reflects_defense_state() {
+    use dsa_core::countermeasures::Countermeasure;
+    use dsa_core::defense::{ActiveMeasure, DefenseState};
+    use dsa_core::model::{Principal, PrincipalKind};
+    let dir = std::env::temp_dir().join(format!("dsa-check-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("defense.json");
+    let token = "c".repeat(32);
+    let auth = format!("Bearer {token}");
+    let body = || "{}".to_string();
+    let q = |p: &std::path::Path, query: &str| {
+        let path = format!("/v1/check?{query}");
+        let check = |q: &str| server::check_from(p, q);
+        server::route_with("GET", &path, Some("127.0.0.1"), Some(&auth), &token, &body, &check)
+    };
+    // Missing state: nothing applied, everything allowed.
+    let r = q(&path, "principal=agent:devv&op=mutation");
+    assert_eq!(r.status, 200, "{}", r.body);
+    assert!(r.body.contains(r#""allowed":true"#));
+    // Unauthenticated callers learn nothing.
+    let check = |q: &str| server::check_from(&path, q);
+    assert_eq!(
+        server::route_with("GET", "/v1/check?principal=agent:devv&op=read", Some("127.0.0.1"), None, &token, &body, &check).status,
+        401
+    );
+    // Bad parameters are rejected, not allowed.
+    assert_eq!(q(&path, "principal=devv&op=read").status, 400);
+    assert_eq!(q(&path, "principal=agent:devv&op=format_disk").status, 400);
+    assert_eq!(q(&path, "op=read").status, 400);
+    // An applied measure is picked up without restarting the server.
+    let mut st = DefenseState::default();
+    st.active.push(ActiveMeasure {
+        id: "cm-1".into(),
+        measure: Countermeasure::StopAgent,
+        target: Some(Principal::new(PrincipalKind::Agent, "devv")),
+        incident_id: "inc-1".into(),
+        requested_by: Principal::new(PrincipalKind::User, "owner"),
+        approved_by: None,
+        emergency: false,
+        applied_at: 1,
+        reason: "test".into(),
+    });
+    std::fs::write(&path, serde_json::to_vec(&st).unwrap()).unwrap();
+    let r = q(&path, "principal=agent%3Adevv&op=tool_execution");
+    assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(q(&path, "principal=agent:other&op=tool_execution").status, 200);
+    // Corrupt state fails closed for mutations but keeps reads.
+    std::fs::write(&path, b"{not json").unwrap();
+    assert_eq!(q(&path, "principal=service:base&op=mutation").status, 403);
+    assert_eq!(q(&path, "principal=service:base&op=read").status, 200);
+    std::fs::remove_dir_all(dir).unwrap();
+}
