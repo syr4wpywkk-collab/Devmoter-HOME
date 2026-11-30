@@ -55,6 +55,8 @@ curl -s http://127.0.0.1:8787/v1/databases/app/query -H 'Content-Type: applicati
 
 API キー（`npm run keys -- create <名前>`）と操作監査ログ（`npm run audit:verify`）は設定ファイルの `auth`・`audit` で有効になります。キーごとの権限はまだ無いので、キーを有効にしてもループバック限定のままです。詳細は `docs/api/v1.md`。
 
+`DEVMOTER_SECURITY_AGENT_URL` と `DEVMOTER_SECURITY_AGENT_TOKEN_FILE` を設定すると、DevMoter Security Agent の対処（安全モードなど）が有効な間はクエリとコマンドを拒否します（Agent に届かないときは、読み取り専用の SQLite・DuckDB・Valkey 以外を拒否）。詳細は `docs/api/v1.md` の「Security Agent 連携」。
+
 ## エンジンのビルド
 
 4エンジンは、固定した上流コミットのソースから `build/<アーキテクチャ>/<エンジン>/` にビルドします。`engines/` には何も書き込みません。

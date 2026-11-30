@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 import { createApiServer, stopApiServer, type Database } from './api/server.ts';
 import { createAuditLog } from './audit/log.ts';
 import { createKeyStore } from './auth/keys.ts';
+import { defenseGateFromEnv } from './security/defense.ts';
 import { ConfigError, isLoopbackHost, loadConfig, loopbackAddress, type DatabaseConfig } from './config.ts';
 import { createDuckdbAdapter } from './engines/duckdb.ts';
 import { defaultEnginesDir, engineBinary } from './engines/paths.ts';
@@ -96,7 +97,9 @@ async function main(): Promise<void> {
   }
   if (!auth) logger.warn('API keys are not configured: every local process can use the API');
   if (!audit) logger.warn('the audit log is not configured: operations are not recorded');
-  const server = createApiServer({ databases, logger, ...(auth ? { auth } : {}), ...(audit ? { audit } : {}) });
+  const defense = await defenseGateFromEnv(process.env);
+  if (defense) logger.info('queries and commands are checked against DevMoter Security Agent countermeasures');
+  const server = createApiServer({ databases, logger, ...(auth ? { auth } : {}), ...(audit ? { audit } : {}), ...(defense ? { defense } : {}) });
 
   const shutdown = (signal: string) => {
     logger.info('shutting down', { signal });
