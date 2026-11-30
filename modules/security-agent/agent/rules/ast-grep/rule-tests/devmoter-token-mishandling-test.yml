@@ -1,5 +1,6 @@
 id: devmoter-token-mishandling
 valid:
+  - "const index = pending.findIndex(entry => entry.token === token)"
   - "fetch(`${base}/api/items?limit=10`)"
   - "jwt.sign(claims, key, { expiresIn: '15m' })"
   - "jwt.verify(t, key, { algorithms: ['EdDSA'] })"
