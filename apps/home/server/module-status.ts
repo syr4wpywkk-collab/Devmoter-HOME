@@ -71,11 +71,11 @@ async function isDirectory(target: string): Promise<boolean> {
   }
 }
 
-async function readCapped(response: Response): Promise<string | null> {
+export async function readCapped(response: Response, maxBytes = MAX_HEALTH_BYTES): Promise<string | null> {
   const declared = Number(response.headers.get("content-length") ?? 0);
-  if (declared > MAX_HEALTH_BYTES || !response.body) {
+  if (declared > maxBytes || !response.body) {
     await response.body?.cancel();
-    return declared > MAX_HEALTH_BYTES ? null : "";
+    return declared > maxBytes ? null : "";
   }
   const reader = response.body.getReader();
   const chunks: Uint8Array[] = [];
@@ -84,7 +84,7 @@ async function readCapped(response: Response): Promise<string | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_HEALTH_BYTES) {
+    if (size > maxBytes) {
       await reader.cancel();
       return null;
     }
