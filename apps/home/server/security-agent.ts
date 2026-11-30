@@ -115,6 +115,11 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
 
   const scans: SecurityScanSummary[] = [];
   const findings: SecurityFinding[] = [];
+  const scopeOf = new Map<SecurityFinding, string>();
+  // Findings with a disposition in force, by scan target; an older agent sends no list and a malformed entry suppresses nothing.
+  const suppressed = new Set(
+    (Array.isArray(value.suppressed) ? value.suppressed.slice(0, MAX_SUPPRESSED) : []).flatMap((x) => (isObject(x) && typeof x.target === "string" && typeof x.fingerprint === "string" ? [`${x.target}\0${x.fingerprint}`] : []))
+  );
   let scannedAt: string | null = null;
   if (value.last_scan !== undefined && value.last_scan !== null) {
     const last = value.last_scan;
@@ -128,14 +133,13 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
       if (!source || target === null || !coverage) return null;
       const parsed = s.findings.map(parseFinding);
       if (parsed.some((f) => f === null)) return null;
+      for (const f of parsed as SecurityFinding[]) scopeOf.set(f, target);
       findings.push(...(parsed as SecurityFinding[]));
       scans.push({ source, target, coverage, findingCount: parsed.length, truncated: s.truncated === true });
     }
   }
   const rank = (s: FindingSeverity) => FINDING_SEVERITIES.indexOf(s);
-  // An older agent sends no list; a malformed one suppresses nothing.
-  const suppressed = new Set(Array.isArray(value.suppressed) ? value.suppressed.slice(0, MAX_SUPPRESSED).filter((x): x is string => typeof x === "string") : []);
-  const open = findings.filter((f) => !suppressed.has(f.fingerprint));
+  const open = findings.filter((f) => !suppressed.has(`${scopeOf.get(f)}\0${f.fingerprint}`));
   open.sort((a, b) => rank(b.severity) - rank(a.severity));
   return {
     version,
@@ -167,8 +171,8 @@ export function assess(report: SecurityAgentReport): SecurityPosture["assessment
   return "ok";
 }
 
-export async function readCapped(response: Response): Promise<string | null> {
-  if (Number(response.headers.get("content-length") ?? 0) > MAX_POSTURE_BYTES || !response.body) {
+export async function readCapped(response: Response, max = MAX_POSTURE_BYTES): Promise<string | null> {
+  if (Number(response.headers.get("content-length") ?? 0) > max || !response.body) {
     await response.body?.cancel();
     return null;
   }
@@ -179,7 +183,7 @@ export async function readCapped(response: Response): Promise<string | null> {
     const { done, value } = await reader.read();
     if (done) break;
     size += value.byteLength;
-    if (size > MAX_POSTURE_BYTES) {
+    if (size > max) {
       await reader.cancel();
       return null;
     }

@@ -88,7 +88,9 @@ test("findings are sorted by severity, capped, and keep no extra fields", () => 
 });
 
 test("findings with a disposition in force are left out and counted", () => {
-  const report = parseAgentPosture({ ...posture([scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }, { ...finding("low"), fingerprint: "f2" }])]), suppressed: ["f1", 7] })!;
+  const p = posture([scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }, { ...finding("low"), fingerprint: "f2" }])]);
+  const target = (p.last_scan as { scans: { target: string }[] }).scans[0]!.target;
+  const report = parseAgentPosture({ ...p, suppressed: [{ target, fingerprint: "f1" }, { target: "elsewhere", fingerprint: "f2" }, 7] })!;
   assert.deepEqual(report.findings.map((f) => f.fingerprint), ["f2"]);
   assert.equal(report.findingTotal, 1);
   assert.equal(report.suppressedTotal, 1);

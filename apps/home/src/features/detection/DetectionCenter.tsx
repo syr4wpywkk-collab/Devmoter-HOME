@@ -61,7 +61,7 @@ export function DetectionCenter() {
     );
   };
   const edit = (f: DetectionFinding) => {
-    setEditing(f.fingerprint);
+    setEditing(f.key);
     setState("false_positive");
     setReason("");
     setDays(30);
@@ -127,7 +127,7 @@ export function DetectionCenter() {
               {shown.length === 0 ? <p className="dm-muted">{t("detection.none")}</p> : null}
               <ul className="dm-detect__list">
                 {shown.slice(0, SHOWN).map((f) => (
-                  <li key={`${f.fingerprint}:${f.ruleId}`}>
+                  <li key={f.key}>
                     <div className="dm-detect__finding">
                       <StatusBadge tone={f.disposition ? "neutral" : f.severity === "high" || f.severity === "critical" ? "danger" : "warning"} label={t(`severity.${f.severity}` as MessageKey)} />
                       <div>
@@ -145,21 +145,21 @@ export function DetectionCenter() {
                         ) : null}
                       </div>
                       {f.disposition ? (
-                        <button type="button" className="dm-button" onClick={() => run(() => reopenFinding(f.fingerprint))}>
+                        <button type="button" className="dm-button" onClick={() => run(() => reopenFinding(f.key))}>
                           {t("detection.reopen")}
                         </button>
-                      ) : editing !== f.fingerprint ? (
+                      ) : editing !== f.key ? (
                         <button type="button" className="dm-button" onClick={() => edit(f)}>
                           {t("detection.record")}
                         </button>
                       ) : null}
                     </div>
-                    {editing === f.fingerprint ? (
+                    {editing === f.key ? (
                       <form
                         className="dm-perm__form dm-detect__form"
                         onSubmit={(e) => {
                           e.preventDefault();
-                          run(() => markFinding({ fingerprint: f.fingerprint, ruleId: f.ruleId, state, reason: trimmed, days }));
+                          run(() => markFinding({ key: f.key, state, reason: trimmed, days }));
                         }}
                       >
                         <label className="dm-field">

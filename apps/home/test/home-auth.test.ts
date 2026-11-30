@@ -68,7 +68,7 @@ const agent: AuthFetcher = async (url, init) => {
       if (url.pathname === "/v1/permissions") return reply(200, { grants: [{ id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false }, { nope: 1 }], findings: [{ kind: "non_expiring_ai_grant", severity: "medium", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }], graph: { nodes: [], edges: [] }, history: [{ at: 2, actor: { kind: "user", id: "owner" }, kind: "grant", grant_id: "g1", subject: { kind: "agent", id: "fast/coder-1" } }] });
       if (url.pathname === "/v1/permissions/grant") return reply(200, { grant: { id: "g1", subject: { kind: "agent", id: "fast/coder-1" }, effect: "allow", actions: ["read"], resource: { kind: "project", id: "home", module: "fast" }, conditions: { expires_at: 5 }, delegable: false, granted_by: { kind: "user", id: "owner" }, created_at: 1, state: "active", requires_capability: false } });
       if (url.pathname === "/v1/permissions/revoke") return reply(200, { revoked: ["g1", "g2"] });
-      if (url.pathname === "/v1/detection") return reply(200, { scanned_at: 10, scans: [{ source: "dsa_rule.ai_context", target: "repo", coverage: "failed", finding_count: 1, truncated: false }], findings: [{ rule_id: "devmoter.low", source: "s", severity: "low", target: "a", line: null, message: "m", fingerprint: "ab12", first_seen: 5, disposition: null, secret: "sk-live-nope" }, { rule_id: "devmoter.crit", source: "s", severity: "critical", target: "b", line: 3, message: "m", fingerprint: "cd34", first_seen: 6, disposition: { rule_id: "devmoter.crit", state: "accepted_risk", reason: "lab", by: { kind: "user", id: "owner" }, at: 7, expires_at: 8 } }, { rule_id: "x" }], history: [{ at: 7, actor: { kind: "user", id: "owner" }, kind: "mark", fingerprint: "cd34", rule_id: "devmoter.crit", state: "accepted_risk", reason: "lab", expires_at: 8 }], scan_history: [{ at: 10, findings: 2, critical: 1, high: 0, not_clean: 1, new_total: 2, resolved_total: 0, new: ["ab12"], resolved: [] }] });
+      if (url.pathname === "/v1/detection") return reply(200, { scanned_at: 10, scans: [{ source: "dsa_rule.ai_context", target: "repo", coverage: "failed", finding_count: 1, truncated: false }], findings: [{ rule_id: "devmoter.low", source: "s", severity: "low", target: "a", line: null, message: "m", fingerprint: "ab12", key: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", first_seen: 5, disposition: null, secret: "sk-live-nope" }, { rule_id: "devmoter.crit", source: "s", severity: "critical", target: "b", line: 3, message: "m", fingerprint: "cd34", key: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb", first_seen: 6, disposition: { fingerprint: "cd34", scope: "repo", rule_id: "devmoter.crit", state: "accepted_risk", reason: "lab", by: { kind: "user", id: "owner" }, at: 7, expires_at: 8 } }, { rule_id: "x" }, { rule_id: "crowdsecurity/ssh-bf", source: "crowdsec", severity: "high", target: "1.2.3.4", line: null, message: "m", fingerprint: "ef56" }], history: [{ at: 7, actor: { kind: "user", id: "owner" }, kind: "mark", fingerprint: "cd34", rule_id: "devmoter.crit", state: "accepted_risk", reason: "lab", expires_at: 8 }], scan_history: [{ at: 10, findings: 2, critical: 1, high: 0, not_clean: 1, new_total: 2, resolved_total: 0, new: ["ab12"], resolved: [] }] });
       if (url.pathname === "/v1/detection/mark" || url.pathname === "/v1/detection/reopen") return reply(200, { ok: true });
       if (url.pathname === "/v1/permissions/check") return reply(200, { decision: { allowed: false, reason: "no_matching_grant" } });
       if (url.pathname === "/v1/vault/status") return reply(200, { initialized: true, locked: false, unlocked_by_me: true, idle_ms: 900000, locks_at: 10, key_generation: 2, key_rotated_at: 5 });
@@ -279,7 +279,7 @@ test("Detection Center data is filtered and dispositions are validated before th
   const list = await call("GET", `${P}/auth/detection`, { cookie });
   assert.equal(list.status, 200);
   const d = list.json as unknown as HomeDetection;
-  assert.deepEqual(d.findings.map((f) => f.fingerprint), ["cd34", "ab12"], "malformed findings are dropped, highest severity first");
+  assert.deepEqual(d.findings.map((f) => f.fingerprint), ["cd34", "ab12"], "findings without a key or malformed are dropped, highest severity first");
   assert.deepEqual(d.findings[0]!.disposition, { state: "accepted_risk", reason: "lab", by: "user:owner", at: new Date(7).toISOString(), expiresAt: new Date(8).toISOString() });
   assert.equal(d.findings[1]!.firstSeen, new Date(5).toISOString());
   assert.equal(d.coverage[0]!.coverage, "failed");
@@ -287,9 +287,9 @@ test("Detection Center data is filtered and dispositions are validated before th
   assert.equal(d.history[0]!.actor, "user:owner");
   assert.ok(!JSON.stringify(d).includes("sk-live-nope"), "only the listed fields pass");
 
-  const good = { fingerprint: "ab12", ruleId: "devmoter.low", state: "false_positive", reason: " test fixture ", days: 365 };
+  const good = { key: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", state: "false_positive", reason: " test fixture ", days: 365 };
   assert.equal((await call("POST", `${P}/auth/detection/mark`, { cookie, body: JSON.stringify(good) })).status, 200);
-  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/detection/mark")!.body!), { fingerprint: "ab12", rule_id: "devmoter.low", state: "false_positive", reason: "test fixture", days: 365 });
+  assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/detection/mark")!.body!), { key: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa", state: "false_positive", reason: "test fixture", days: 365 });
   const before = seen.length;
   for (const bad of [
     { ...good, state: "accepted_risk" },
@@ -298,14 +298,14 @@ test("Detection Center data is filtered and dispositions are validated before th
     { ...good, reason: "  " },
     { ...good, reason: "a\u0007b" },
     { ...good, reason: "x".repeat(501) },
-    { ...good, fingerprint: "../x" },
-    { ...good, ruleId: "a b" }
+    { ...good, key: "../x" },
+    { ...good, key: "ab12" }
   ]) {
     assert.equal((await call("POST", `${P}/auth/detection/mark`, { cookie, body: JSON.stringify(bad) })).status, 400, JSON.stringify(bad));
   }
-  assert.equal((await call("POST", `${P}/auth/detection/reopen`, { cookie, body: JSON.stringify({ fingerprint: "ZZ" }) })).status, 400);
+  assert.equal((await call("POST", `${P}/auth/detection/reopen`, { cookie, body: JSON.stringify({ key: "ZZ" }) })).status, 400);
   assert.equal(seen.length, before, "rejected input never reaches the agent");
-  assert.equal((await call("POST", `${P}/auth/detection/reopen`, { cookie, body: JSON.stringify({ fingerprint: "cd34" }) })).status, 200);
+  assert.equal((await call("POST", `${P}/auth/detection/reopen`, { cookie, body: JSON.stringify({ key: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb" }) })).status, 200);
 });
 
 test("Permission Center data is filtered and changes are validated before they reach the agent", async () => {

@@ -176,6 +176,8 @@ export interface DetectionMark {
 }
 
 export interface DetectionFinding extends SecurityFinding {
+  /** Identifies this finding of this scan target; used to record or reopen a disposition. */
+  key: string;
   /** When this finding first appeared in a scan; empty when the Agent has no record. */
   firstSeen: string;
   disposition: DetectionMark | null;

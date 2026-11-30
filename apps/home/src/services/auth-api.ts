@@ -96,5 +96,5 @@ export const grantLease = (input: LeaseInput) => call<{ lease: HomeVaultLease | 
 export const setLeaseBudget = (id: string, maxUses: number) => call<{ lease: HomeVaultLease | null }>("POST", "/vault/leases/budget", { id, maxUses });
 
 export const getDetection = () => call<HomeDetection>("GET", "/detection");
-export const markFinding = (input: { fingerprint: string; ruleId: string; state: DetectionDisposition; reason: string; days: number }) => call<{ ok: true }>("POST", "/detection/mark", input);
-export const reopenFinding = (fingerprint: string) => call<{ ok: true }>("POST", "/detection/reopen", { fingerprint });
+export const markFinding = (input: { key: string; state: DetectionDisposition; reason: string; days: number }) => call<{ ok: true }>("POST", "/detection/mark", input);
+export const reopenFinding = (key: string) => call<{ ok: true }>("POST", "/detection/reopen", { key });

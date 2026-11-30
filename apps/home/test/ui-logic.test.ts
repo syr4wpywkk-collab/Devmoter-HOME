@@ -109,7 +109,7 @@ test("recovery methods point to the offline recovery tool and flag what is due",
 
 test("Detection Center filters by disposition and severity, and caps expiry by decision", () => {
   const f = (fingerprint: string, severity: "low" | "high", marked: boolean) => ({
-    ruleId: "r", source: "s", severity, target: "t", line: null, message: "m", fingerprint, firstSeen: "",
+    ruleId: "r", source: "s", severity, target: "t", line: null, message: "m", fingerprint, key: fingerprint, firstSeen: "",
     disposition: marked ? { state: "false_positive" as const, reason: "x", by: "user:o", at: "", expiresAt: "" } : null
   });
   const all = [f("a", "low", false), f("b", "high", true), f("c", "high", false)];

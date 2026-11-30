@@ -54,8 +54,8 @@ const principalInput = (v: unknown) => {
   return typeof r.kind === "string" && KIND.test(r.kind) && typeof r.id === "string" && PRINCIPAL_ID.test(r.id) ? { kind: r.kind, id: r.id } : undefined;
 };
 const STATES = new Set(["active", "expired", "revoked"]);
-const FINGERPRINT = /^[0-9a-f]{1,64}$/;
-const RULE_ID = /^[A-Za-z0-9_.:-]{1,120}$/;
+const DETECTION_KEY = /^[0-9a-f]{32}$/;
+const MAX_DETECTION_BYTES = 4 * 1024 * 1024;
 const disposition = (v: unknown): DetectionDisposition | null => ((DETECTION_DISPOSITIONS as readonly unknown[]).includes(v) ? (v as DetectionDisposition) : null);
 const SEVERITY_RANK = ["info", "low", "medium", "high", "critical"];
 
@@ -67,7 +67,7 @@ function parseDetection(b: Record<string, unknown>): HomeDetection {
     const m = rec(r.disposition);
     const state = disposition(m.state);
     const mark: DetectionMark | null = state ? { state, reason: str(m.reason, DETECTION_MAX_REASON), by: principal(m.by), at: iso(m.at), expiresAt: iso(m.expires_at) } : null;
-    return [{ ...f, firstSeen: iso(r.first_seen), disposition: mark }];
+    return typeof r.key === "string" && DETECTION_KEY.test(r.key) ? [{ ...f, key: r.key, firstSeen: iso(r.first_seen), disposition: mark }] : [];
   });
   findings.sort((a, b) => SEVERITY_RANK.indexOf(b.severity) - SEVERITY_RANK.indexOf(a.severity));
   return {
@@ -261,7 +261,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
       const response = await fetcher(new URL(path, base), { method, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", headers, body });
-      const text = await readCapped(response);
+      // The Detection Center lists up to 1000 findings with their reasons; everything else is small.
+      const text = await readCapped(response, path === "/v1/detection" ? MAX_DETECTION_BYTES : undefined);
       const parsed: unknown = text ? JSON.parse(text) : null;
       if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) return { status: "unreachable" };
       return { status: response.status, body: parsed as Record<string, unknown> };
@@ -630,17 +631,17 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const state = disposition(input.state);
       const reason = typeof input.reason === "string" ? input.reason.trim() : "";
       const days = state ? intIn(input.days, 1, DETECTION_MAX_DAYS[state]) : undefined;
-      if (typeof input.fingerprint !== "string" || !FINGERPRINT.test(input.fingerprint) || typeof input.ruleId !== "string" || !RULE_ID.test(input.ruleId) || !state || !days || !reason || [...reason].length > DETECTION_MAX_REASON || /\p{Cc}/u.test(reason)) {
+      if (typeof input.key !== "string" || !DETECTION_KEY.test(input.key) || !state || !days || !reason || [...reason].length > DETECTION_MAX_REASON || /\p{Cc}/u.test(reason)) {
         return sendJson(res, 400, { error: "invalid-request" });
       }
-      const body = JSON.stringify({ fingerprint: input.fingerprint, rule_id: input.ruleId, state, reason, days });
+      const body = JSON.stringify({ key: input.key, state, reason, days });
       return relay(res, await agent("POST", "/v1/detection/mark", token, body, false, device));
     }
     if (route === "POST /detection/reopen") {
       const input = await readInput(req, res);
       if (!input) return;
-      if (typeof input.fingerprint !== "string" || !FINGERPRINT.test(input.fingerprint)) return sendJson(res, 400, { error: "invalid-request" });
-      return relay(res, await agent("POST", "/v1/detection/reopen", token, JSON.stringify({ fingerprint: input.fingerprint }), false, device));
+      if (typeof input.key !== "string" || !DETECTION_KEY.test(input.key)) return sendJson(res, 400, { error: "invalid-request" });
+      return relay(res, await agent("POST", "/v1/detection/reopen", token, JSON.stringify({ key: input.key }), false, device));
     }
     if (route === "GET /permissions") {
       return relay(res, await agent("GET", "/v1/permissions", token, undefined, false, device), (b): HomePermissions => ({
