@@ -182,7 +182,7 @@ export const SANDBOX_OUTCOMES = ["ok", "failed", "timeout", "refused"] as const;
 export type SandboxOutcome = (typeof SANDBOX_OUTCOMES)[number];
 export const SANDBOX_STAGING = ["staged", "committed", "rolled_back", "none"] as const;
 export type SandboxStaging = (typeof SANDBOX_STAGING)[number];
-export const SANDBOX_NETWORK = ["none", "loopback"] as const;
+export const SANDBOX_NETWORK = ["none", "loopback", "allowlist"] as const;
 export type SandboxNetwork = (typeof SANDBOX_NETWORK)[number];
 /** Countermeasures that isolate or stop an agent. */
 export const ISOLATING_MEASURES = ["isolate_process", "stop_agent", "halt_tool_execution", "restrict_network"] as const;
@@ -213,7 +213,8 @@ export interface SandboxVerification {
 export interface SandboxRun {
   id: string;
   agent: string | null;
-  backend: SandboxBackend;
+  /** Null when the run was refused before a backend was chosen. */
+  backend: SandboxBackend | null;
   command: string[];
   startedAt: string;
   finishedAt: string | null;

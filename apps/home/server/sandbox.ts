@@ -73,7 +73,7 @@ function parseRun(v: unknown): SandboxRun | null {
   if (!isObject(v)) return null;
   const id = text(v.id, 80);
   const agent = optText(v.agent, 120);
-  const backend = oneOf(SANDBOX_BACKENDS, v.backend);
+  const backend = v.backend === null || v.backend === undefined ? null : (oneOf(SANDBOX_BACKENDS, v.backend) ?? undefined);
   const command = Array.isArray(v.command) && v.command.length <= 64 ? v.command.map((c) => text(c, 200)) : null;
   const startedAt = iso(v.started_at);
   const finishedAt = v.finished_at === undefined || v.finished_at === null ? null : (iso(v.finished_at) ?? undefined);
@@ -82,7 +82,7 @@ function parseRun(v: unknown): SandboxRun | null {
   const exitCode = v.exit_code === undefined || v.exit_code === null ? null : typeof v.exit_code === "number" && Number.isInteger(v.exit_code) ? v.exit_code : undefined;
   const staging = oneOf(SANDBOX_STAGING, v.staging ?? "none");
   const detail = optText(v.detail, 300);
-  if (!id || agent === undefined || !backend || !command || command.some((c) => c === null) || !startedAt || finishedAt === undefined || !network || !outcome || exitCode === undefined || !staging || detail === undefined) return null;
+  if (!id || agent === undefined || backend === undefined || !command || command.some((c) => c === null) || !startedAt || finishedAt === undefined || !network || !outcome || exitCode === undefined || !staging || detail === undefined) return null;
   return { id, agent, backend, command: command as string[], startedAt, finishedAt, network, outcome, exitCode, staging, detail };
 }
 

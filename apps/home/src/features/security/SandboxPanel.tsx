@@ -103,7 +103,7 @@ function SandboxView({ sandbox }: { sandbox: SandboxStatus }) {
                 <span>
                   <code>{r.command.join(" ")}</code>{" "}
                   <span className="dm-muted">
-                    {r.agent ?? t("sandbox.noAgent")} · {r.backend} · {t(`sandbox.network.${r.network}` as MessageKey)} · {formatTime(r.startedAt)}
+                    {r.agent ?? t("sandbox.noAgent")}{r.backend ? ` · ${r.backend}` : ""} · {t(`sandbox.network.${r.network}` as MessageKey)} · {formatTime(r.startedAt)}
                     {r.finishedAt ? ` · ${formatDuration(Date.parse(r.finishedAt) - Date.parse(r.startedAt))}` : ` · ${t("sandbox.running")}`}
                     {r.exitCode !== null ? ` · exit ${r.exitCode}` : ""}
                     {r.detail ? ` — ${r.detail}` : ""}

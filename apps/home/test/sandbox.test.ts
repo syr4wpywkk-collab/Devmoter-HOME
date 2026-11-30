@@ -41,6 +41,15 @@ test("every active isolating measure stays visible, even past 50", () => {
   assert.equal(parseSandbox({ ...sample(), isolated })?.isolated.length, 60);
 });
 
+test("a run refused before a backend was chosen keeps the panel readable", () => {
+  const refused = run("run-r", { backend: null, network: "allowlist", outcome: "refused", exit_code: null, finished_at: null, staging: "none", staged: false, detail: "no egress proxy" });
+  const s = parseSandbox({ ...sample(), runs: [refused, run("run-1")] });
+  assert.ok(s);
+  assert.equal(s.runs[0]!.backend, null);
+  assert.equal(s.runs[0]!.network, "allowlist");
+  assert.equal(parseSandbox({ ...sample(), runs: [run("run-x", { backend: "chroot" })] }), null);
+});
+
 test("a verification without checks is not a pass", () => {
   const v = sample();
   assert.equal(parseSandbox({ ...v, verification: { ...v.verification, checks: [] } })!.verification?.passed, false);
