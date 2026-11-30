@@ -1027,3 +1027,15 @@ fn resource_overlap_is_precise() {
         .is_ok());
     assert!(e.grant(&admin, &mfa(), GrantSpec::allow(agent, &[Action::Read], f("sales/q1/*"))).is_err());
 }
+
+#[test]
+fn destinations_parse_ipv6_with_and_without_port() {
+    use dsa_core::secrets::Destination;
+    let d = Destination::parse("http://[::1]/v1").unwrap();
+    assert_eq!((d.host.as_str(), d.port), ("[::1]", 80));
+    assert_eq!(Destination::parse("https://[::1]:8443").unwrap().port, 8443);
+    assert_eq!(Destination::parse("https://api.example.com:444/x").unwrap().port, 444);
+    assert_eq!(Destination::parse("https://api.example.com").unwrap().port, 443);
+    assert!(Destination::parse("https://[::1]x").is_none());
+    assert!(Destination::parse("ftp://host").is_none());
+}

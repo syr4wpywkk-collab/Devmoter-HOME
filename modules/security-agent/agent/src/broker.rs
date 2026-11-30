@@ -166,8 +166,16 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             let Some(operations) = strings(&body["operations"], 8, 64) else {
                 return bad("operations must be 1-8 names");
             };
-            let ttl = body["ttl_minutes"].as_u64().map(|m| m.saturating_mul(60_000)).unwrap_or(DEFAULT_TTL_MS);
-            let max_uses = body["max_uses"].as_u64().unwrap_or(100);
+            // Present but not a whole number is an input error, not "use the default".
+            let opt_u64 = |k: &str| match &body[k] {
+                Value::Null => Some(None),
+                v => v.as_u64().map(Some),
+            };
+            let (Some(ttl), Some(max_uses)) = (opt_u64("ttl_minutes"), opt_u64("max_uses")) else {
+                return bad("ttl_minutes 1-1440, max_uses 1-1000");
+            };
+            let ttl = ttl.map_or(DEFAULT_TTL_MS, |m| m.saturating_mul(60_000));
+            let max_uses = max_uses.unwrap_or(100);
             if ttl == 0 || ttl > MAX_TTL_MS || max_uses == 0 || max_uses > MAX_USES as u64 {
                 return bad("ttl_minutes 1-1440, max_uses 1-1000");
             }
@@ -248,19 +256,31 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
                 return respond(400, json!({ "error": "text required" }));
             };
             let mut out = redact_secret_like(text);
-            let known: Vec<Zeroizing<Vec<u8>>> = vault_api::with_unlocked(&paths.vault, now, |f, u| {
-                let ids: Vec<String> = f
-                    .entries
-                    .iter()
-                    .filter(|(_, e)| e.handle.revoked_at.is_none())
-                    .map(|(id, _)| id.clone())
-                    .collect();
-                ids.iter().filter_map(|id| f.value_for_broker(u, id, now).ok()).collect()
-            })
-            .unwrap_or_default();
+            // Only the values this caller may already obtain: matching against any other
+            // vault entry would tell it whether a guessed value is stored.
+            let leased: BTreeSet<String> = {
+                let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
+                load(&paths.vault)
+                    .map(|l| {
+                        l.leases
+                            .iter()
+                            .filter(|l| l.holder == *caller && state(l, now) == "active")
+                            .map(|l| l.secret_id.clone())
+                            .collect()
+                    })
+                    .unwrap_or_default()
+            };
+            let known: Vec<Zeroizing<Vec<u8>>> = if leased.is_empty() {
+                Vec::new()
+            } else {
+                vault_api::with_unlocked(&paths.vault, now, |f, u| {
+                    leased.iter().filter_map(|id| f.value_for_broker(u, id, now).ok()).collect()
+                })
+                .unwrap_or_default()
+            };
             for v in &known {
                 if let Ok(s) = std::str::from_utf8(v) {
-                    if s.len() >= 6 {
+                    if !s.is_empty() {
                         out = out.replace(s, "[REDACTED]");
                     }
                 }
@@ -310,13 +330,9 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             if save(&paths.vault, &leases).is_err() {
                 return deny(503, "broker-unavailable", "lease store unwritable");
             }
-            let value = vault_api::with_unlocked(&paths.vault, now, |f, u| {
-                let v = f.value_for_broker(u, &req.secret_id, now);
-                if v.is_ok() {
-                    let _ = f.save(&paths.vault);
-                }
-                v
-            });
+            // Read-only: saving the file here would undo a `vault add` that landed meanwhile.
+            // Uses are counted on the lease and in the audit log.
+            let value = vault_api::with_unlocked(&paths.vault, now, |f, u| f.value_for_broker(u, &req.secret_id, now));
             let value = match value {
                 Some(Ok(v)) => v,
                 Some(Err(e)) => return deny(403, "secret-unusable", &e.to_string()),

@@ -80,6 +80,18 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
             1,
         )
         .unwrap();
+    v.put(
+        &mut u,
+        NewSecret {
+            name: "db",
+            category: SecretCategory::DatabaseCredential,
+            owner: Principal::new(PrincipalKind::User, "owner"),
+            value: b"hunter2hunter2",
+            expires_at: None,
+        },
+        1,
+    )
+    .unwrap();
     drop(u);
     v.save(&vault).unwrap();
 
@@ -115,6 +127,16 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
         400,
         "no plain http off-host"
     );
+    for bad in [json!({ "ttl_minutes": -5 }), json!({ "max_uses": 1.5 }), json!({ "ttl_minutes": "10" })] {
+        let mut g: Value = serde_json::from_str(&grant("service:fast", "https://api.openai.com")).unwrap();
+        for (k, v) in bad.as_object().unwrap() {
+            g[k] = v.clone();
+        }
+        assert_eq!(call("POST", leases, Some(&token), &g.to_string(), now).0, 400, "invalid limit {bad}");
+    }
+    let (st, b) = call("POST", leases, Some(&token), &grant("service:fast", "http://[::1]"), now);
+    assert_eq!(st, 200, "IPv6 loopback without a port: {b}");
+    assert_eq!(b["lease"]["destinations"][0], "http://[::1]:80");
     let (st, b) = call("POST", leases, Some(&token), &grant("service:fast", "https://api.openai.com/v1"), now);
     assert_eq!(st, 200, "{b}");
     let lease = b["lease"]["id"].as_str().unwrap().to_string();
@@ -156,9 +178,20 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
     let b: Value = serde_json::from_str(&r.body).unwrap();
     assert_eq!(b["redacted"], true);
     assert!(!b["text"].as_str().unwrap().contains(VALUE));
+    let r = server::route_broker(
+        HOST,
+        Some(&format!("Bearer {fast}")),
+        "POST",
+        "/v1/broker/redact",
+        &json!({ "text": "guess hunter2hunter2" }).to_string(),
+        now + 5,
+    );
+    let b: Value = serde_json::from_str(&r.body).unwrap();
+    assert_eq!(b["redacted"], false, "no lease on it: no answer about whether it is stored");
 
     let (_, list) = call("GET", leases, Some(&token), "", now + 6);
-    assert_eq!(list["leases"][0]["uses"], 1);
+    let used = list["leases"].as_array().unwrap().iter().find(|l| l["id"] == lease.as_str()).unwrap();
+    assert_eq!(used["uses"], 1);
     assert!(!list.to_string().contains(VALUE), "listings never carry values");
 
     let mut st = DefenseState::default();

@@ -10,6 +10,8 @@ use std::time::Duration;
 
 const MAX_HEAD: u64 = 8 * 1024;
 const MAX_BODY: usize = 4 * 1024;
+/// Text bound for an AI model (logs, diffs) is larger than any auth request.
+const MAX_REDACT_BODY: usize = 256 * 1024;
 
 pub fn is_loopback_host(host: &str) -> bool {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
@@ -190,7 +192,7 @@ fn handle(
 ) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD + MAX_BODY as u64));
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD + MAX_REDACT_BODY as u64));
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
     let mut parts = request_line.split_whitespace();
@@ -228,8 +230,9 @@ fn handle(
         }
     }
     let r = if path.starts_with("/v1/auth/") || path.starts_with("/v1/vault/") || path.starts_with("/v1/broker/") {
+        let limit = if path == "/v1/broker/redact" { MAX_REDACT_BODY } else { MAX_BODY };
         match length.unwrap_or(0) {
-            n if n > MAX_BODY => Response {
+            n if n > limit => Response {
                 status: 413,
                 body: r#"{"error":"payload-too-large"}"#.into(),
             },

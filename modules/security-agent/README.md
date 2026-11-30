@@ -86,14 +86,16 @@ or child process.
 | `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100}` |
 | `POST /v1/vault/leases/revoke` `{"id"}` | session | |
 | `POST /v1/broker/use` | service token | `{"lease_id","secret_id","purpose","destination","operation"}` → `{"value","uses_left","expires_at"}` |
-| `POST /v1/broker/redact` `{"text"}` | service token | secret-shaped tokens and unlocked vault values replaced by `[REDACTED]` |
+| `POST /v1/broker/redact` `{"text"}` | service token | secret-shaped tokens, and the values of secrets the caller holds an active lease on, replaced by `[REDACTED]` (body up to 256 KiB) |
 
 A use must match the lease's holder, secret, purpose, destination
 (scheme/host/port; https only, http only to loopback) and operation, inside
 its expiry (capped at 24 h and at the secret's own expiry) and budget (max
 1000). It is refused while the vault is locked (423), while a countermeasure
 blocks the service's `secret_access` and while defense state is unreadable.
-Every use is audited as `broker.use` with the lease, operation and
+The service receives the value itself, so the destination and operation
+it declares are checked, not enforced on the wire: grant leases only to
+services you run. Every use is audited as `broker.use` with the lease, operation and
 destination, never the value. `packages/security-contracts` exports
 `useLeasedSecret` and `redactForAi` (fail closed: `ok: false` means do not
 send) for Node products.
