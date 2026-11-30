@@ -88,6 +88,24 @@ fn audit_append(resource: String, operation: &str, result: String) -> Result<(),
         .map_err(|e| format!("audit: {e}"))
 }
 
+/// Stages `bytes` next to `path`, records the audit event, then renames the staged file into
+/// place: a change takes effect only once it is audited, and is audited only once it is on disk.
+fn save_audited(path: &std::path::Path, bytes: &[u8], resource: String, operation: &str, result: String) -> Result<(), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let staged = path.with_file_name(format!("{name}.pending"));
+    dsa_core::defense::write_durable(&staged, bytes, 0o600).map_err(|e| format!("{name}: {e}"))?;
+    if let Err(e) = audit_append(resource, operation, result) {
+        let _ = std::fs::remove_file(&staged);
+        return Err(e);
+    }
+    std::fs::rename(&staged, path).map_err(|e| format!("{name}: {e}"))?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent() {
+        std::fs::File::open(dir).and_then(|d| d.sync_all()).map_err(|e| format!("{name}: {e}"))?;
+    }
+    Ok(())
+}
+
 const SUPPLY_USAGE: &str = "supply (list | sbom [--out FILE] | diff | approve) [--root DIR]";
 
 fn supply_cli(args: &[String]) -> Result<(), String> {
@@ -149,18 +167,13 @@ fn supply_cli(args: &[String]) -> Result<(), String> {
                 components,
             };
             std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
-            // Audited first: an approval that cannot be recorded does not take effect.
-            audit_append(
+            save_audited(
+                &supply::baseline_path(&state),
+                &serde_json::to_vec_pretty(&b).expect("baseline serializes"),
                 format!("supply:{}", root.display()),
                 "supply_approve",
                 format!("{} dependencies approved (+{added} -{removed})", b.components.len()),
             )?;
-            dsa_core::defense::write_durable(
-                &supply::baseline_path(&state),
-                &serde_json::to_vec_pretty(&b).expect("baseline serializes"),
-                0o600,
-            )
-            .map_err(|e| format!("supply-baseline.json: {e}"))?;
             println!("approved {} dependencies (+{added} -{removed})", b.components.len());
             Ok(())
         }
