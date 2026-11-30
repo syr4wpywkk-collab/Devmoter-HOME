@@ -361,6 +361,7 @@ fn inv4_secret_broker_scopes_use() {
         purpose: "chat".into(),
         destinations: [Destination::parse("https://api.example.com").unwrap()].into_iter().collect(),
         operations: ["POST /v1/chat".to_string()].into_iter().collect(),
+        paths: Default::default(),
         expires_at: T0 + 100,
         max_uses: 2,
         uses: 0,

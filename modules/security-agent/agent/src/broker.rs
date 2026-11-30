@@ -186,7 +186,7 @@ fn view(l: &BrokerLease, now: u64) -> Value {
         "holder": format!("{}:{}", serde_json::to_value(l.holder.kind).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default(), l.holder.id),
         "purpose": l.purpose,
         "destinations": l.destinations.iter().map(|d| format!("{}://{}:{}", d.scheme, d.host, d.port)).collect::<Vec<_>>(),
-        "operations": l.operations, "expires_at": l.expires_at, "max_uses": l.max_uses, "uses": l.uses,
+        "operations": l.operations, "paths": l.paths, "expires_at": l.expires_at, "max_uses": l.max_uses, "uses": l.uses,
         "delivery": l.delivery, "inject": l.inject,
         "revoked_at": l.revoked_at, "state": state(l, now),
     })
@@ -236,6 +236,15 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
             };
             let Some(operations) = strings(&body["operations"], 8, 64) else {
                 return bad("operations must be 1-8 names");
+            };
+            let prefixes = match &body["paths"] {
+                Value::Null => Some(BTreeSet::new()),
+                v => strings(v, 16, 256)
+                    .filter(|ps| ps.iter().all(|p| path_ok(p) && !p.contains('?')))
+                    .map(|ps| ps.into_iter().collect()),
+            };
+            let Some(prefixes) = prefixes else {
+                return bad("paths must be 1-16 rooted paths without a query");
             };
             // Present but not a whole number is an input error, not "use the default".
             let opt_u64 = |k: &str| match &body[k] {
@@ -287,6 +296,7 @@ pub fn handle_session(vault: &Path, me: &Session, method: &str, route: &str, bod
                 purpose: purpose.to_string(),
                 destinations,
                 operations: operations.into_iter().collect(),
+                paths: prefixes,
                 expires_at: h.expires_at.map_or(now + ttl, |t| t.min(now + ttl)),
                 max_uses: max_uses as u32,
                 uses: 0,
@@ -411,7 +421,13 @@ pub fn send(o: &Outbound) -> SendResult {
 /// Visible ASCII only, rooted, no fragment: appended to the lease's origin, it can only name
 /// a path on that host.
 fn path_ok(p: &str) -> bool {
-    p.starts_with('/') && !p.starts_with("//") && p.len() <= 2048 && p.bytes().all(|b| (0x21..0x7f).contains(&b) && b != b'#' && b != b'\\')
+    let route = p.split('?').next().unwrap_or("").to_ascii_lowercase();
+    p.starts_with('/')
+        && !p.starts_with("//")
+        && p.len() <= 2048
+        && p.bytes().all(|b| (0x21..0x7f).contains(&b) && b != b'#' && b != b'\\')
+        && !["%2e", "%2f", "%5c"].iter().any(|e| route.contains(e))
+        && !route.split('/').any(|s| s == "." || s == "..")
 }
 
 fn origin(d: &Destination) -> String {
@@ -481,6 +497,15 @@ pub fn forward(
             operation: operation.clone(),
             now,
         };
+        let route = target.split('?').next().unwrap_or("");
+        let leased_path = |p: &String| {
+            route
+                .strip_prefix(p.as_str())
+                .is_some_and(|r| r.is_empty() || p.ends_with('/') || r.starts_with('/'))
+        };
+        if !lease.paths.is_empty() && !lease.paths.iter().any(leased_path) {
+            return deny(403, "path-not-leased", "path");
+        }
         let d = lease.authorize_use(&req);
         if !d.allowed {
             let why = serde_json::to_value(d.reason)

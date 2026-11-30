@@ -93,6 +93,9 @@ pub struct BrokerLease {
     pub purpose: String,
     pub destinations: BTreeSet<Destination>,
     pub operations: BTreeSet<String>,
+    /// Path prefixes on the destination a proxied request may name; empty allows any path.
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub paths: BTreeSet<String>,
     pub expires_at: u64,
     pub max_uses: u32,
     pub uses: u32,

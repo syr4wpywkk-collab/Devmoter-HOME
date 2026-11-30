@@ -225,6 +225,23 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
     assert_eq!(fwd(&hdrs(&fast, &[]), &path, now + 9).status, 200);
     assert_eq!(sent.lock().unwrap().len(), 3);
 
+    // Paths: only the leased prefixes, and no dot segments to climb out of them.
+    assert_eq!(grant(json!({ "paths": ["v1/chat"] })).0, 400);
+    assert_eq!(grant(json!({ "paths": ["/v1/../files"] })).0, 400);
+    let (st, b) = grant(json!({ "paths": ["/v1/chat/completions"] }));
+    assert_eq!((st, &b["lease"]["paths"]), (200, &json!(["/v1/chat/completions"])), "{b}");
+    let chat = b["lease"]["id"].as_str().unwrap().to_string();
+    for (p, want) in [
+        ("/v1/files", 403),
+        ("/v1/chat/completionsX", 403),
+        ("/v1/chat/completions/../../files", 400),
+        ("/v1/chat/completions/%2e%2e/files", 400),
+        ("/v1/chat/completions?stream=false", 200),
+    ] {
+        assert_eq!(fwd(&hdrs(&fast, &[]), &format!("{chat}{p}"), now + 9).status, want, "{p}");
+    }
+    assert_eq!(sent.lock().unwrap().len(), 4, "refused paths never leave the host");
+
     // A real request over loopback http, x-api-key style, redirect not followed.
     let upstream = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = upstream.local_addr().unwrap().port();
