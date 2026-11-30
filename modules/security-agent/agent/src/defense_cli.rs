@@ -242,6 +242,17 @@ pub fn counter(args: &[String]) -> Result<(), String> {
                 &format!("{measure:?} on {target_s} emergency={emergency}"),
             )?;
             state.save(&defense_path())?;
+            let audit_dir = state_dir().join("audit");
+            let paths = crate::identity::AuthPaths {
+                store: &crate::identity::store_path(),
+                defense: &defense_path(),
+                audit: Some(&audit_dir),
+            };
+            match crate::identity::revoke_blocked(&paths, &state, now_ms()) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("revoked {n} login session(s)"),
+                Err(e) => eprintln!("warning: login sessions not revoked ({e}); they stay refused while {id} is active"),
+            }
             println!("{id}");
         }
         Some("release") => {
