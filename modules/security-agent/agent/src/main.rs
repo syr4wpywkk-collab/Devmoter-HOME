@@ -107,6 +107,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let auth_defense = defense.clone();
             let (store, audit) = (identity::store_path(), state_dir().join("audit"));
             devmoter_security::vault_api::start_auto_lock();
+            devmoter_security::broker::configure(devmoter_security::broker::BrokerPaths {
+                vault: vault_cli::path(),
+                defense: defense.clone(),
+                audit: Some(audit.clone()),
+            });
             server::serve_full(
                 listener,
                 &token,

@@ -111,6 +111,28 @@ pub fn route_with(
     }
 }
 
+/// `/v1/broker/*`: POST only, with a per-service token; the service is the lease holder.
+pub fn route_broker(host: Option<&str>, authorization: Option<&str>, method: &str, path: &str, body: &str, now: u64) -> Response {
+    let json = |status, body: &str| Response {
+        status,
+        body: body.to_string(),
+    };
+    if !host.is_some_and(host_header_ok) {
+        return json(421, r#"{"error":"misdirected-request"}"#);
+    }
+    if method != "POST" {
+        return json(405, r#"{"error":"method-not-allowed"}"#);
+    }
+    let Some(paths) = crate::broker::configured() else {
+        return json(503, r#"{"error":"broker-unavailable"}"#);
+    };
+    let token = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+    let Some(caller) = token.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t)) else {
+        return json(401, r#"{"error":"unauthorized"}"#);
+    };
+    crate::broker::handle_service(paths, &caller, path.split('?').next().unwrap_or(""), body, now)
+}
+
 pub type AuthFn = Arc<dyn Fn(&crate::identity::AuthRequest) -> Response + Send + Sync>;
 
 /// `/v1/auth/*`: same Host and API-token checks as the rest of the API, then
@@ -146,6 +168,9 @@ fn reason(status: u16) -> &'static str {
         200 => "OK",
         401 => "Unauthorized",
         403 => "Forbidden",
+        409 => "Conflict",
+        422 => "Unprocessable Content",
+        423 => "Locked",
         404 => "Not Found",
         405 => "Method Not Allowed",
         413 => "Payload Too Large",
@@ -202,7 +227,7 @@ fn handle(
             }
         }
     }
-    let r = if path.starts_with("/v1/auth/") || path.starts_with("/v1/vault/") {
+    let r = if path.starts_with("/v1/auth/") || path.starts_with("/v1/vault/") || path.starts_with("/v1/broker/") {
         match length.unwrap_or(0) {
             n if n > MAX_BODY => Response {
                 status: 413,
@@ -212,6 +237,13 @@ fn handle(
                 let mut buf = vec![0u8; n];
                 reader.read_exact(&mut buf)?;
                 let body = String::from_utf8(buf).unwrap_or_default();
+                if path.starts_with("/v1/broker/") {
+                    return write_response(
+                        stream,
+                        &method,
+                        &route_broker(host.as_deref(), authorization.as_deref(), &method, &path, &body, dsa_core::crypto::now_ms()),
+                    );
+                }
                 let req = crate::identity::AuthRequest {
                     method: &method,
                     path: &path,
@@ -226,6 +258,10 @@ fn handle(
     } else {
         route_with(&method, &path, host.as_deref(), authorization.as_deref(), token, posture, check)
     };
+    write_response(stream, &method, &r)
+}
+
+fn write_response(stream: TcpStream, method: &str, r: &Response) -> std::io::Result<()> {
     let body = if method == "HEAD" { "" } else { r.body.as_str() };
     let mut stream = stream;
     write!(
