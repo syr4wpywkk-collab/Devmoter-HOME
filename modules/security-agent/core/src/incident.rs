@@ -84,13 +84,33 @@ pub struct Incident {
     pub detected_at: u64,
     pub history: Vec<Transition>,
     pub evidence: Vec<Evidence>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolution: Option<Resolution>,
+}
+
+/// The human-approved account of an incident. RECOVERED and CLOSED need one.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Resolution {
+    pub root_cause: String,
+    pub impact: String,
+    pub actions: String,
+    pub prevention: String,
+    pub approved_by: Principal,
+    pub approved_at: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum TransitionError {
-    NotAllowed { from: IncidentState, to: IncidentState },
+    NotAllowed {
+        from: IncidentState,
+        to: IncidentState,
+    },
     HumanRequired(IncidentState),
     MfaRequired,
+    /// RECOVERED/CLOSED before a resolution was approved.
+    ResolutionRequired,
+    /// A resolution with an empty field, or recorded before containment.
+    ResolutionIncomplete,
 }
 
 impl Incident {
@@ -104,6 +124,7 @@ impl Incident {
             detected_at: now,
             history: vec![],
             evidence: vec![],
+            resolution: None,
         }
     }
 
@@ -117,6 +138,85 @@ impl Incident {
         }
     }
 
+    fn human_with_mfa(actor: &Principal, mfa: bool, to: IncidentState) -> Result<(), TransitionError> {
+        if !actor.kind.is_human() {
+            return Err(TransitionError::HumanRequired(to));
+        }
+        if !mfa {
+            return Err(TransitionError::MfaRequired);
+        }
+        Ok(())
+    }
+
+    /// Records (or replaces, until VERIFIED moves on) the root cause, impact,
+    /// actions taken and prevention, approved by a human with a second factor.
+    pub fn resolve(&mut self, actor: &Principal, mfa: bool, fields: [&str; 4], now: u64) -> Result<&Resolution, TransitionError> {
+        Self::human_with_mfa(actor, mfa, Verified)?;
+        let open = matches!(self.state, Contained | Resolving | Verified) || (self.state == AwaitingHuman && self.was_contained());
+        if !open || fields.iter().any(|f| f.trim().is_empty()) {
+            return Err(TransitionError::ResolutionIncomplete);
+        }
+        let [root_cause, impact, actions, prevention] = fields.map(|f| f.trim().to_string());
+        self.resolution = Some(Resolution {
+            root_cause,
+            impact,
+            actions,
+            prevention,
+            approved_by: actor.clone(),
+            approved_at: now,
+        });
+        Ok(self.resolution.as_ref().expect("just set"))
+    }
+
+    fn was_contained(&self) -> bool {
+        self.history.iter().any(|t| t.to == Contained)
+    }
+
+    /// A Markdown incident report: timeline, evidence digests and the approved
+    /// resolution. `measures` lists countermeasure lines for this incident.
+    pub fn report(&self, measures: &[String]) -> String {
+        let mut r = format!(
+            "# Incident report: {}\n\n- ID: {}\n- Severity: {:?}\n- Module: {}\n- State: {:?}\n- Detected at (ms): {}\n\n## Timeline\n\n",
+            self.title, self.id, self.severity, self.module, self.state, self.detected_at
+        );
+        if self.history.is_empty() {
+            r.push_str("- (no transitions)\n");
+        }
+        for t in &self.history {
+            r.push_str(&format!(
+                "- {} {:?} -> {:?} by {}{}\n",
+                t.at,
+                t.from,
+                t.to,
+                t.actor,
+                if t.note.is_empty() { String::new() } else { format!(": {}", t.note) }
+            ));
+        }
+        r.push_str("\n## Evidence\n\n");
+        if self.evidence.is_empty() {
+            r.push_str("- (none)\n");
+        }
+        for e in &self.evidence {
+            r.push_str(&format!("- {} sha256:{} ({}) {}\n", e.at, e.digest, e.source, e.summary));
+        }
+        r.push_str("\n## Countermeasures\n\n");
+        if measures.is_empty() {
+            r.push_str("- (none)\n");
+        }
+        for m in measures {
+            r.push_str(&format!("- {m}\n"));
+        }
+        r.push_str("\n## Resolution\n\n");
+        match &self.resolution {
+            Some(x) => r.push_str(&format!(
+                "- Root cause: {}\n- Impact: {}\n- Actions taken: {}\n- Prevention: {}\n- Approved by {} at {}\n",
+                x.root_cause, x.impact, x.actions, x.prevention, x.approved_by, x.approved_at
+            )),
+            None => r.push_str("- Not yet approved.\n"),
+        }
+        r
+    }
+
     pub fn add_evidence(&mut self, e: Evidence) {
         self.evidence.push(e);
     }
@@ -126,12 +226,10 @@ impl Incident {
             return Err(TransitionError::NotAllowed { from: self.state, to });
         }
         if to.human_only() {
-            if !actor.kind.is_human() {
-                return Err(TransitionError::HumanRequired(to));
-            }
-            if !mfa {
-                return Err(TransitionError::MfaRequired);
-            }
+            Self::human_with_mfa(actor, mfa, to)?;
+        }
+        if matches!(to, Recovered | Closed) && self.resolution.is_none() {
+            return Err(TransitionError::ResolutionRequired);
         }
         self.history.push(Transition {
             from: self.state,

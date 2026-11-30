@@ -15,7 +15,7 @@ use dsa_core::{Principal, Severity};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "incident open --title T --severity S --module M | incident list | incident move --id ID --to STATE [--note N] | incident evidence --id ID --file PATH --summary S | counter apply --incident ID --measure M [--target KIND:ID] [--emergency] [--reason R] | counter release --id CM --confirm CM [--note N] | counter status | counter check --principal KIND:ID --op OP";
+pub const USAGE: &str = "incident open --title T --severity S --module M | incident list | incident move --id ID --to STATE [--note N] | incident evidence --id ID --file PATH --summary S | incident resolve --id ID --root-cause T --impact T --actions T --prevention T | incident report --id ID [--out FILE] | counter apply --incident ID --measure M [--target KIND:ID] [--emergency] [--reason R] | counter release --id CM --confirm CM [--note N] | counter status | counter check --principal KIND:ID --op OP";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
@@ -126,6 +126,36 @@ impl Lock {
     }
 }
 
+fn measures_for(incident: &str) -> Vec<String> {
+    let d = DefenseState::load(&defense_path());
+    let line = |m: &dsa_core::defense::ActiveMeasure| {
+        let target = m.target.as_ref().map(|t| format!(" {t}")).unwrap_or_default();
+        format!(
+            "{} {}{} applied at {}",
+            m.id,
+            serde_json::to_value(m.measure)
+                .ok()
+                .and_then(|v| v.as_str().map(String::from))
+                .unwrap_or_default(),
+            target,
+            m.applied_at
+        )
+    };
+    let mut out: Vec<String> = d
+        .active
+        .iter()
+        .filter(|m| m.incident_id == incident)
+        .map(|m| format!("{} (active)", line(m)))
+        .collect();
+    out.extend(
+        d.released
+            .iter()
+            .filter(|r| r.measure.incident_id == incident)
+            .map(|r| format!("{}, released by {} at {}", line(&r.measure), r.released_by, r.released_at)),
+    );
+    out
+}
+
 pub fn incident(args: &[String]) -> Result<(), String> {
     match args.get(1).map(String::as_str) {
         Some("open") => {
@@ -165,6 +195,53 @@ pub fn incident(args: &[String]) -> Result<(), String> {
             audit("incident.move", &format!("incident:{id}"), Some(&id), mfa.as_deref(), Outcome::Allow, &summary)?;
             save_incidents(&all)?;
             println!("{summary}");
+        }
+        Some("resolve") => {
+            let id = need(args, "--id")?;
+            let fields = [
+                need(args, "--root-cause")?,
+                need(args, "--impact")?,
+                need(args, "--actions")?,
+                need(args, "--prevention")?,
+            ];
+            let mfa = second_factor("incident.resolve")?;
+            let _lock = Lock::take()?;
+            let mut all = load_incidents()?;
+            let inc = all.get_mut(&id).ok_or("no such incident")?;
+            inc.resolve(
+                &operator(),
+                true,
+                [&fields[0], &fields[1], &fields[2], &fields[3]].map(String::as_str),
+                now_ms(),
+            )
+            .map_err(|e| format!("{e:?}"))?;
+            audit(
+                "incident.resolve",
+                &format!("incident:{id}"),
+                Some(&id),
+                Some(&mfa),
+                Outcome::Allow,
+                "resolution approved",
+            )?;
+            save_incidents(&all)?;
+            println!("resolution recorded for {id}");
+        }
+        Some("report") => {
+            let id = need(args, "--id")?;
+            let all = load_incidents()?;
+            let inc = all.get(&id).ok_or("no such incident")?;
+            let report = inc.report(&measures_for(&id));
+            match flag(args, "--out") {
+                Some(out) => {
+                    let out = PathBuf::from(out);
+                    if out.exists() {
+                        return Err(format!("{} exists; reports never overwrite files", out.display()));
+                    }
+                    write_private(&out, report.as_bytes(), 0o600)?;
+                    println!("{}", out.display());
+                }
+                None => print!("{report}"),
+            }
         }
         Some("evidence") => {
             let id = need(args, "--id")?;

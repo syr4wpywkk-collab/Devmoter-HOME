@@ -104,3 +104,73 @@ fn incident_to_countermeasure_to_release() {
     ok(&cli(&dir, &["incident", "open", "--title", "x", "--severity", "low", "--module", "m"]));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn incidents_close_only_after_an_approved_resolution_and_report_it() {
+    let dir = std::env::temp_dir().join(format!("dsa-incident-report-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("recovery")).unwrap();
+    let mut store = RecoveryKeyStore::default();
+    let (_, key) = store.issue(0).unwrap();
+    std::fs::write(dir.join("recovery/recovery-keys.json"), serde_json::to_vec(&store).unwrap()).unwrap();
+    std::fs::write(dir.join("key"), &key).unwrap();
+
+    let inc = ok(&cli(
+        &dir,
+        &["incident", "open", "--title", "leaked token", "--severity", "high", "--module", "fast"],
+    ));
+    let resolve = |d: &Path| {
+        cli(
+            d,
+            &[
+                "incident",
+                "resolve",
+                "--id",
+                &inc,
+                "--root-cause",
+                "token in a commit",
+                "--impact",
+                "fast only",
+                "--actions",
+                "rotated the token",
+                "--prevention",
+                "pre-commit secret scan",
+            ],
+        )
+    };
+    assert!(fails(&resolve(&dir)).contains("ResolutionIncomplete"), "nothing to resolve before containment");
+    for s in ["validating", "confirmed"] {
+        ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", s]));
+    }
+    let cm = ok(&cli(
+        &dir,
+        &["counter", "apply", "--incident", &inc, "--measure", "stop_agent", "--target", "agent:devv"],
+    ));
+    for s in ["contained", "resolving", "verified"] {
+        ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", s]));
+    }
+    assert!(fails(&cli(&dir, &["incident", "move", "--id", &inc, "--to", "recovered"])).contains("ResolutionRequired"));
+
+    std::fs::write(dir.join("key"), "dsarec_WRONG-WRONG").unwrap();
+    assert!(fails(&resolve(&dir)).contains("rejected"), "approval needs the recovery key");
+    std::fs::write(dir.join("key"), &key).unwrap();
+    ok(&resolve(&dir));
+
+    let out = dir.join("report.md");
+    ok(&cli(&dir, &["incident", "report", "--id", &inc, "--out", out.to_str().unwrap()]));
+    let report = std::fs::read_to_string(&out).unwrap();
+    for want in [
+        "# Incident report: leaked token",
+        "Root cause: token in a commit",
+        "Prevention: pre-commit secret scan",
+        &cm,
+        "Resolving -> Verified",
+        "Approved by user:local:tester",
+    ] {
+        assert!(report.contains(want), "{want} missing from:\n{report}");
+    }
+    assert!(fails(&cli(&dir, &["incident", "report", "--id", &inc, "--out", out.to_str().unwrap()])).contains("never overwrite"));
+    ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", "recovered"]));
+    ok(&cli(&dir, &["incident", "move", "--id", &inc, "--to", "closed"]));
+    std::fs::remove_dir_all(dir).unwrap();
+}
