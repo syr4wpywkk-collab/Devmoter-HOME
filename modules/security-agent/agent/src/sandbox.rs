@@ -80,6 +80,10 @@ pub struct StagedMount {
     /// Set once rollback restored this mount, so an interrupted rollback resumes.
     #[serde(default)]
     pub restored: bool,
+    /// Set before rollback starts replacing this mount: a retry after an
+    /// interruption redoes it without the as-committed check.
+    #[serde(default)]
+    pub restoring: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -524,6 +528,7 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
             host_fingerprint: fp.ok(),
             committed_fingerprint: None,
             restored: false,
+            restoring: false,
         });
         m.host = stage.display().to_string();
     }
@@ -675,6 +680,8 @@ pub fn commit(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
             if m.host_fingerprint.as_deref() != Some(now.as_str()) {
                 return Err(format!("{} changed since run {id} was staged; refusing to overwrite it", m.host));
             }
+            // A stage the sandbox left uncopyable must fail before the host is cleared.
+            fingerprint(Path::new(&m.stage)).map_err(|e| format!("stage of {}: {e}", m.host))?;
         }
         ctx.audit("sandbox.commit", id, AuditOutcome::Allow, &format!("{} mount(s)", rec.staged.len()))?;
         let run_dir = ctx.staging_root.join(id);
@@ -744,7 +751,7 @@ pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
                 mutation_allowed(ctx)?;
                 // Mounts marked restored were done by an interrupted earlier
                 // rollback; the rest must still be exactly as committed.
-                for m in rec.staged.iter().filter(|m| !m.restored) {
+                for m in rec.staged.iter().filter(|m| !m.restored && !m.restoring) {
                     m.backup.as_deref().ok_or("commit has no backup")?;
                     let now = fingerprint(Path::new(&m.host)).map_err(|e| format!("{}: {e}", m.host))?;
                     if m.committed_fingerprint.as_deref() != Some(now.as_str()) {
@@ -756,6 +763,9 @@ pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
                     if rec.staged[n].restored {
                         continue;
                     }
+                    rec.staged[n].restoring = true;
+                    s.runs[i] = rec.clone();
+                    save(&ctx.state, &s)?;
                     let m = &rec.staged[n];
                     replace_contents(Path::new(&m.host), Path::new(m.backup.as_deref().unwrap_or_default()))
                         .map_err(|e| format!("restore {} failed: {e}", m.host))?;
