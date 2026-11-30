@@ -17,6 +17,8 @@ use std::time::{Duration, Instant};
 pub const STATE_VERSION: u32 = 1;
 const MAX_RUNS: usize = 50;
 const OUTPUT_TAIL: usize = 4096;
+const RECORD_ARGS: usize = 64;
+const RECORD_CHARS: usize = 2000;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackendStatus {
@@ -340,6 +342,23 @@ fn gate(ctx: &Ctx, agent: Option<&Principal>, policy: &SandboxPolicy) -> Result<
     Ok(())
 }
 
+/// The run history keeps a bounded copy of the command so `sandbox.json`
+/// stays small enough for HOME to read in full.
+fn recorded(command: &[String]) -> Vec<String> {
+    let mut out = vec![];
+    let mut budget = RECORD_CHARS;
+    for (i, arg) in command.iter().enumerate() {
+        let n = arg.chars().count();
+        if i == RECORD_ARGS - 1 || n > budget {
+            out.push(format!("…(+{} args)", command.len() - i));
+            break;
+        }
+        budget -= n;
+        out.push(arg.clone());
+    }
+    out
+}
+
 pub struct RunResult {
     pub record: RunRecord,
     pub stdout: String,
@@ -360,7 +379,7 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
         started_at: now(),
         finished_at: None,
         backend: None,
-        command: command.to_vec(),
+        command: recorded(command),
         network: policy.network,
         limits: policy.limits,
         outcome: RunOutcome::Refused,

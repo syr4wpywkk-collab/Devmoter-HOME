@@ -115,6 +115,18 @@ fn runs_are_newest_first_and_capped() {
 }
 
 #[test]
+fn recorded_command_is_bounded() {
+    let root = tmp("bounded");
+    let c = ctx(&root, &[]);
+    let cmd: Vec<String> = (0..500).map(|i| format!("arg-{i:0>40}")).collect();
+    let _ = sandbox::run(&c, &policy(vec![]), &cmd, None);
+    let rec = &sandbox::load(&c.state).unwrap().runs[0];
+    assert!(rec.command.len() <= 64);
+    assert!(rec.command.iter().map(|a| a.len()).sum::<usize>() < 2100);
+    assert!(rec.command.last().unwrap().starts_with('…'));
+}
+
+#[test]
 fn rfc3339_formats_utc() {
     assert_eq!(sandbox::rfc3339(0), "1970-01-01T00:00:00Z");
     assert_eq!(sandbox::rfc3339(1_796_025_599_000), "2026-11-30T07:59:59Z");
