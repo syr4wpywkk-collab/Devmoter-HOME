@@ -135,13 +135,51 @@ Module states come from facts, never from guesses:
 | Module | Directory | HOME status |
 | --- | --- | --- |
 | DevMoter FAST | `modules/fast` | Probed via `DEVMOTER_HOME_FAST_URL` → `/api/health` (version reported). |
-| Devv-Agent | `modules/devagent` | Not Integrated on `main` (the source snapshot lives on `integration/add-devagent`); no health endpoint defined yet. |
+| Devv-Agent | `apps/agent` control plane, `modules/devagent` agent runtime | Not Integrated into contract v1 on `main`; the existing manifest is provisional and owner reconciliation is tracked by the integration PRs. |
 | DevMoter BASE | `modules/base` | Probed via `DEVMOTER_HOME_BASE_URL` → `/v1/health`. |
 | DevMoter Office | `modules/office` | Library (format engines); shown as Unavailable as a standalone runtime. |
 | Math Engine | `modules/math-engine` | Rust library / CLI / WASM; shown as Unavailable as a standalone runtime. |
 | Security Agent | `modules/security-agent` | Probed via `DEVMOTER_HOME_SECURITY_URL` → `/v1/health`; HOME reads `/v1/posture` (scan coverage, findings without secret values, audit chain, recovery keys). |
 
 HOME never starts, stops or executes modules; module pages show the manual start command as guidance.
+
+## Integration QA and target topology
+
+The target integrated topology keeps execution separated while HOME presents one read-only operational view:
+
+```text
+                 loopback only, no telemetry
+┌─────────┐   HTTPS/SSH/Tailscale termination outside HOME   ┌────────────┐
+│ Browser │ ───────────────────────────────────────────────▶ │ DevMoter   │
+└─────────┘                                                  │ HOME       │
+                                                             └─────┬──────┘
+                                                                   │ validated, bounded probes
+        ┌───────────────────────┬───────────────────────┬─────────┼─────────┬────────────────┐
+        ▼                       ▼                       ▼         ▼         ▼
+┌───────────────┐     ┌────────────────┐     ┌────────────────┐ ┌────────┐ ┌───────────────┐
+│ Security Agent│     │ DevAgent/Hermes│     │ FAST           │ │ BASE   │ │ Wrapper       │
+│ auth/secrets/ │     │ run control    │     │ workspace/AI   │ │ data   │ │ app generator │
+│ countermeas.  │     └────────────────┘     └───────┬────────┘ └────────┘ └───────────────┘
+└───────────────┘                                    │ in-process libraries
+                                              ┌──────┴───────┐
+                                              ▼              ▼
+                                       ┌────────────┐  ┌────────────┐
+                                       │ Office     │  │ Math Engine│
+                                       │ libraries  │  │ Rust/WASM  │
+                                       └────────────┘  └────────────┘
+```
+
+This is the target and verification model, not a claim that every integration PR is merged. The QA-owned harness and gate criteria are documented in `docs/qa/integration-qa-plan.md`.
+
+Useful QA commands:
+
+```bash
+npm run check                                               # HOME + contracts + QA regression tests
+node packages/integration-qa/src/cli.ts audit --root .      # lenient pre-merge static audit
+node packages/integration-qa/src/cli.ts audit --root . --require-manifests  # post-adoption gate
+```
+
+The integration CI workflow runs HOME/contract/QA checks on x86_64 and ARM64 runners. Before all module PRs merge, missing contract adoption is reported as a warning rather than silently treated as success.
 
 ## Security decisions
 
@@ -156,6 +194,6 @@ HOME never starts, stops or executes modules; module pages show the manual start
 
 ## Not implemented yet
 
-Authentication and per-user authorization, project / AI-session / agent-task history, all quick actions (shown disabled as "Planned"), Security Agent secrets vault, login management, countermeasure execution and HOME login, backup/restore, Devv-Agent health probe, and starting modules from HOME.
+Per-user authorization beyond the current owner sign-in model, project / AI-session / agent-task history, most quick actions (shown disabled as "Planned"), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from HOME. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
 
 See `docs/integration-phase-0.md` for the source import process.
