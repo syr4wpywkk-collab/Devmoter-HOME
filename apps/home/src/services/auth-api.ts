@@ -1,5 +1,5 @@
 import { createPasskey, getPasskey } from "./passkey.ts";
-import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice, type HomeVault, type HomeVaultStatus, type VaultCategory } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissions, type HomeTrustedDevice, type HomeVault, type HomeVaultLease, type HomeVaultStatus, type VaultCategory } from "@devmoter/contracts";
 
 export class AuthApiError extends Error {
   readonly status: number;
@@ -87,3 +87,6 @@ export const revealSecret = (id: string, password: string, code?: string) => cal
 export const revokeSecret = (id: string) => call<{ leasesRevoked: number }>("POST", "/vault/secrets/revoke", { id });
 export const rotateVaultKey = (password: string, passphrase: string, code?: string) => call<HomeVaultStatus>("POST", "/vault/rotate", { password, passphrase, code });
 export const revokeLease = (id: string) => call<{ leasesRevoked: number }>("POST", "/vault/leases/revoke", { id });
+export type LeaseInput = { secretId: string; holder: string; purpose: string; destinations: string[]; operations: string[]; paths: string[]; ttlMinutes: number; maxUses: number; inject: HomeVaultLease["inject"] };
+export const grantLease = (input: LeaseInput) => call<{ lease: HomeVaultLease | null }>("POST", "/vault/leases", input);
+export const setLeaseBudget = (id: string, maxUses: number) => call<{ lease: HomeVaultLease | null }>("POST", "/vault/leases/budget", { id, maxUses });

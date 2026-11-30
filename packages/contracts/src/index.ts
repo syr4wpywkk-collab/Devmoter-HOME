@@ -304,6 +304,9 @@ export interface HomeVaultLease {
   destinations: string[];
   operations: string[];
   expiresAt: string;
+  paths: string[];
+  delivery: "proxy" | "value";
+  inject: "bearer" | "x_api_key" | "x_goog_api_key";
   maxUses: number;
   uses: number;
   state: "active" | "expired" | "exhausted" | "revoked";
