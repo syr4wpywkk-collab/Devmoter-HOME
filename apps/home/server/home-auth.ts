@@ -466,6 +466,23 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         revoked: Number(b.revoked) || 0
       }));
     }
+    if (route === "GET /mfa") {
+      return relay(res, await agent("GET", "/v1/auth/mfa", token, undefined, false, device), (b) => ({ enabled: b.enabled === true, pending: b.pending === true }));
+    }
+    if (route === "POST /mfa/enroll" || route === "POST /mfa/confirm" || route === "POST /mfa/disable") {
+      const input = await readInput(req, res);
+      if (!input) return;
+      const password = typeof input.password === "string" && input.password.length <= 1024 ? input.password : undefined;
+      const code = typeof input.code === "string" && /^\d{6}$/.test(input.code) ? input.code : undefined;
+      const step = route.slice("POST /mfa/".length);
+      if ((step !== "confirm" && !password) || (step !== "enroll" && !code)) return sendJson(res, 400, { error: "invalid-request" });
+      const body = JSON.stringify(step === "enroll" ? { password } : step === "confirm" ? { code } : { password, code });
+      return relay(res, await agent("POST", `/v1/auth/mfa/${step}`, token, body, false, device), (b) =>
+        step === "enroll"
+          ? { otpauthUri: str(b.otpauth_uri, 512), secret: str(b.secret, 128) }
+          : { enabled: b.enabled === true, revoked: Number(b.revoked) || 0 }
+      );
+    }
     if (route === "GET /vault") {
       const [st, list, leases] = await Promise.all([
         agent("GET", "/v1/vault/status", token, undefined, false, device),

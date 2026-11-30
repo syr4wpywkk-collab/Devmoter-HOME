@@ -1,8 +1,8 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useState, type FormEvent } from "react";
 import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity, HomePasskey, HomeTrustedDevice } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { AuthApiError, addPasskey, listActivity, listDevices, listPasskeys, listSessions, logout, removeDevice, removePasskey, revokeOtherSessions, revokeSession, revokeSuspiciousSessions } from "../../services/auth-api.ts";
+import { AuthApiError, addPasskey, confirmMfa, disableMfa, enrollMfa, getMfa, listActivity, listDevices, listPasskeys, listSessions, logout, removeDevice, removePasskey, revokeOtherSessions, revokeSession, revokeSuspiciousSessions } from "../../services/auth-api.ts";
 import { passkeysSupported } from "../../services/passkey.ts";
 
 const EVENTS: Record<string, MessageKey> = {
@@ -18,6 +18,82 @@ const EVENTS: Record<string, MessageKey> = {
   passkey_removed: "auth.event.passkeyRemoved",
   passkey_cloned: "auth.event.passkeyCloned"
 };
+
+const MFA_ERRORS: Record<string, MessageKey> = {
+  "invalid-credentials": "auth.mfa.error.password",
+  "invalid-code": "auth.mfa.error.code",
+  "invalid-request": "auth.mfa.error.code",
+  "mfa-required": "auth.mfa.error.session",
+  locked: "auth.mfa.error.locked"
+};
+
+/** Authenticator-app second factor: set up (password, then a code from the app) or turn off. */
+function MfaSection({ onChanged }: { onChanged: () => void }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<{ enabled: boolean; pending: boolean } | null>(null);
+  const [setup, setSetup] = useState<{ otpauthUri: string; secret: string } | null>(null);
+  const [password, setPassword] = useState("");
+  const [code, setCode] = useState("");
+  const [error, setError] = useState<MessageKey | null>(null);
+  const load = useCallback(() => {
+    getMfa().then(setState, () => setState(null));
+  }, []);
+  useEffect(load, [load]);
+  const run = (task: () => Promise<unknown>) => (e: FormEvent) => {
+    e.preventDefault();
+    setError(null);
+    task()
+      .then(() => {
+        setPassword("");
+        setCode("");
+        load();
+      })
+      .catch((err: unknown) => setError((err instanceof AuthApiError && MFA_ERRORS[err.code]) || "auth.mfa.error.failed"))
+      .finally(onChanged);
+  };
+  const codeField = (
+    <label className="dm-field">
+      <span>{t("auth.mfa.code")}</span>
+      <input value={code} inputMode="numeric" autoComplete="one-time-code" pattern="[0-9]{6}" maxLength={6} required onChange={(e) => setCode(e.target.value.trim())} />
+    </label>
+  );
+  const passwordField = (
+    <label className="dm-field">
+      <span>{t("auth.mfa.password")}</span>
+      <input type="password" value={password} autoComplete="current-password" required onChange={(e) => setPassword(e.target.value)} />
+    </label>
+  );
+  return (
+    <>
+      <h3>{t("auth.mfa.title")}</h3>
+      {state === null ? (
+        <p className="dm-muted">{t("overview.connecting")}</p>
+      ) : state.enabled ? (
+        <form className="dm-auth__add" onSubmit={run(() => disableMfa(password, code))}>
+          <p className="dm-muted">{t("auth.mfa.on")}</p>
+          {passwordField}
+          {codeField}
+          <button type="submit" className="dm-button dm-auth__danger">{t("auth.mfa.disable")}</button>
+        </form>
+      ) : setup ? (
+        <form className="dm-auth__add" onSubmit={run(() => confirmMfa(code).then(() => setSetup(null)))}>
+          <p>{t("auth.mfa.scan")}</p>
+          <code className="dm-auth__secret">{setup.secret}</code>
+          <a className="dm-muted" href={setup.otpauthUri}>{t("auth.mfa.openApp")}</a>
+          {codeField}
+          <button type="submit" className="dm-button">{t("auth.mfa.confirm")}</button>
+        </form>
+      ) : (
+        <form className="dm-auth__add" onSubmit={run(() => enrollMfa(password).then(setSetup))}>
+          <p className="dm-muted">{t(state.pending ? "auth.mfa.pending" : "auth.mfa.off")}</p>
+          {passwordField}
+          <button type="submit" className="dm-button">{t("auth.mfa.start")}</button>
+        </form>
+      )}
+      {error ? <p className="dm-login__error" role="alert">{t(error)}</p> : null}
+    </>
+  );
+}
 
 /** Authentication Center: who is signed in, from where, and what happened recently. */
 export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onChanged: () => void }) {
@@ -132,6 +208,7 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
           </ul>
         </>
       ) : null}
+      <MfaSection onChanged={onChanged} />
       <h3>{t("auth.passkeys")}</h3>
       {passkeys.length > 0 ? (
         <ul className="dm-auth__list">

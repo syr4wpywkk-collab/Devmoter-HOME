@@ -170,6 +170,10 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/auth/passkeys/register/options"
             | "/v1/auth/passkeys/register"
             | "/v1/auth/passkeys/remove"
+            | "/v1/auth/mfa"
+            | "/v1/auth/mfa/enroll"
+            | "/v1/auth/mfa/confirm"
+            | "/v1/auth/mfa/disable"
             | "/v1/vault/status"
             | "/v1/vault/unlock"
             | "/v1/vault/lock"
@@ -546,8 +550,104 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
             audit(paths, &me.principal, "remove_passkey", "passkey", Outcome::Allow, &format!("revoked={revoked}"));
             (respond(200, json!({ "removed": 1, "revoked": revoked })), true)
         }
+        ("GET", "/v1/auth/mfa") => {
+            let u = store.users.get(&me.principal.id);
+            let body = json!({
+                "enabled": u.is_some_and(|u| u.totp.is_some()),
+                "pending": u.is_some_and(|u| u.totp_pending.is_some()),
+            });
+            (respond(200, body), false)
+        }
+        ("POST", "/v1/auth/mfa/enroll") => mfa_enroll(paths, store, me, body, now),
+        ("POST", "/v1/auth/mfa/confirm") => mfa_confirm(paths, store, me, body, now),
+        ("POST", "/v1/auth/mfa/disable") => mfa_disable(paths, store, me, body, now),
         _ => (err(405, "method-not-allowed"), false),
     }
+}
+
+/// Starts authenticator-app enrollment after the password is entered again. The secret is shown
+/// once; nothing changes for sign-in until `/v1/auth/mfa/confirm` proves the app has it.
+fn mfa_enroll(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: &Value, now: u64) -> (Response, bool) {
+    let user = me.principal.id.clone();
+    if store.users.get(&user).is_some_and(|u| u.totp.is_some()) {
+        return (err(409, "mfa-on"), false);
+    }
+    if let Err(e) = reauth(paths, store, &me.principal, body, now) {
+        return (err(401, e), true);
+    }
+    let Ok(secret) = totp::new_secret() else {
+        return (err(503, "identity-unavailable"), true);
+    };
+    let Some(u) = store.users.get_mut(&user) else {
+        return (err(401, "session-invalid"), true);
+    };
+    u.totp_pending = Some(Totp {
+        secret: secret.clone(),
+        enrolled_at: now,
+        last_step: None,
+    });
+    audit(paths, &me.principal, "mfa_enroll", "account", Outcome::Allow, "pending");
+    let uri = totp::otpauth_uri("DevMoter", &user, &secret);
+    (respond(200, json!({ "otpauth_uri": uri, "secret": secret })), true)
+}
+
+/// Turns the second factor on. Like the CLI, password-only sessions and trusted browsers end;
+/// this session just entered a code, so it stays and counts as having passed the second factor.
+fn mfa_confirm(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: &Value, now: u64) -> (Response, bool) {
+    let who = me.principal.clone();
+    let code = body["code"].as_str().unwrap_or("");
+    let Some(u) = store.users.get_mut(&who.id) else {
+        return (err(401, "session-invalid"), false);
+    };
+    let Some(mut t) = u.totp_pending.take() else {
+        return (err(409, "mfa-not-pending"), false);
+    };
+    let Some(step) = totp::verify(&t.secret, code, now, None) else {
+        u.totp_pending = Some(t);
+        store.registry.record_failure(who.clone(), AuthMethod::Mfa, now);
+        audit(paths, &who, "mfa_confirm", "account", Outcome::Deny, "invalid_code");
+        return (err(401, "invalid-code"), true);
+    };
+    t.last_step = Some(step);
+    u.totp = Some(t);
+    let removed = std::mem::take(&mut u.trusted_devices);
+    let ids: Vec<String> = store
+        .registry
+        .sessions()
+        .filter(|s| s.principal == who && s.id != me.id && !s.mfa && s.revoked_at.is_none())
+        .map(|s| s.id.clone())
+        .collect();
+    let mut revoked = ids.iter().filter(|id| store.registry.revoke(id, now)).count();
+    revoked += revoke_trusted_sessions(store, &who, &removed, now);
+    store.registry.mark_mfa(&me.id);
+    store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_enabled", Some(me.id.clone()), now);
+    audit(paths, &who, "mfa_confirm", "account", Outcome::Allow, &format!("revoked={revoked}"));
+    (respond(200, json!({ "enabled": true, "revoked": revoked })), true)
+}
+
+/// Turns the second factor off: only from a session that entered a code, with the password and
+/// a fresh code. Trusted browsers end with it, since they stood in for the code.
+fn mfa_disable(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: &Value, now: u64) -> (Response, bool) {
+    let who = me.principal.clone();
+    if !store.users.get(&who.id).is_some_and(|u| u.totp.is_some()) {
+        return (err(409, "mfa-off"), false);
+    }
+    if !passed_second_factor(me) {
+        return (err(403, "mfa-required"), false);
+    }
+    if let Err(e) = reauth(paths, store, &who, body, now) {
+        return (err(401, e), true);
+    }
+    let Some(u) = store.users.get_mut(&who.id) else {
+        return (err(401, "session-invalid"), true);
+    };
+    u.totp = None;
+    u.totp_pending = None;
+    let removed = std::mem::take(&mut u.trusted_devices);
+    let revoked = revoke_trusted_sessions(store, &who, &removed, now);
+    store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_disabled", Some(me.id.clone()), now);
+    audit(paths, &who, "mfa_disable", "account", Outcome::Allow, &format!("revoked={revoked}"));
+    (respond(200, json!({ "enabled": false, "revoked": revoked })), true)
 }
 
 /// A code or a passkey in this session; a trusted browser skipped the code, so it does not count.

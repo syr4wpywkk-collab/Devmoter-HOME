@@ -594,3 +594,74 @@ fn sessions_opened_after_failed_logins_are_flagged_and_can_be_ended() {
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&mine), "", 500).0, 200, "the clean session stays");
     assert!(e.login(PW, 100 + 16 * 60_000).1["session"]["suspicious"].is_null(), "old failures age out");
 }
+
+#[test]
+fn mfa_is_enrolled_confirmed_and_disabled_over_the_api() {
+    use dsa_core::totp;
+    let e = Env::new("mfa-api");
+    let now = 1_234_567_890_000;
+    let mine = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let other = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let post = |path: &str, body: Value, at: u64| e.call("POST", path, Some(&mine), &body.to_string(), at);
+
+    assert_eq!(e.call("GET", "/v1/auth/mfa", Some(&mine), "", now).1["enabled"], false);
+    assert_eq!(
+        post("/v1/auth/mfa/confirm", serde_json::json!({ "code": "000000" }), now).1["error"],
+        "mfa-not-pending"
+    );
+    assert_eq!(
+        post("/v1/auth/mfa/enroll", serde_json::json!({ "password": "wrong" }), now).1["error"],
+        "invalid-credentials"
+    );
+    let (status, enrolled) = post("/v1/auth/mfa/enroll", serde_json::json!({ "password": PW }), now);
+    assert_eq!(status, 200, "{enrolled}");
+    let secret = enrolled["secret"].as_str().unwrap();
+    assert!(enrolled["otpauth_uri"].as_str().unwrap().starts_with("otpauth://totp/"));
+    assert_eq!(e.call("GET", "/v1/auth/mfa", Some(&mine), "", now).1["pending"], true);
+    let code = |at: u64| totp::code(&totp::base32_decode(secret).unwrap(), totp::step_at(at));
+    let wrong = if code(now) == "000000" { "111111" } else { "000000" };
+    assert_eq!(
+        post("/v1/auth/mfa/confirm", serde_json::json!({ "code": wrong }), now).1["error"],
+        "invalid-code"
+    );
+    assert_eq!(e.login(PW, now).0, 200, "sign-in is unchanged until confirmed");
+
+    let (status, on) = post("/v1/auth/mfa/confirm", serde_json::json!({ "code": code(now) }), now);
+    assert_eq!(status, 200, "{on}");
+    assert_eq!(on["revoked"], 2, "the other password-only sessions end");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&other), "", now).0, 401);
+    let (status, me) = e.call("GET", "/v1/auth/session", Some(&mine), "", now);
+    assert_eq!((status, me["session"]["mfa"].clone()), (200, Value::Bool(true)));
+    assert_eq!(e.login(PW, now).1["error"], "mfa-required");
+    assert_eq!(post("/v1/auth/mfa/enroll", serde_json::json!({ "password": PW }), now).1["error"], "mfa-on");
+
+    let later = now + 60_000;
+    assert_eq!(
+        post("/v1/auth/mfa/disable", serde_json::json!({ "password": PW }), later).1["error"],
+        "mfa-required"
+    );
+    let (status, off) = post("/v1/auth/mfa/disable", serde_json::json!({ "password": PW, "code": code(later) }), later);
+    assert_eq!(status, 200, "{off}");
+    assert_eq!(e.login(PW, later).0, 200);
+    assert!(!std::fs::read_to_string(&e.store).unwrap().contains(&code(now)));
+}
+
+#[test]
+fn a_password_only_session_cannot_turn_the_second_factor_off() {
+    use dsa_core::totp;
+    let e = Env::new("mfa-off");
+    let now = 1_234_567_890_000;
+    let token = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let secret = totp::base32_encode(b"12345678901234567890");
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().totp = Some(identity::Totp {
+        secret: secret.clone(),
+        enrolled_at: 1,
+        last_step: None,
+    });
+    s.save(&e.store, 1).unwrap();
+    let code = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(now));
+    let body = serde_json::json!({ "password": PW, "code": code }).to_string();
+    assert_eq!(e.call("POST", "/v1/auth/mfa/disable", Some(&token), &body, now).1["error"], "mfa-required");
+    assert!(IdentityStore::load(&e.store).unwrap().users["owner"].totp.is_some());
+}
