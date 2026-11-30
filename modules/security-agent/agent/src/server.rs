@@ -31,6 +31,39 @@ pub struct Response {
     pub body: String,
 }
 
+static SERVICE_TOKENS: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
+/// Lets `/v1/check` accept per-service tokens from this store (`devmoter-security service issue`).
+pub fn accept_service_tokens(store: std::path::PathBuf) {
+    let _ = SERVICE_TOKENS.set(store);
+}
+
+fn query_principal(query: &str) -> Option<dsa_core::Principal> {
+    let mut vs = query.split('&').filter_map(|p| p.strip_prefix("principal="));
+    // `check_from` uses the last value, so a repeated parameter could ask about someone else.
+    let (Some(v), None) = (vs.next(), vs.next()) else {
+        return None;
+    };
+    crate::defense_cli::principal(&percent_decode(v)?).ok()
+}
+
+/// A service token may only ask about its own principal.
+fn service_check(authorization: Option<&str>, query: &str, check: &dyn Fn(&str) -> Response) -> Response {
+    let token = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+    let caller = token.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t));
+    match caller {
+        None => Response {
+            status: 401,
+            body: r#"{"error":"unauthorized"}"#.into(),
+        },
+        Some(c) if query_principal(query).as_ref() == Some(&c) => check(query),
+        Some(_) => Response {
+            status: 403,
+            body: r#"{"error":"other-principal"}"#.into(),
+        },
+    }
+}
+
 fn bearer_ok(authorization: Option<&str>, token: &str) -> bool {
     authorization
         .and_then(|v| v.trim().strip_prefix("Bearer "))
@@ -73,7 +106,7 @@ pub fn route_with(
         "/v1/posture" if bearer_ok(authorization, token) => json(200, &posture()),
         "/v1/posture" => json(401, r#"{"error":"unauthorized"}"#),
         "/v1/check" if bearer_ok(authorization, token) => check(path.split_once('?').map_or("", |(_, q)| q)),
-        "/v1/check" => json(401, r#"{"error":"unauthorized"}"#),
+        "/v1/check" => service_check(authorization, path.split_once('?').map_or("", |(_, q)| q), check),
         _ => json(404, r#"{"error":"not-found"}"#),
     }
 }

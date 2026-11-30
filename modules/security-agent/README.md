@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check` and `/v1/auth` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check` and `/v1/auth` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity`, `service` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `account reset --user U [--clear-mfa] [--generate]` (recovery-key sign-in recovery: new password, lockout cleared, all the account's sessions ended, second factor optionally removed; works with the agent and HOME down), `backup`, `restore`, `restore test` (restores into a fresh dir under the state dir and records the result for `doctor`) |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -84,6 +84,12 @@ with `counter apply` takes effect without a restart. Node callers use
 `DEVMOTER_SECURITY_AGENT_TOKEN` or `_TOKEN_FILE`) and, once configured, denies everything except
 reads when the agent cannot be reached. BASE (`service:base`) and FAST (`agent:fast-codex`) ask it
 before running queries and Codex tools.
+Give each service its own token instead of the owner's: `devmoter-security service issue
+--principal service:base` prints a `dsasvc_` token once (only its SHA-256 digest is kept in
+`service-tokens.json`, 0600); `service list` / `service revoke --id ID` manage them. A service
+token is accepted only on `/v1/check` and only for its own principal (`403 other-principal`
+otherwise); `/v1/posture` and `/v1/auth` stay owner-only, and an unreadable store accepts no
+service token.
 
 ## Login and sessions
 `devmoter-security identity init --user U` creates a local account (Argon2id hash, password read

@@ -8,7 +8,7 @@
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, state_dir, vault_cli};
+use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, service_tokens, state_dir, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -102,6 +102,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
                 "Security Agent posture API on http://{addr} (posture, /v1/check and /v1/auth; token in {})",
                 state_dir().join("api-token").display()
             );
+            server::accept_service_tokens(service_tokens::path());
             let defense = defense_cli::defense_path();
             let auth_defense = defense.clone();
             let (store, audit) = (identity::store_path(), state_dir().join("audit"));
@@ -129,9 +130,11 @@ fn run(args: Vec<String>) -> Result<(), String> {
         Some("identity") => identity::cli(&args),
         Some("incident") => defense_cli::incident(&args),
         Some("counter") => defense_cli::counter(&args),
+        Some("service") => service_tokens::cli(&args),
         _ => Err(format!(
-            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {}",
+            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {} | {}",
             vault_cli::USAGE,
+            service_tokens::USAGE,
             identity::USAGE,
             defense_cli::USAGE
         )),

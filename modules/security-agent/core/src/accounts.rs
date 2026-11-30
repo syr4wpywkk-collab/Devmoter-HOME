@@ -143,10 +143,18 @@ pub struct StoreLock {
 pub fn lock(store: &Path) -> StoreLock {
     static LOCK: Mutex<()> = Mutex::new(());
     let thread = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let file = store
-        .parent()
-        .filter(|d| d.is_dir())
-        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(store.with_extension("lock")).ok());
+    let file = store.parent().filter(|d| d.is_dir()).and_then(|_| {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        // 0600: another local user who could open the lock could hold it and stall revocation.
+        let f = std::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(store.with_extension("lock"))
+            .ok()?;
+        f.set_permissions(std::fs::Permissions::from_mode(0o600)).ok()?;
+        Some(f)
+    });
     if let Some(f) = &file {
         let _ = f.lock();
     }
