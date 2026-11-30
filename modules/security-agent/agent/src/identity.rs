@@ -4,12 +4,13 @@
 //! login. HOME calls the `/v1/auth/*` API with the agent API token and keeps
 //! the session token in an HttpOnly cookie.
 
+use crate::passkey::{self, Purpose};
 use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
 use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy};
-use dsa_core::{totp, Principal};
+use dsa_core::{totp, webauthn, Principal};
 use serde_json::{json, Value};
 use std::path::Path;
 use std::sync::OnceLock;
@@ -147,7 +148,9 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
     };
     match (req.method, req.path) {
         ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now),
-        ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty() })),
+        ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty(), "passkeys": passkey::status() })),
+        ("POST", "/v1/auth/passkey/options") => passkey_login_options(now),
+        ("POST", "/v1/auth/passkey/login") => passkey_login(paths, &mut store, &body, now),
         (
             m,
             p @ ("/v1/auth/session"
@@ -157,6 +160,10 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/auth/activity"
             | "/v1/auth/devices"
             | "/v1/auth/devices/remove"
+            | "/v1/auth/passkeys"
+            | "/v1/auth/passkeys/register/options"
+            | "/v1/auth/passkeys/register"
+            | "/v1/auth/passkeys/remove"
             | "/v1/vault/status"
             | "/v1/vault/unlock"
             | "/v1/vault/lock"
@@ -209,7 +216,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             }
             r.0
         }
-        (_, "/v1/auth/login" | "/v1/auth/status") => err(405, "method-not-allowed"),
+        (_, "/v1/auth/login" | "/v1/auth/status" | "/v1/auth/passkey/options" | "/v1/auth/passkey/login") => err(405, "method-not-allowed"),
         _ => err(404, "not-found"),
     }
 }
@@ -435,7 +442,207 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
             );
             (respond(200, json!({ "removed": removed.len(), "revoked": revoked })), true)
         }
+        ("GET", "/v1/auth/passkeys") => {
+            let list: Vec<Value> = store
+                .users
+                .get(&me.principal.id)
+                .map_or(vec![], |u| u.passkeys.iter().map(passkey_view).collect());
+            (respond(200, json!({ "passkeys": list })), false)
+        }
+        ("POST", "/v1/auth/passkeys/register/options") => register_options(store, me, now),
+        ("POST", "/v1/auth/passkeys/register") => register_passkey(paths, store, me, body, now),
+        ("POST", "/v1/auth/passkeys/remove") => {
+            let Some(u) = store.users.get_mut(&me.principal.id) else {
+                return (err(401, "session-invalid"), false);
+            };
+            let Some(i) = body["id"].as_str().and_then(|id| u.passkeys.iter().position(|p| p.id == id)) else {
+                return (err(404, "passkey-not-found"), false);
+            };
+            u.passkeys.remove(i);
+            // Sessions do not record which passkey opened them: end every other passkey session.
+            let ids: Vec<String> = store
+                .registry
+                .sessions()
+                .filter(mine)
+                .filter(|s| s.id != me.id && s.method == AuthMethod::Passkey && state_of(s, now) == "active")
+                .map(|s| s.id.clone())
+                .collect();
+            let revoked = ids.iter().filter(|id| store.registry.revoke(id, now)).count();
+            store.registry.record(me.principal.clone(), AuthMethod::Passkey, "passkey_removed", None, now);
+            audit(paths, &me.principal, "remove_passkey", "passkey", Outcome::Allow, &format!("revoked={revoked}"));
+            (respond(200, json!({ "removed": 1, "revoked": revoked })), true)
+        }
         _ => (err(405, "method-not-allowed"), false),
+    }
+}
+
+fn passkey_view(p: &Passkey) -> Value {
+    json!({ "id": p.id, "name": p.name, "created_at": p.created_at, "last_used_at": p.last_used_at, "synced": p.backup_eligible })
+}
+
+fn register_options(store: &mut IdentityStore, me: &Session, now: u64) -> (Response, bool) {
+    let Some(u) = store.users.get_mut(&me.principal.id) else {
+        return (err(401, "session-invalid"), false);
+    };
+    // With a second factor on, only a session that passed it may add a way around the password.
+    if u.totp.is_some() && !me.mfa {
+        return (err(403, "mfa-required"), false);
+    }
+    if u.passkeys.len() >= MAX_PASSKEYS {
+        return (err(409, "too-many-passkeys"), false);
+    }
+    let Ok(rp) = passkey::relying_party() else {
+        return (err(503, "passkeys-unavailable"), false);
+    };
+    let mut changed = false;
+    if u.webauthn_id.is_none() {
+        match dsa_core::crypto::random_bytes::<16>() {
+            Ok(b) => u.webauthn_id = Some(webauthn::b64url(&b)),
+            Err(_) => return (err(503, "identity-unavailable"), false),
+        }
+        changed = true;
+    }
+    let Ok(challenge) = passkey::begin(Purpose::Register { session: me.id.clone() }, now) else {
+        return (err(503, "identity-unavailable"), changed);
+    };
+    let exclude: Vec<Value> = u.passkeys.iter().map(|p| json!({ "type": "public-key", "id": p.id })).collect();
+    let options = json!({
+        "challenge": challenge,
+        "rp": { "id": rp.id, "name": "DevMoter" },
+        "user": { "id": u.webauthn_id, "name": me.principal.id, "displayName": me.principal.id },
+        "pubKeyCredParams": [{ "type": "public-key", "alg": webauthn::EDDSA }, { "type": "public-key", "alg": webauthn::ES256 }],
+        "timeout": passkey::CEREMONY_MS,
+        "attestation": "none",
+        "authenticatorSelection": { "residentKey": "required", "requireResidentKey": true, "userVerification": "required" },
+        "excludeCredentials": exclude,
+    });
+    (respond(200, json!({ "publicKey": options })), changed)
+}
+
+fn register_passkey(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, body: &Value, now: u64) -> (Response, bool) {
+    let (Some(id), Some(client_data), Some(attestation)) = (body["id"].as_str(), body["client_data"].as_str(), body["attestation"].as_str()) else {
+        return (err(400, "id-client-data-and-attestation-required"), false);
+    };
+    let name = body["name"].as_str().unwrap_or("Passkey").trim();
+    if name.is_empty() || name.chars().count() > 64 || name.chars().any(char::is_control) {
+        return (err(400, "invalid-name"), false);
+    }
+    let Ok(rp) = passkey::relying_party() else {
+        return (err(503, "passkeys-unavailable"), false);
+    };
+    let challenge = webauthn::client_challenge(client_data).unwrap_or_default();
+    if passkey::take(&challenge, now) != Some(Purpose::Register { session: me.id.clone() }) {
+        return (err(400, "challenge-expired"), false);
+    }
+    let r = match webauthn::verify_registration(&rp, &challenge, id, client_data, attestation) {
+        Ok(r) => r,
+        Err(e) => {
+            audit(paths, &me.principal, "add_passkey", "passkey", Outcome::Deny, e.as_str());
+            return (respond(400, json!({ "error": "passkey-rejected", "reason": e.as_str() })), false);
+        }
+    };
+    if store.users.values().any(|u| u.passkeys.iter().any(|p| p.id == r.credential_id)) {
+        return (err(409, "passkey-exists"), false);
+    }
+    let Some(u) = store.users.get_mut(&me.principal.id) else {
+        return (err(401, "session-invalid"), false);
+    };
+    if u.totp.is_some() && !me.mfa {
+        return (err(403, "mfa-required"), false);
+    }
+    if u.passkeys.len() >= MAX_PASSKEYS {
+        return (err(409, "too-many-passkeys"), false);
+    }
+    let p = Passkey {
+        id: r.credential_id,
+        name: name.into(),
+        public_key: r.public_key,
+        sign_count: r.sign_count,
+        aaguid: dsa_core::crypto::hex(&r.aaguid),
+        backup_eligible: r.backup_eligible,
+        created_at: now,
+        last_used_at: None,
+    };
+    let view = passkey_view(&p);
+    u.passkeys.push(p);
+    store.registry.record(me.principal.clone(), AuthMethod::Passkey, "passkey_added", None, now);
+    audit(paths, &me.principal, "add_passkey", "passkey", Outcome::Allow, "added");
+    (respond(200, json!({ "passkey": view })), true)
+}
+
+fn passkey_login_options(now: u64) -> Response {
+    let Ok(rp) = passkey::relying_party() else {
+        return err(503, "passkeys-unavailable");
+    };
+    let Ok(challenge) = passkey::begin(Purpose::Login, now) else {
+        return err(503, "identity-unavailable");
+    };
+    // Passkeys are discoverable: no user name is asked for, so none can be probed.
+    respond(
+        200,
+        json!({ "publicKey": { "challenge": challenge, "rpId": rp.id, "timeout": passkey::CEREMONY_MS, "userVerification": "required", "allowCredentials": [] } }),
+    )
+}
+
+fn passkey_login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -> Response {
+    let (Some(id), Some(client_data), Some(auth_data), Some(signature)) = (
+        body["id"].as_str(),
+        body["client_data"].as_str(),
+        body["authenticator_data"].as_str(),
+        body["signature"].as_str(),
+    ) else {
+        return err(400, "invalid-request");
+    };
+    let device = body["device"].as_str();
+    if device.is_some_and(|d| !valid_device(d)) {
+        return err(400, "invalid-request");
+    }
+    let Ok(rp) = passkey::relying_party() else {
+        return err(503, "passkeys-unavailable");
+    };
+    let challenge = webauthn::client_challenge(client_data).unwrap_or_default();
+    if passkey::take(&challenge, now) != Some(Purpose::Login) {
+        return err(401, "challenge-expired");
+    }
+    let Some(user) = store.users.iter().find(|(_, u)| u.passkeys.iter().any(|p| p.id == id)).map(|(n, _)| n.clone()) else {
+        audit(paths, &Principal::user("unknown"), "login", "session", Outcome::Deny, "unknown_passkey");
+        return err(401, "invalid-credentials");
+    };
+    let who = user_principal(&user);
+    if let Some(until) = store.locked_until(&user, now) {
+        audit(paths, &who, "login", "session", Outcome::Deny, "locked");
+        return respond(429, json!({ "error": "locked", "retry_after_ms": until.saturating_sub(now) }));
+    }
+    let u = &store.users[&user];
+    let handle_ok = body["user_handle"].as_str().is_none_or(|h| u.webauthn_id.as_deref() == Some(h));
+    let Some(pk) = u.passkeys.iter().find(|p| p.id == id).cloned() else {
+        return err(401, "invalid-credentials");
+    };
+    let verified = if handle_ok {
+        webauthn::verify_assertion(&rp, &challenge, &pk.public_key, pk.sign_count, client_data, auth_data, signature)
+    } else {
+        Err(webauthn::WebauthnError::Malformed)
+    };
+    match verified {
+        Ok(count) => {
+            if let Some(p) = store.users.get_mut(&user).and_then(|u| u.passkeys.iter_mut().find(|p| p.id == id)) {
+                p.sign_count = count;
+                p.last_used_at = Some(now);
+            }
+            // User verification on the authenticator plus possession of the key: two factors.
+            finish_login(paths, store, &who, AuthMethod::Passkey, true, device, false, now)
+        }
+        Err(e) => {
+            store.registry.record_failure(who.clone(), AuthMethod::Passkey, now);
+            store.note_failure(&user, now);
+            if e == webauthn::WebauthnError::CounterRegressed {
+                // Two authenticators answering for one key: the private key was copied.
+                store.registry.record(who.clone(), AuthMethod::Passkey, "passkey_cloned", None, now);
+            }
+            let _ = store.save(paths.store, now);
+            audit(paths, &who, "login", "session", Outcome::Deny, e.as_str());
+            err(401, "invalid-credentials")
+        }
     }
 }
 

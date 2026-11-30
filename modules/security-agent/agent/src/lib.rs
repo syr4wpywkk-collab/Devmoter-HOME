@@ -5,6 +5,7 @@
 pub mod adapters;
 pub mod defense_cli;
 pub mod identity;
+pub mod passkey;
 pub mod posture;
 pub mod server;
 pub mod service_tokens;

@@ -21,6 +21,7 @@ pub const MAX_ACTIVITY: usize = 1000;
 /// How long a browser that passed the second factor may skip it.
 pub const TRUSTED_DEVICE_MS: u64 = 30 * DAY_MS;
 pub const MAX_TRUSTED_DEVICES: usize = 20;
+pub const MAX_PASSKEYS: usize = 10;
 
 #[derive(Debug, Serialize, Deserialize)]
 pub struct UserRecord {
@@ -36,6 +37,27 @@ pub struct UserRecord {
     /// Browsers remembered after a second-factor sign-in; they still need the password.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub trusted_devices: Vec<TrustedDevice>,
+    /// Passkeys: sign-in without the password, with user verification on the authenticator.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub passkeys: Vec<Passkey>,
+    /// Random WebAuthn user handle (base64url), fixed once the first passkey is made.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub webauthn_id: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Passkey {
+    /// base64url credential ID.
+    pub id: String,
+    pub name: String,
+    pub public_key: crate::webauthn::PublicKey,
+    pub sign_count: u32,
+    pub aaguid: String,
+    /// Synced passkey (iCloud Keychain, Google Password Manager, ...).
+    pub backup_eligible: bool,
+    pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -173,6 +195,8 @@ impl IdentityStore {
             totp: None,
             totp_pending: None,
             trusted_devices: Vec::new(),
+            passkeys: Vec::new(),
+            webauthn_id: None,
         });
         // A new password (change or recovery) means the old one may be known: forget remembered browsers.
         u.trusted_devices.clear();
