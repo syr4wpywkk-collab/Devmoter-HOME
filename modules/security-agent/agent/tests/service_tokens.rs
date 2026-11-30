@@ -26,6 +26,11 @@ fn service_tokens_only_check_their_own_principal() {
     assert_eq!(get("/v1/check?principal=service:base&op=mutation", &base), 200);
     assert_eq!(get("/v1/check?principal=service%3Abase&op=mutation", &base), 200);
     assert_eq!(get("/v1/check?principal=agent:fast-codex&op=mutation", &base), 403, "not about another service");
+    assert_eq!(
+        get("/v1/check?principal=service:base&principal=agent:fast-codex&op=read", &base),
+        403,
+        "no smuggled principal"
+    );
     assert_eq!(get("/v1/check?principal=agent:fast-codex&op=tool_execution", &fast), 200);
     assert_eq!(get("/v1/posture", &base), 401, "posture stays owner-only");
     assert_eq!(get("/v1/check?principal=agent:fast-codex&op=read", &owner), 200, "owner token still works");
@@ -59,11 +64,12 @@ fn service_tokens_only_check_their_own_principal() {
 #[test]
 fn service_cli_issues_lists_and_revokes() {
     let dir = std::env::temp_dir().join(format!("dsa-svc-cli-{}", std::process::id()));
-    let run = |args: &[&str]| {
+    let d = dir.clone();
+    let run = move |args: &[&str]| {
         let o = Command::new(env!("CARGO_BIN_EXE_devmoter-security"))
             .arg("service")
             .args(args)
-            .env("DEVMOTER_SECURITY_DIR", &dir)
+            .env("DEVMOTER_SECURITY_DIR", &d)
             .output()
             .unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
@@ -78,6 +84,16 @@ fn service_cli_issues_lists_and_revokes() {
     assert!(!run(&["revoke", "--id", &id]).0);
     assert!(!run(&["issue", "--principal", "nokind"]).0);
     assert!(!run(&["issue", "--principal", "user:owner"]).0);
+    let issuers: Vec<_> = (0..8)
+        .map(|_| {
+            std::thread::spawn({
+                let run = run.clone();
+                move || run(&["issue", "--principal", "service:base"]).0
+            })
+        })
+        .collect();
+    assert!(issuers.into_iter().all(|h| h.join().unwrap()));
+    assert_eq!(run(&["list"]).1.lines().filter(|l| l.contains("active")).count(), 8, "no concurrent issue lost");
     let store = std::fs::read_to_string(dir.join("service-tokens.json")).unwrap();
     assert!(!store.contains(out.trim()));
     std::fs::remove_dir_all(dir).unwrap();

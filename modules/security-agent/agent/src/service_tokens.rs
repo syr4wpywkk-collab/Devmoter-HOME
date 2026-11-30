@@ -107,6 +107,11 @@ fn flag(args: &[String], name: &str) -> Option<String> {
 /// `devmoter-security service ...`
 pub fn cli(args: &[String]) -> Result<(), String> {
     let p = path();
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| format!("cannot create {}: {e}", d.display()))?;
+    }
+    // Concurrent issue/revoke must not save a stale list over each other (a revoked token coming back).
+    let _guard = dsa_core::accounts::lock(&p);
     let mut store = ServiceTokens::load(&p)?;
     match args.get(1).map(String::as_str) {
         Some("issue") => {
