@@ -211,3 +211,26 @@ fn owner_api_token_and_profile_hermes_home_are_checked() {
     assert_eq!(got, vec![(Severity::High, "m.md".into()), (Severity::Critical, "MEMORY.md".into())]);
     assert!(r.findings.iter().all(|f| !f.message.contains(&owner)));
 }
+
+#[cfg(unix)]
+#[test]
+fn unlistable_hermes_profile_keeps_the_others() {
+    use std::os::unix::fs::PermissionsExt;
+    if running_as_root() {
+        return;
+    }
+    let home = tmp("hermes-perm");
+    let root = home.0.join(".hermes");
+    std::fs::create_dir_all(root.join("profiles/work/memories")).unwrap();
+    std::fs::create_dir_all(root.join("memories")).unwrap();
+    std::fs::write(root.join("profiles/work/memories/m.md"), "ghp_aB3dE6gH9jK2mN5pQ8sT1vW4yZ7bC0eF3hJ6\n").unwrap();
+    std::fs::set_permissions(root.join("memories"), std::fs::Permissions::from_mode(0o000)).unwrap();
+    let r = secret_rules::ai_context(&NoGit, &home.0, &home.0, &root.join("profiles/work"), None);
+    std::fs::set_permissions(root.join("memories"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(r.coverage, Coverage::Failed);
+    assert_eq!(r.findings.len(), 1, "{:?}", r.findings);
+}
+
+fn running_as_root() -> bool {
+    std::process::Command::new("id").arg("-u").output().is_ok_and(|o| o.stdout.starts_with(b"0\n"))
+}

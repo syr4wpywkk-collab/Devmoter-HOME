@@ -173,21 +173,29 @@ fn context_findings(path: &Path, text: &str, owner_token: Option<&str>) -> Vec<F
 }
 
 /// Hermes memory and persona files, for the default home and every profile.
-fn hermes_files(hermes: &Path) -> Result<Vec<PathBuf>, String> {
+/// Every Hermes home's `SOUL.md` and memories; a directory that cannot be listed is recorded in
+/// `errors` and the others are still checked.
+fn hermes_files(given: &Path, errors: &mut Vec<String>) -> Vec<PathBuf> {
     // HERMES_HOME may name a profile (`<root>/profiles/<name>`); every profile under the root is checked.
-    let hermes = match hermes.parent() {
+    let root = match given.parent() {
         Some(p) if p.file_name().is_some_and(|n| n == "profiles") => p.parent().unwrap_or(p),
-        _ => hermes,
+        _ => given,
     };
-    let mut homes = vec![hermes.to_path_buf()];
-    match std::fs::read_dir(hermes.join("profiles")) {
+    let mut homes = vec![root.to_path_buf()];
+    match std::fs::read_dir(root.join("profiles")) {
         Ok(rd) => {
             for e in rd {
-                homes.push(e.map_err(|e| format!("{}: {e}", hermes.display()))?.path());
+                match e {
+                    Ok(e) => homes.push(e.path()),
+                    Err(e) => errors.push(format!("{}/profiles: {e}", root.display())),
+                }
             }
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(format!("{}/profiles: {e}", hermes.display())),
+        Err(e) => errors.push(format!("{}/profiles: {e}", root.display())),
+    }
+    if !homes.iter().any(|h| h == given) {
+        homes.push(given.to_path_buf());
     }
     let mut out = Vec::new();
     for h in homes {
@@ -195,17 +203,18 @@ fn hermes_files(hermes: &Path) -> Result<Vec<PathBuf>, String> {
         match std::fs::read_dir(h.join("memories")) {
             Ok(rd) => {
                 for e in rd {
-                    let p = e.map_err(|e| format!("{}: {e}", h.display()))?.path();
-                    if p.extension().is_some_and(|x| x == "md") {
-                        out.push(p);
+                    match e {
+                        Ok(e) if e.path().extension().is_some_and(|x| x == "md") => out.push(e.path()),
+                        Ok(_) => {}
+                        Err(e) => errors.push(format!("{}/memories: {e}", h.display())),
                     }
                 }
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-            Err(e) => return Err(format!("{}/memories: {e}", h.display())),
+            Err(e) => errors.push(format!("{}/memories: {e}", h.display())),
         }
     }
-    Ok(out)
+    out
 }
 
 /// `dsa_rule.ai_context`: agent instruction and memory files in the repository (tracked and
@@ -215,10 +224,7 @@ fn hermes_files(hermes: &Path) -> Result<Vec<PathBuf>, String> {
 pub fn ai_context(runner: &dyn Runner, root: &Path, home: &Path, hermes: &Path, owner_token: Option<&str>) -> ScanResult {
     let mut files: Vec<PathBuf> = HOME_CONTEXT.iter().map(|p| home.join(p)).collect();
     let mut errors = Vec::new();
-    match hermes_files(hermes) {
-        Ok(f) => files.extend(f),
-        Err(e) => errors.push(e),
-    }
+    files.extend(hermes_files(hermes, &mut errors));
     match runner.find("git") {
         None => errors.push("git not installed: repository context files not checked".into()),
         Some(git) => {
