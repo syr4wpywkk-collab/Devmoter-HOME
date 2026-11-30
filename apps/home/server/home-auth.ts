@@ -174,6 +174,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const method = req.method === "HEAD" ? "GET" : req.method;
     const route = `${method} ${sub}`;
     if (route === "GET /status") return sendJson(res, 200, await status(req));
+    // Sign-in is off: do not let anyone on loopback drive the agent's login (e.g. lock an account).
+    if (mode !== "required") return sendJson(res, 404, { error: "auth-off" });
     if (method === "POST" && !sameOrigin(req)) return sendJson(res, 403, { error: "cross-origin-refused" });
 
     if (route === "POST /login") {
