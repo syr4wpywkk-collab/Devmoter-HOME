@@ -89,10 +89,16 @@ before running queries and Codex tools.
 `devmoter-security identity init --user U` creates a local account (Argon2id hash, password read
 from the terminal or `DEVMOTER_IDENTITY_PASSWORD_FILE`); `passwd` changes it and ends that user's
 sessions; `users`, `sessions`, `revoke (--id ID | --user U --all)` and `activity` manage the rest.
-State is `identity.json` (mode 0600) and holds only password hashes and session-token digests.
+`identity mfa enroll --user U` prints an `otpauth://` URI for an authenticator app (RFC 6238,
+SHA-1, 6 digits, 30 s); `mfa confirm --user U` (code read from stdin, never argv) turns it on and ends that user's
+password-only sessions; `mfa disable` turns it off. With MFA on, `login` needs `"code"` as well
+(`401 mfa-required` / `invalid-code`); a code works once, one step of clock drift is allowed, and
+wrong codes count toward the lockout.
+State is `identity.json` (mode 0600) and holds password hashes, session-token digests and the
+TOTP secrets (which, unlike passwords, must stay recoverable to check codes).
 
 The `serve` port also answers `/v1/auth/*`, always behind the API bearer token:
-`POST login` (`{"user","password","device"?}`, returns the session token once), `GET status`,
+`POST login` (`{"user","password","device"?,"code"?}`, returns the session token once), `GET status`,
 `GET session`, `POST logout`, `GET sessions`, `POST revoke` (`{"id"}` or `{"all":true,"keep_current"?}`)
 and `GET activity`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
 15 minutes lock the account (429); unknown users get the same answer and cost as wrong passwords;

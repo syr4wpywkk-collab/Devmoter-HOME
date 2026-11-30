@@ -9,7 +9,7 @@ use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{write_durable, DefendedOp, DefenseState};
 use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry};
-use dsa_core::Principal;
+use dsa_core::{totp, Principal};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::BTreeMap;
@@ -29,6 +29,22 @@ pub struct UserRecord {
     pub password: String,
     pub created_at: u64,
     pub password_changed_at: u64,
+    /// Confirmed second factor: sign-in then needs a code as well as the password.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<Totp>,
+    /// Enrolled with `identity mfa enroll` but not yet confirmed with a code.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_pending: Option<Totp>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Totp {
+    /// Base32 RFC 6238 secret. `identity.json` is mode 0600, like the password hashes beside it.
+    pub secret: String,
+    pub enrolled_at: u64,
+    /// Last step a code was accepted for; codes at or before it are refused (no replay).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_step: Option<u64>,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -105,15 +121,15 @@ impl IdentityStore {
             return Err(format!("passwords are {MIN_PASSWORD} to {MAX_PASSWORD} characters"));
         }
         let phc = password_hash(password.as_bytes())?;
-        let created_at = self.users.get(user).map_or(now, |u| u.created_at);
-        self.users.insert(
-            user.into(),
-            UserRecord {
-                password: phc,
-                created_at,
-                password_changed_at: now,
-            },
-        );
+        let u = self.users.entry(user.into()).or_insert_with(|| UserRecord {
+            password: String::new(),
+            created_at: now,
+            password_changed_at: now,
+            totp: None,
+            totp_pending: None,
+        });
+        u.password = phc;
+        u.password_changed_at = now;
         Ok(())
     }
 }
@@ -309,6 +325,26 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
         return err(401, "invalid-credentials");
     }
+    let mfa = match store.users.get(user).and_then(|u| u.totp.as_ref()) {
+        None => false,
+        Some(t) => {
+            let Some(code) = body["code"].as_str() else {
+                audit(paths, &who, "login", "session", Outcome::Deny, "mfa_required");
+                return err(401, "mfa-required");
+            };
+            let Some(step) = totp::verify(&t.secret, code, now, t.last_step) else {
+                store.registry.record_failure(who.clone(), AuthMethod::Mfa, now);
+                store.note_failure(user, now);
+                let _ = store.save(paths.store, now);
+                audit(paths, &who, "login", "session", Outcome::Deny, "invalid_code");
+                return err(401, "invalid-code");
+            };
+            if let Some(t) = store.users.get_mut(user).and_then(|u| u.totp.as_mut()) {
+                t.last_step = Some(step);
+            }
+            true
+        }
+    };
     let d = defense(paths.defense, &who);
     if d == Defense::Unavailable {
         audit(paths, &who, "login", "session", Outcome::Deny, "defense_unavailable");
@@ -320,14 +356,10 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         audit(paths, &who, "login", "session", Outcome::Deny, "blocked_by_countermeasure");
         return err(403, "blocked_by_security_agent");
     }
-    let (session, token) = match store.registry.issue(
-        who.clone(),
-        AuthMethod::Password,
-        false,
-        device.map(String::from),
-        now,
-        SessionPolicy::default(),
-    ) {
+    let (session, token) = match store
+        .registry
+        .issue(who.clone(), AuthMethod::Password, mfa, device.map(String::from), now, SessionPolicy::default())
+    {
         Ok(v) => v,
         Err(_) => return err(503, "identity-unavailable"),
     };
@@ -432,7 +464,7 @@ pub fn revoke_blocked(paths: &AuthPaths, state: &DefenseState, now: u64) -> Resu
     Ok(revoked)
 }
 
-pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U]";
+pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U] | mfa (enroll | confirm | disable) --user U";
 
 pub fn store_path() -> std::path::PathBuf {
     crate::state_dir().join("identity.json")
@@ -455,6 +487,15 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let new_password = match sub {
         Some("init" | "passwd") => Some(crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?),
         _ => None,
+    };
+    // The confirmation code is read from stdin, never argv, where other local users could see it.
+    let confirm_code = if sub == Some("mfa") && args.get(2).map(String::as_str) == Some("confirm") {
+        eprint!("Code from the authenticator app: ");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).map_err(|e| e.to_string())?;
+        Some(line.trim().to_string())
+    } else {
+        None
     };
     let mut guard = Some(lock(&path));
     let now = dsa_core::crypto::now_ms();
@@ -490,9 +531,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         Some("users") => {
             for (name, u) in &store.users {
                 println!(
-                    "{name}\tcreated {}\tpassword changed {}",
+                    "{name}\tcreated {}\tpassword changed {}\tmfa {}",
                     fmt_time(u.created_at),
-                    fmt_time(u.password_changed_at)
+                    fmt_time(u.password_changed_at),
+                    if u.totp.is_some() { "on" } else { "off" }
                 );
             }
         }
@@ -536,6 +578,60 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     a.method,
                     a.session_id.as_deref().unwrap_or("-")
                 );
+            }
+        }
+        Some("mfa") => {
+            let user = user.ok_or("--user is required")?;
+            let who = user_principal(&user);
+            let u = store.users.get_mut(&user).ok_or(format!("no user {user}"))?;
+            match args.get(2).map(String::as_str) {
+                Some("enroll") => {
+                    let secret = totp::new_secret().map_err(|e| e.to_string())?;
+                    u.totp_pending = Some(Totp {
+                        secret: secret.clone(),
+                        enrolled_at: now,
+                        last_step: None,
+                    });
+                    store.save(&path, now)?;
+                    audit(&paths, &who, "mfa_enroll", "account", Outcome::Allow, "pending");
+                    eprintln!("Add this to an authenticator app, then run `identity mfa confirm --user {user}`:");
+                    println!("{}", totp::otpauth_uri("DevMoter", &user, &secret));
+                    println!("secret: {secret}");
+                }
+                Some("confirm") => {
+                    let code = confirm_code.unwrap_or_default();
+                    let mut t = u.totp_pending.take().ok_or("run `identity mfa enroll` first")?;
+                    let Some(step) = totp::verify(&t.secret, &code, now, None) else {
+                        u.totp_pending = Some(t);
+                        audit(&paths, &who, "mfa_confirm", "account", Outcome::Deny, "invalid_code");
+                        return Err("code does not match; check the device clock and try again".into());
+                    };
+                    t.last_step = Some(step);
+                    u.totp = Some(t);
+                    // Sessions signed in with the password alone end; the next sign-in needs a code.
+                    let ids: Vec<String> = store
+                        .registry
+                        .sessions()
+                        .filter(|s| s.principal == who && !s.mfa && s.revoked_at.is_none())
+                        .map(|s| s.id.clone())
+                        .collect();
+                    for id in &ids {
+                        store.registry.revoke(id, now);
+                    }
+                    store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_enabled", None, now);
+                    store.save(&path, now)?;
+                    audit(&paths, &who, "mfa_confirm", "account", Outcome::Allow, &format!("revoked={}", ids.len()));
+                    println!("mfa on: {user} (sessions revoked: {})", ids.len());
+                }
+                Some("disable") => {
+                    let was = u.totp.take().is_some();
+                    u.totp_pending = None;
+                    store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_disabled", None, now);
+                    store.save(&path, now)?;
+                    audit(&paths, &who, "mfa_disable", "account", Outcome::Allow, &format!("was_on={was}"));
+                    println!("mfa off: {user}");
+                }
+                _ => return Err(format!("usage: {USAGE}")),
             }
         }
         _ => return Err(format!("usage: {USAGE}")),

@@ -192,7 +192,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       }
       if (typeof input?.user !== "string" || typeof input.password !== "string") return sendJson(res, 400, { error: "invalid-request" });
       const device = deviceId(req) ?? `home-${randomBytes(16).toString("base64url")}`;
-      const reply = await agent("POST", "/v1/auth/login", null, JSON.stringify({ user: input.user, password: input.password, device }));
+      const code = typeof input.code === "string" && /^\d{6}$/.test(input.code) ? input.code : undefined;
+      const reply = await agent("POST", "/v1/auth/login", null, JSON.stringify({ user: input.user, password: input.password, device, code }));
       if (reply !== "not-connected" && reply.status === 200) {
         const token = reply.body.token;
         const session = parseSession(reply.body.session, device);
