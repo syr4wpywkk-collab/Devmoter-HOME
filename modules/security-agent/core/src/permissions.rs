@@ -839,7 +839,8 @@ impl PermissionEngine {
     pub fn analyze(&self, now: u64) -> Vec<PermissionFinding> {
         let ctx = RequestContext::at(now);
         let mut out = Vec::new();
-        for g in self.grants.values().filter(|g| g.revoked_at.is_none() && g.effect == Effect::Allow) {
+        let live = |g: &&Grant| g.revoked_at.is_none() && g.effect == Effect::Allow && g.conditions.expires_at.is_none_or(|x| now < x);
+        for g in self.grants.values().filter(live) {
             let ai = g.subject.kind.is_ai();
             let mut push = |kind: FindingKind, severity: Severity| {
                 out.push(PermissionFinding {
