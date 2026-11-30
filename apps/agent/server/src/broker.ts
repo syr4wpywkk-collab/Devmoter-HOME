@@ -75,9 +75,10 @@ export function configModelBaseUrl(yaml: string): string {
  * Credentials Hermes keeps in an auth.json for `provider` that it could pick instead of the
  * Broker token: pool rows (`hermes auth add`, OAuth, seeded files) and per-provider OAuth state.
  * `env:<VAR>` rows are allowed for the provider's own key variables: Hermes stores them without
- * the value and re-reads the variable, which the launcher sets to the token or removes.
+ * the value and re-reads the variable, which the launcher sets to the token or removes. Older
+ * Hermes saved the value too; a row still holding anything but the token is refused.
  */
-export function storedCredentials(authJson: string, provider: string, keyVars: string[]): string[] {
+export function storedCredentials(authJson: string, provider: string, keyVars: string[], token: string): string[] {
   let store: unknown;
   try {
     // Hermes reads auth.json as utf-8-sig.
@@ -91,7 +92,8 @@ export function storedCredentials(authJson: string, provider: string, keyVars: s
   for (const row of Array.isArray(rows) ? rows : []) {
     const r = rec(row);
     const source = typeof r.source === 'string' ? r.source : 'unknown';
-    if (source.startsWith('env:') && isKeyVar(source.slice(4), keyVars)) continue;
+    const valued = Object.entries(r).some(([k, v]) => /(?:^|_)(?:token|key|secret)$/.test(k) && typeof v === 'string' && v !== '' && v !== token);
+    if (source.startsWith('env:') && isKeyVar(source.slice(4), keyVars) && !valued) continue;
     found.push(typeof r.label === 'string' && r.label ? `${source} (${r.label})` : source);
   }
   if (rec(store).providers && provider in rec(rec(store).providers)) found.push('saved sign-in');
@@ -125,7 +127,7 @@ export function hermesBrokerEnv(
     if (!LEASE.test(lease)) return { ok: false, error: `invalid lease id for ${slug}` };
     const kept = [...stored].find((k) => k === p.baseUrlVar || isKeyVar(k, p.keyVars));
     if (kept) return { ok: false, error: `${kept} is set in the Hermes .env and would replace the Broker's; remove it` };
-    const saved = (opts.hermesAuth ?? []).flatMap((a) => storedCredentials(a, slug, p.keyVars));
+    const saved = (opts.hermesAuth ?? []).flatMap((a) => storedCredentials(a, slug, p.keyVars, opts.token));
     if (saved.length) {
       return {
         ok: false,

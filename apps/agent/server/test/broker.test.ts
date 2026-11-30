@@ -50,10 +50,13 @@ describe('Hermes Secret Broker env', () => {
     const own = { source: `env:${keyVar}`, secret_fingerprint: 'sha256:0123456789abcdef' };
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([own, { source: `env:${keyVar}_2` }])] }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [`\uFEFF${auth([own])}`] }).ok).toBe(true);
+    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([{ ...own, access_token: opts.token }])] }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([]), JSON.stringify({ credential_pool: { other: [{ source: 'manual' }] } })] }).ok).toBe(true);
     for (const bad of [
       [auth([own, { source: 'manual', label: 'work' }])],
       [auth([{ source: 'env:OTHER_KEY' }])],
+      [auth([{ source: `env:${keyVar}`, access_token: 'sk-real' }])],
+      [auth([{ source: `env:${keyVar}_2`, refresh_token: 'rt-real' }])],
       [auth([{ source: 'claude_code' }])],
       [auth([], { [slug]: { access_token: 'x' } })],
       ['{not json'],
@@ -62,7 +65,7 @@ describe('Hermes Secret Broker env', () => {
       expect(r.ok).toBe(false);
       if (!r.ok) expect(r.error).toContain(`hermes auth remove ${slug}`);
     }
-    expect(storedCredentials(auth([{ source: 'manual', label: 'work' }]), slug, [keyVar])).toEqual(['manual (work)']);
+    expect(storedCredentials(auth([{ source: 'manual', label: 'work' }]), slug, [keyVar], opts.token)).toEqual(['manual (work)']);
   });
 
   it('drops numbered pool keys from the environment and refuses them in .env', () => {
