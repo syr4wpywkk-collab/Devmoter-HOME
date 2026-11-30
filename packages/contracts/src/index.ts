@@ -181,6 +181,8 @@ export interface HomeAuthSession {
   lastSeen: string;
   state: "active" | "expired" | "revoked";
   current: boolean;
+  /** Opened right after several failed sign-ins. */
+  suspicious: boolean;
 }
 
 export interface HomeAuthStatus {

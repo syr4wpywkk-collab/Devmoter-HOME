@@ -49,3 +49,4 @@ export const listSessions = () => call<{ sessions: HomeAuthSession[] }>("GET", "
 export const listActivity = () => call<{ activity: HomeLoginActivity[] }>("GET", "/activity").then((r) => r.activity);
 export const revokeSession = (id: string) => call<{ revoked: number }>("POST", "/revoke", { id });
 export const revokeOtherSessions = () => call<{ revoked: number }>("POST", "/revoke", { others: true });
+export const revokeSuspiciousSessions = () => call<{ revoked: number }>("POST", "/revoke", { suspicious: true });

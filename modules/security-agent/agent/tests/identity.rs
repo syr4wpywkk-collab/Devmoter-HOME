@@ -43,6 +43,29 @@ impl Env {
                 session,
                 body,
                 passive: false,
+                device: None,
+            },
+            now,
+        );
+        (r.status, serde_json::from_str(&r.body).unwrap())
+    }
+
+    fn call_from(&self, device: &str, path: &str, session: &str, body: &str, now: u64) -> (u16, Value) {
+        let paths = AuthPaths {
+            store: &self.store,
+            defense: &self.defense,
+            audit: None,
+        };
+        let method = if body.is_empty() { "GET" } else { "POST" };
+        let r = identity::handle(
+            &paths,
+            &AuthRequest {
+                method,
+                path,
+                session: Some(session),
+                body,
+                passive: false,
+                device: Some(device),
             },
             now,
         );
@@ -155,6 +178,7 @@ fn passive_checks_do_not_extend_the_idle_timeout() {
                 session: Some(&token),
                 body: "",
                 passive: true,
+                device: None,
             },
             now,
         )
@@ -533,4 +557,38 @@ fn accounts_without_a_second_factor_get_no_device_token() {
     let (status, r) = e.call("POST", "/v1/auth/login", None, &body, 5);
     assert_eq!(status, 200);
     assert!(r.get("device_token").is_none());
+}
+
+#[test]
+fn a_session_used_from_another_device_is_ended_and_recorded() {
+    let e = Env::new("moved");
+    let token = e.login(PW, 10).1["token"].as_str().unwrap().to_string();
+    assert_eq!(e.call_from("dev-abcdef12", "/v1/auth/session", &token, "", 20).0, 200);
+    assert_eq!(e.call_from("dev-stolen99", "/v1/auth/session", &token, "", 30).0, 401);
+    assert_eq!(
+        e.call_from("dev-abcdef12", "/v1/auth/session", &token, "", 40).0,
+        401,
+        "the copied token is gone for its owner too"
+    );
+    let s = IdentityStore::load(&e.store).unwrap();
+    assert!(s.registry.activity().iter().any(|a| a.event == "session_suspicious"));
+}
+
+#[test]
+fn sessions_opened_after_failed_logins_are_flagged_and_can_be_ended() {
+    let e = Env::new("suspicious");
+    let mine = e.login(PW, 10).1["token"].as_str().unwrap().to_string();
+    for i in 0..3 {
+        assert_eq!(e.login("wrong password!!", 100 + i).0, 401);
+    }
+    let theirs = e.login(PW, 200).1;
+    assert_eq!(theirs["session"]["suspicious"], "after_failed_logins");
+    let (_, list) = e.call("GET", "/v1/auth/sessions", Some(&mine), "", 300);
+    let flagged: Vec<&Value> = list["sessions"].as_array().unwrap().iter().filter(|s| !s["suspicious"].is_null()).collect();
+    assert_eq!(flagged.len(), 1);
+    assert_eq!(flagged[0]["current"], false);
+    let (status, out) = e.call("POST", "/v1/auth/revoke", Some(&mine), r#"{"suspicious":true}"#, 400);
+    assert_eq!((status, out["revoked"].as_u64()), (200, Some(1)));
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&mine), "", 500).0, 200, "the clean session stays");
+    assert!(e.login(PW, 100 + 16 * 60_000).1["session"]["suspicious"].is_null(), "old failures age out");
 }

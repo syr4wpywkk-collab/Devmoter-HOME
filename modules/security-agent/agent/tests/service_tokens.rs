@@ -41,6 +41,7 @@ fn service_tokens_only_check_their_own_principal() {
         session: None,
         body: "",
         passive: false,
+        device: None,
     };
     let auth = format!("Bearer {base}");
     let ok = |_: &devmoter_security::identity::AuthRequest| server::Response {
