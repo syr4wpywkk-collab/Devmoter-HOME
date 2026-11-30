@@ -288,6 +288,7 @@ fn account_reset_needs_the_recovery_key_and_ends_every_session() {
         c.output().unwrap()
     };
     std::fs::write(dir.join("newpw"), "a brand new password\n").unwrap();
+    assert!(IdentityStore::default().set_password("owner", "two\nline password", now).is_err());
     let key = extract_key(&run(&dir, &["key", "init"], None));
     let bad = dir.join("bad");
     std::fs::write(&bad, "dsarec_AAAAA-AAAAA-AAAAA").unwrap();

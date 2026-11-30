@@ -115,6 +115,10 @@ impl IdentityStore {
         if n < MIN_PASSWORD || password.len() > MAX_PASSWORD {
             return Err(format!("passwords are {MIN_PASSWORD} to {MAX_PASSWORD} characters"));
         }
+        // A sign-in form cannot type a newline or other control character, so such a password could never be used.
+        if password.chars().any(char::is_control) {
+            return Err("passwords cannot contain line breaks or other control characters".into());
+        }
         let phc = password_hash(password.as_bytes())?;
         let u = self.users.entry(user.into()).or_insert_with(|| UserRecord {
             password: String::new(),
