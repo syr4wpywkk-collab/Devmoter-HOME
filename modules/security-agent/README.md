@@ -268,5 +268,22 @@ HOME's Security page lists the last scan's findings with what was decided about 
 
 Dispositions live in `<state>/detection.json` (0600) and always expire. A recorded finding is still listed; A `key` covers one finding of one scan target, so the same file flagged in two repositories needs two decisions. `/v1/posture` names it in `suppressed` (`{target, fingerprint}`), and HOME leaves it out of the open count. An unreadable store suppresses nothing. A finding only counts as resolved when the scanner that reported it covered the same target in the new scan, so a failed scanner keeps its findings open. Never write a secret value in a reason.
 
+
+## Credentials in AI context and BASE
+
+`scan` adds two read-only results; findings name the file, line and kind of credential, never the value:
+
+- `dsa_rule.ai_context` (`devmoter.secret_in_ai_context`, rule 14): agent instruction and memory
+  files (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `SOUL.md`, `.cursorrules`, `.cursor/rules/`,
+  `.github/copilot-instructions.md` in the repository; `~/.claude`, `~/.codex`, `~/.gemini`; Hermes
+  `SOUL.md` and `memories/*.md` under `$HERMES_HOME` or `~/.hermes`, every profile). Security Agent
+  tokens (and the owner API token, matched by value), recovery keys and private keys are critical, provider API keys high. Placeholders such as
+  `sk-xxxx…` are ignored. An unreadable file fails the scan, keeping the other findings.
+- `dsa_rule.base_credentials` (`devmoter.base_admin_credential_exposure`, rule 4): BASE's
+  configuration (`$DEVMOTER_BASE_CONFIG`, else `modules/base/devmoter-base.config.json`). A full
+  `dmb_` API key in the configuration, its audit log, a `.env` next to it or the key store (which
+  holds hashes only) is critical; a key store readable by other accounts or tracked by git is
+  high. A BASE key in an AI context file is reported under the same rule.
+
 ## Not done yet (later phases)
 Sandbox executors, Devv-Agent wiring, BYOK AI Security Auditor.

@@ -17,6 +17,7 @@ pub mod runtime;
 pub mod sandbox;
 pub mod sandbox_api;
 pub mod sandbox_cli;
+pub mod secret_rules;
 pub mod server;
 pub mod service_tokens;
 pub mod supply;
