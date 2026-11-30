@@ -408,7 +408,103 @@ fn cli_enrolls_and_confirms_a_second_factor() {
     );
     assert!(run_in(&["mfa", "confirm", "--user", "owner"], &format!("{code}\n")).0);
     assert!(run(&["users"]).1.contains("mfa on"));
+    assert!(run(&["devices", "--user", "owner"]).0);
+    let (ok, out) = run(&["devices", "remove", "--user", "owner", "--all"]);
+    assert!(ok && out.contains("removed 0 trusted device(s)"), "{out}");
+    assert!(!run(&["devices", "remove", "--user", "owner", "--id", "tdv_missing"]).0);
     assert!(run(&["mfa", "disable", "--user", "owner"]).0);
     assert!(run(&["users"]).1.contains("mfa off"));
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn trusted_devices_skip_the_code_until_removed_or_expired() {
+    use dsa_core::totp;
+    let e = Env::new("trusted");
+    let secret = totp::base32_encode(b"12345678901234567890");
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().totp = Some(identity::Totp {
+        secret: secret.clone(),
+        enrolled_at: 1,
+        last_step: None,
+    });
+    s.save(&e.store, 1).unwrap();
+    let now = 1_234_567_890_000;
+    let good = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(now));
+    let login = |extra: Value, pw: &str, at: u64| {
+        let mut body = serde_json::json!({ "user": "owner", "password": pw, "device": "dev-abcdef12" });
+        for (k, v) in extra.as_object().unwrap() {
+            body[k] = v.clone();
+        }
+        e.call("POST", "/v1/auth/login", None, &body.to_string(), at)
+    };
+
+    let (status, body) = login(serde_json::json!({ "code": good }), PW, now);
+    assert_eq!(status, 200);
+    assert!(body.get("device_token").is_none(), "only remembered when asked");
+    let next = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(now) + 1);
+    let (status, body) = login(serde_json::json!({ "code": next, "remember_device": true }), PW, now + 30_000);
+    assert_eq!(status, 200, "{body}");
+    let dt = body["device_token"].as_str().unwrap().to_string();
+    assert!(dt.starts_with("dsadev_"));
+    assert!(!std::fs::read_to_string(&e.store).unwrap().contains(&dt), "only a digest is stored");
+
+    let at = now + 60_000;
+    let (status, body) = login(serde_json::json!({ "device_token": dt }), PW, at);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["session"]["method"], "trusted_device");
+    assert_eq!(body["session"]["mfa"], true);
+    let session = body["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        login(serde_json::json!({ "device_token": dt }), "wrong password!!", at).1["error"],
+        "invalid-credentials"
+    );
+    assert_eq!(login(serde_json::json!({ "device_token": "dsadev_00" }), PW, at).1["error"], "mfa-required");
+    let other_browser = e.call(
+        "POST",
+        "/v1/auth/login",
+        None,
+        &serde_json::json!({ "user": "owner", "password": PW, "device": "dev-other999", "device_token": dt }).to_string(),
+        at,
+    );
+    assert_eq!(other_browser.1["error"], "mfa-required", "bound to the browser it was issued to");
+    let month = dsa_core::accounts::TRUSTED_DEVICE_MS;
+    assert_eq!(
+        login(serde_json::json!({ "device_token": dt }), PW, now + 30_000 + month).1["error"],
+        "mfa-required"
+    );
+
+    let (status, list) = e.call("GET", "/v1/auth/devices", Some(&session), "", at);
+    assert_eq!(status, 200);
+    let devices = list["devices"].as_array().unwrap();
+    assert_eq!(devices.len(), 1);
+    assert!(!list.to_string().contains("digest"));
+    let id = devices[0]["id"].as_str().unwrap();
+    assert_eq!(e.call("POST", "/v1/auth/devices/remove", Some(&session), "{}", at).0, 400);
+    let (status, r) = e.call(
+        "POST",
+        "/v1/auth/devices/remove",
+        Some(&session),
+        &serde_json::json!({ "id": id }).to_string(),
+        at,
+    );
+    assert_eq!(status, 200, "{r}");
+    assert_eq!(r["removed"], 1);
+    assert_eq!(r["revoked"], 1, "the session it opened ends");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&session), "", at).0, 401);
+    assert_eq!(login(serde_json::json!({ "device_token": dt }), PW, at).1["error"], "mfa-required");
+
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().trust_device(None, at).unwrap();
+    s.set_password("owner", "another long password", at).unwrap();
+    assert!(s.users["owner"].trusted_devices.is_empty(), "a new password forgets remembered browsers");
+}
+
+#[test]
+fn accounts_without_a_second_factor_get_no_device_token() {
+    let e = Env::new("trusted-nomfa");
+    let body = serde_json::json!({ "user": "owner", "password": PW, "remember_device": true }).to_string();
+    let (status, r) = e.call("POST", "/v1/auth/login", None, &body, 5);
+    assert_eq!(status, 200);
+    assert!(r.get("device_token").is_none());
 }
