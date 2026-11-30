@@ -3,6 +3,7 @@
 //! and only one that entered a second factor in this session may grant or revoke.
 
 use crate::server::Response;
+use dsa_core::defense::{DefendedOp, DefenseState};
 use dsa_core::identity::{AuthMethod, Session};
 use dsa_core::permissions::{AccessRequest, Conditions, Effect, GrantSpec, PermissionEngine, RequestContext, ResourcePattern};
 use dsa_core::{Action, Principal, Resource};
@@ -113,7 +114,8 @@ pub fn handle(
     };
     let c = ctx(me, now);
     let is_first = me.principal.kind == dsa_core::PrincipalKind::User && first_account == Some(me.principal.id.as_str());
-    if engine.grants().next().is_none() && is_first && c.mfa {
+    let mutation_allowed = || DefenseState::load(paths.defense).check(&me.principal, DefendedOp::Mutation).allowed;
+    if engine.grants().next().is_none() && is_first && c.mfa && mutation_allowed() {
         // The account `identity init` created owns the local install.
         if engine.bootstrap_owner(&me.principal, now).is_err() || !save(&p, &engine) {
             return (err(503, "permissions-unavailable"), None);
@@ -123,10 +125,7 @@ pub fn handle(
         if !c.mfa {
             return (err(403, "mfa-required"), None);
         }
-        if !dsa_core::defense::DefenseState::load(paths.defense)
-            .check(&me.principal, dsa_core::defense::DefendedOp::Mutation)
-            .allowed
-        {
+        if !mutation_allowed() {
             return (err(403, "blocked-by-countermeasure"), Some(("permission_change", false, "blocked".into())));
         }
     }

@@ -323,3 +323,31 @@ fn a_password_only_session_cannot_revoke_and_countermeasures_block_changes() {
     );
     assert_eq!((r.0, r.1["error"].as_str()), (403, Some("blocked-by-countermeasure")), "{}", r.1);
 }
+
+#[test]
+fn no_owner_is_registered_while_a_countermeasure_blocks_changes() {
+    use dsa_core::countermeasures::Countermeasure;
+    use dsa_core::defense::{ActiveMeasure, DefenseState};
+    let e = Env::new("perm-safe");
+    let now = 1_234_567_890_000;
+    let token = mfa_session(&e, now);
+    let mut d = DefenseState::default();
+    d.active.push(ActiveMeasure {
+        id: "cm-1".into(),
+        measure: Countermeasure::DenyOperation,
+        target: None,
+        incident_id: "inc-1".into(),
+        requested_by: dsa_core::model::Principal::user("admin"),
+        approved_by: None,
+        emergency: false,
+        applied_at: 1,
+        reason: "test".into(),
+    });
+    std::fs::write(&e.defense, serde_json::to_vec(&d).unwrap()).unwrap();
+    let (status, view) = e.call("GET", "/v1/permissions", Some(&token), "", now + 10);
+    assert_eq!(status, 200, "{view}");
+    assert!(view["grants"].as_array().unwrap().is_empty(), "{view}");
+    std::fs::remove_file(&e.defense).unwrap();
+    let (_, view) = e.call("GET", "/v1/permissions", Some(&token), "", now + 11);
+    assert!(!view["grants"].as_array().unwrap().is_empty());
+}
