@@ -83,6 +83,8 @@ export function PermissionCenter() {
       setError(errorKey(e))
     );
   };
+  // A check evaluates one concrete resource; "*" would test a resource literally named "*".
+  const concrete = resourceId.trim() !== "" && !resourceId.includes("*");
   const toggle = (a: string) => setActions((cur) => (cur.includes(a) ? cur.filter((x) => x !== a) : [...cur, a]));
 
   return (
@@ -189,7 +191,10 @@ export function PermissionCenter() {
           </div>
           <div className="dm-auth__add">
             <button type="button" className="dm-button" disabled={!subjectId.trim() || !resourceId.trim() || actions.length === 0} onClick={grant}>{t("perm.grant")}</button>
-            <button type="button" className="dm-button" disabled={!subjectId.trim() || actions.length === 0} onClick={check}>{t("perm.check")}</button>
+            <button type="button" className="dm-button" disabled={!subjectId.trim() || !concrete || actions.length === 0} onClick={check}>{t("perm.check")}</button>
+          </div>
+          {!concrete && resourceId.trim() ? <p className="dm-muted">{t("perm.checkNeedsId")}</p> : null}
+          <div className="dm-auth__add">
           </div>
           {verdicts.length > 0 ? (
             <ul className="dm-auth__list" role="status">
