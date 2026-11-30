@@ -357,3 +357,38 @@ fn same_size_same_mtime_edit_is_detected() {
     f.set_modified(t).unwrap();
     assert_ne!(before, sandbox::fingerprint(&root).unwrap());
 }
+
+#[test]
+fn out_of_order_rollback_of_an_older_commit_is_refused() {
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("aba");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("f"), "a\n").unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let p = policy(vec![rw(&proj, "/work")]);
+    let one = sandbox::run(&c, &p, &sh("echo b > f"), None).unwrap();
+    sandbox::commit(&c, &one.record.id).unwrap();
+    let two = sandbox::run(&c, &p, &sh("echo a > f"), None).unwrap();
+    sandbox::commit(&c, &two.record.id).unwrap();
+    assert!(sandbox::rollback(&c, &one.record.id).is_err(), "host is not as run one committed it");
+    sandbox::rollback(&c, &two.record.id).unwrap();
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "b\n");
+    sandbox::rollback(&c, &one.record.id).unwrap();
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "a\n");
+}
+
+#[test]
+fn special_files_in_a_writable_mount_are_refused() {
+    let root = tmp("fifo");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    assert!(std::process::Command::new("mkfifo").arg(proj.join("p")).status().unwrap().success());
+    assert!(sandbox::fingerprint(&proj).is_err());
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let err = sandbox::run(&c, &policy(vec![rw(&proj, "/work")]), &sh("true"), None).err().unwrap();
+    assert!(err.contains("staging"), "{err}");
+}

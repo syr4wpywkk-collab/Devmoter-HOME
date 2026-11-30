@@ -77,6 +77,9 @@ pub struct StagedMount {
     /// Host tree fingerprint right after commit; rollback refuses if it changed.
     #[serde(default)]
     pub committed_fingerprint: Option<String>,
+    /// Set once rollback restored this mount, so an interrupted rollback resumes.
+    #[serde(default)]
+    pub restored: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,17 +349,24 @@ fn record(ctx: &Ctx, rec: &RunRecord) -> Result<(), String> {
     })
 }
 
+fn unsupported(p: &Path) -> std::io::Error {
+    std::io::Error::new(
+        std::io::ErrorKind::Unsupported,
+        format!("{} is a socket, pipe or device; writable mounts hold only files, dirs and links", p.display()),
+    )
+}
+
 /// Content fingerprint of a tree as `copy_tree` copies it: paths, modes,
 /// file bytes and link targets (not mtimes, which copying changes).
 pub fn fingerprint(root: &Path) -> std::io::Result<String> {
     use std::hash::{Hash, Hasher};
     use std::io::Read;
     use std::os::unix::fs::MetadataExt;
-    fn walk(root: &Path, p: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> std::io::Result<()> {
+    fn walk(root: &Path, p: &Path, h: &mut std::collections::hash_map::DefaultHasher, buf: &mut [u8]) -> std::io::Result<()> {
         let m = std::fs::symlink_metadata(p)?;
         let t = m.file_type();
         if !(t.is_symlink() || t.is_dir() || t.is_file()) {
-            return Ok(());
+            return Err(unsupported(p));
         }
         p.strip_prefix(root).unwrap_or(p).hash(h);
         if t.is_symlink() {
@@ -364,9 +374,8 @@ pub fn fingerprint(root: &Path) -> std::io::Result<String> {
         } else if t.is_file() {
             (m.mode(), m.len()).hash(h);
             let mut f = std::fs::File::open(p)?;
-            let mut buf = [0u8; 64 * 1024];
             loop {
-                let n = f.read(&mut buf)?;
+                let n = f.read(buf)?;
                 if n == 0 {
                     break;
                 }
@@ -377,13 +386,13 @@ pub fn fingerprint(root: &Path) -> std::io::Result<String> {
             let mut names: Vec<_> = std::fs::read_dir(p)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
             names.sort();
             for n in names {
-                walk(root, &p.join(n), h)?;
+                walk(root, &p.join(n), h, buf)?;
             }
         }
         Ok(())
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    walk(root, root, &mut h)?;
+    walk(root, root, &mut h, &mut vec![0u8; 64 * 1024])?;
     Ok(format!("{:016x}", h.finish()))
 }
 
@@ -514,6 +523,7 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
             backup: None,
             host_fingerprint: fp.ok(),
             committed_fingerprint: None,
+            restored: false,
         });
         m.host = stage.display().to_string();
     }
@@ -613,9 +623,10 @@ pub fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
         }
         return Ok(());
     }
-    if meta.is_file() {
-        std::fs::copy(from, to)?;
+    if !meta.is_file() {
+        return Err(unsupported(from));
     }
+    std::fs::copy(from, to)?;
     Ok(())
 }
 
@@ -731,24 +742,26 @@ pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
             }
             Staging::Committed => {
                 mutation_allowed(ctx)?;
-                // Mounts already matching their backup were restored by an
-                // interrupted earlier rollback; the rest must be as committed.
-                let mut pending = vec![];
-                for m in &rec.staged {
-                    let b = m.backup.as_deref().ok_or("commit has no backup")?;
-                    let fp = |p: &str| fingerprint(Path::new(p)).map_err(|e| format!("{p}: {e}"));
-                    let now = fp(&m.host)?;
-                    if now == fp(b)? {
-                        continue;
-                    }
+                // Mounts marked restored were done by an interrupted earlier
+                // rollback; the rest must still be exactly as committed.
+                for m in rec.staged.iter().filter(|m| !m.restored) {
+                    m.backup.as_deref().ok_or("commit has no backup")?;
+                    let now = fingerprint(Path::new(&m.host)).map_err(|e| format!("{}: {e}", m.host))?;
                     if m.committed_fingerprint.as_deref() != Some(now.as_str()) {
                         return Err(format!("{} changed since run {id} was committed; refusing to overwrite it", m.host));
                     }
-                    pending.push((m.host.as_str(), b));
                 }
                 ctx.audit("sandbox.rollback", id, AuditOutcome::Allow, "from Committed")?;
-                for (host, b) in pending {
-                    replace_contents(Path::new(host), Path::new(b)).map_err(|e| format!("restore {host} failed: {e}"))?;
+                for n in 0..rec.staged.len() {
+                    if rec.staged[n].restored {
+                        continue;
+                    }
+                    let m = &rec.staged[n];
+                    replace_contents(Path::new(&m.host), Path::new(m.backup.as_deref().unwrap_or_default()))
+                        .map_err(|e| format!("restore {} failed: {e}", m.host))?;
+                    rec.staged[n].restored = true;
+                    s.runs[i] = rec.clone();
+                    save(&ctx.state, &s)?;
                 }
             }
             other => return Err(format!("run {id} cannot be rolled back ({other:?})")),
