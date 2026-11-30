@@ -201,7 +201,7 @@ test("session calls name this browser's device and suspicious sessions are shown
   assert.equal(seen.findLast((x) => x.path === "/v1/auth/sessions")!.headers["x-devmoter-device"], "home-xxxxxxxxxxxxxxxxxxxxxx");
   assert.deepEqual((list.json.sessions as { suspicious: boolean }[]).map((x) => x.suspicious), [false, true]);
   await call("GET", `${P}/auth/sessions`, { cookie });
-  assert.equal(seen.findLast((x) => x.path === "/v1/auth/sessions")!.headers["x-devmoter-device"], undefined);
+  assert.equal(seen.findLast((x) => x.path === "/v1/auth/sessions")!.headers["x-devmoter-device"], "missing");
   const rm = await call("POST", `${P}/auth/revoke`, { cookie, body: JSON.stringify({ suspicious: true }) });
   assert.equal(rm.status, 200);
   assert.deepEqual(JSON.parse(seen.findLast((x) => x.path === "/v1/auth/revoke")!.body!), { suspicious: true });

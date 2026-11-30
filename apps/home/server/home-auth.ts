@@ -115,8 +115,9 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const headers: Record<string, string> = { accept: "application/json", authorization: `Bearer ${token}` };
     if (session) headers["x-devmoter-session"] = session;
     if (passive) headers["x-devmoter-passive"] = "1";
-    // The agent ends a session presented from another browser than it was opened in.
-    if (session && device) headers["x-devmoter-device"] = device;
+    // The agent ends a session presented from another browser than it was opened in;
+    // a session cookie without the browser's device cookie counts as another browser.
+    if (session) headers["x-devmoter-device"] = device ?? "missing";
     if (body !== undefined) headers["content-type"] = "application/json";
     try {
       const response = await fetcher(new URL(path, base), { method, signal: AbortSignal.timeout(timeoutMs), redirect: "manual", headers, body });
