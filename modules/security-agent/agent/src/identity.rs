@@ -376,6 +376,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
                     .sessions()
                     .filter(mine)
                     .filter(|s| s.device_id.as_deref() == Some(device))
+                    .filter(|s| state_of(s, now) == "active")
                     .map(|s| s.id.clone())
                     .collect()
             } else if body["all"].as_bool() == Some(true) {
@@ -385,6 +386,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
                     .sessions()
                     .filter(mine)
                     .filter(|s| !others || s.id != me.id)
+                    .filter(|s| state_of(s, now) == "active")
                     .map(|s| s.id.clone())
                     .collect()
             } else {
