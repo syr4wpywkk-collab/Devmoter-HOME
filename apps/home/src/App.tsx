@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
-import { builtinModules, createModuleRegistry } from "@devmoter/module-registry";
+import { catalogModules, createModuleRegistry } from "@devmoter/module-registry";
 import { I18nProvider, useI18n } from "./i18n/I18nProvider.tsx";
 import { usePreferences } from "./hooks/usePreferences.ts";
 import { useOverview } from "./hooks/useOverview.ts";
@@ -12,14 +12,14 @@ import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { ModulePage } from "./pages/ModulePage.tsx";
-import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { ActivityPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import type { Command } from "./features/command-palette/commands.ts";
 import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
 import { deriveNotices } from "./features/notifications/notifications.ts";
 import type { Preferences } from "./hooks/preferences.ts";
 
-const registry = createModuleRegistry(builtinModules);
+const registry = createModuleRegistry(catalogModules);
 
 function isTyping(target: EventTarget | null): boolean {
   const el = target as HTMLElement | null;
@@ -78,8 +78,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
 
   let page: React.ReactNode;
   if (route === "security") page = <SecurityPage overview={overview} modules={modules} auth={auth} />;
-  else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} />;
-  else if (route === "projects") page = <ProjectsPage />;
+  else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} modules={modules} reports={overview.data?.modules} connection={overview.connection} />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
   else if (route === "settings") {
     const security = overview.data?.security;
