@@ -21,10 +21,14 @@ struct Env {
 
 impl Env {
     fn call(&self, method: &str, path: &str, session: Option<&str>, body: &str, now: u64) -> (u16, Value) {
+        self.call_audited(None, method, path, session, body, now)
+    }
+
+    fn call_audited(&self, audit: Option<&std::path::Path>, method: &str, path: &str, session: Option<&str>, body: &str, now: u64) -> (u16, Value) {
         let paths = AuthPaths {
             store: &self.store,
             defense: &self.defense,
-            audit: None,
+            audit,
         };
         let req = AuthRequest {
             method,
@@ -210,6 +214,9 @@ fn the_vault_unlocks_for_a_session_and_locks_itself() {
     assert_eq!((s, b["value"].as_str()), (200, Some("sk-added-value")));
     let (_, list) = e.call("GET", "/v1/vault/secrets", Some(&token), "", n + 6);
     assert!(list["secrets"].as_array().unwrap().iter().any(|r| r["id"] == added.as_str() && r["reads"] == 1));
+    let body = json!({ "id": added, "password": PW }).to_string();
+    let (s, b) = e.call_audited(Some(&e.store), "POST", "/v1/vault/secrets/reveal", Some(&token), &body, n + 6);
+    assert_eq!((s, b["value"].as_str()), (503, None), "no audit record, no value");
 
     let other = e.login(n + 7);
     let body = json!({ "id": added, "password": PW }).to_string();

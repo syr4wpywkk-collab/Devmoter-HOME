@@ -95,7 +95,12 @@ fn view(store: &IdentityStore, s: &Session, now: u64, current: Option<&str>) -> 
 }
 
 fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, outcome: Outcome, result: &str) {
-    let Some(dir) = paths.audit else { return };
+    let _ = try_audit(paths, actor, operation, resource, outcome, result);
+}
+
+/// `Err` when the record could not be written; callers that must not act unaudited check it.
+fn try_audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, outcome: Outcome, result: &str) -> Result<(), ()> {
+    let Some(dir) = paths.audit else { return Ok(()) };
     let rec = AuditRecord {
         actor: actor.clone(),
         resource: resource.into(),
@@ -107,9 +112,10 @@ fn audit(paths: &AuthPaths, actor: &Principal, operation: &str, resource: &str, 
         incident_id: None,
         result: result.into(),
     };
-    if let Err(e) = AuditLog::open(dir, None, Limits::default()).and_then(|mut l| l.append(rec, dsa_core::crypto::now_ms())) {
-        eprintln!("warning: identity audit write failed: {e}");
-    }
+    AuditLog::open(dir, None, Limits::default())
+        .and_then(|mut l| l.append(rec, dsa_core::crypto::now_ms()))
+        .map(|_| ())
+        .map_err(|e| eprintln!("warning: identity audit write failed: {e}"))
 }
 
 #[derive(PartialEq)]
@@ -380,9 +386,16 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
     if path.starts_with("/v1/vault/") {
         let vault = paths.store.with_file_name("vault.json");
         let reauth = (method == "POST" && crate::vault_api::REAUTH_ROUTES.contains(&path)).then(|| reauth(paths, store, &me.principal, body, now));
-        let (r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, reauth, now);
+        let (mut r, event) = crate::vault_api::handle(&vault, paths.store, me, method, path, body, reauth, now);
         if let Some((op, ok, result)) = event {
-            audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+            let written = try_audit(paths, &me.principal, op, "vault", if ok { Outcome::Allow } else { Outcome::Deny }, &result);
+            // A disclosed value must leave a trace: no record, no value.
+            if written.is_err() && ok && op == "vault_reveal" {
+                r = Response {
+                    status: 503,
+                    body: json!({ "error": "audit-unavailable" }).to_string(),
+                };
+            }
         }
         return (r, reauth.is_some());
     }
