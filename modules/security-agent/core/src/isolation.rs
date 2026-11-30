@@ -395,7 +395,9 @@ impl SandboxPolicy {
             "--read-only".into(),
             "--cap-drop=ALL".into(),
             "--security-opt=no-new-privileges".into(),
-            "--user=65534:65534".into(),
+            // Only rootless daemons are used, so container root is the invoking
+            // unprivileged host user (owner of the mounted project), with no caps.
+            "--user=0:0".into(),
             "--ipc=none".into(),
             format!("--memory={}m", l.memory_mb),
             format!("--memory-swap={}m", l.memory_mb),
