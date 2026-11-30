@@ -109,6 +109,9 @@ pub fn handle(store: &Path, me: &Session, method: &str, route: &str, body: &Valu
         }
     }
     let c = ctx(me, now);
+    if method == "POST" && route != "/v1/permissions/check" && !c.mfa {
+        return (err(403, "mfa-required"), None);
+    }
     match (method, route) {
         ("GET", "/v1/permissions") => (respond(200, view(&engine, now)), None),
         ("POST", "/v1/permissions/check") => {
