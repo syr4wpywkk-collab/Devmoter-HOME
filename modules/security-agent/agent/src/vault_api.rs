@@ -153,6 +153,15 @@ fn status_view(path: &Path, now: u64) -> Value {
     })
 }
 
+/// Held across load-modify-save of `vault.json`; `None` while the CLI is working on it.
+fn write_lock(path: &Path) -> Option<crate::vault_cli::Lock> {
+    crate::vault_cli::Lock::at(path.parent().unwrap_or(Path::new("."))).ok()
+}
+
+fn busy() -> Response {
+    respond(409, json!({ "error": "vault-busy" }))
+}
+
 /// Runs `f` only when `me` is the session that unlocked the vault.
 fn with_mine<T>(path: &Path, me: &Session, now: u64, f: impl FnOnce(&mut VaultFile, &mut Unlocked) -> T) -> Option<T> {
     if !state().held.as_ref().is_some_and(|h| h.session == me.id) {
@@ -163,6 +172,7 @@ fn with_mine<T>(path: &Path, me: &Session, now: u64, f: impl FnOnce(&mut VaultFi
 
 /// New data key; the held key is swapped in place so the vault stays unlocked.
 fn rotate(path: &Path, me: &Session, passphrase: &[u8], now: u64) -> Result<u32, &'static str> {
+    let _lock = write_lock(path).ok_or("vault-busy")?;
     auto_lock(now);
     let mut s = state();
     let h = s.held.as_mut().filter(|h| h.session == me.id).ok_or("vault-locked")?;
@@ -312,6 +322,9 @@ pub fn handle(
                 value: value.as_bytes(),
                 expires_at,
             };
+            let Some(_lock) = write_lock(path) else {
+                return (busy(), None);
+            };
             match with_mine(path, me, now, |f, u| {
                 f.put(u, new, now)
                     .and_then(|id| f.save(path).map(|()| id).map_err(|e| dsa_core::vault::VaultError::Crypto(e.to_string())))
@@ -330,6 +343,9 @@ pub fn handle(
                 Some(Err(e)) => return (respond(401, json!({ "error": e })), Some(("vault_reveal", false, format!("{id}: {e}")))),
                 None => return (respond(401, json!({ "error": "reauth-required" })), None),
             }
+            let Some(_lock) = write_lock(path) else {
+                return (busy(), None);
+            };
             match with_mine(path, me, now, |f, u| f.reveal(u, &id, &me.principal, now).map(|v| (v, f.save(path)))) {
                 None => (respond(423, json!({ "error": "vault-locked" })), None),
                 Some(Ok((v, _))) => match std::str::from_utf8(&v) {
@@ -346,6 +362,9 @@ pub fn handle(
         ("POST", "/v1/vault/secrets/revoke") => {
             let Some(id) = body["id"].as_str() else {
                 return (respond(400, json!({ "error": "id required" })), None);
+            };
+            let Some(_lock) = write_lock(path) else {
+                return (busy(), None);
             };
             let Ok(mut file) = VaultFile::load(path) else {
                 return (respond(404, json!({ "error": "vault-unavailable" })), None);
@@ -383,6 +402,8 @@ pub fn handle(
                             401
                         } else if e == "vault-locked" {
                             423
+                        } else if e == "vault-busy" {
+                            409
                         } else {
                             503
                         },
