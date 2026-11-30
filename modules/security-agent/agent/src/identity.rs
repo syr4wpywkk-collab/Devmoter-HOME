@@ -642,6 +642,7 @@ fn mfa_confirm(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token
         store.registry.revoke(&me.id, now);
         return (err(503, "identity-unavailable"), true);
     };
+    crate::vault_api::rebind_session(&me.id, &session.id);
     store
         .registry
         .record(who.clone(), AuthMethod::Mfa, "mfa_enabled", Some(session.id.clone()), now);
