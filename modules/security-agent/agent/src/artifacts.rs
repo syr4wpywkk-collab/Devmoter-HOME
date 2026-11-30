@@ -134,7 +134,8 @@ pub fn scan(state: &Path) -> ScanResult {
     if manifests.dirs.is_empty() {
         return ScanResult::not_scanned("supply.artifacts", "artifacts", "no artifact manifest; run `supply artifacts record DIR`");
     }
-    let target = manifests.dirs.keys().cloned().collect::<Vec<_>>().join(", ");
+    // A fixed target keeps findings' Detection Center keys when a directory is recorded or forgotten.
+    let dirs = manifests.dirs.keys().cloned().collect::<Vec<_>>().join(", ");
     let mut findings = Vec::new();
     let mut errors = Vec::new();
     for (dir, m) in &manifests.dirs {
@@ -145,7 +146,8 @@ pub fn scan(state: &Path) -> ScanResult {
     }
     // Truncation keeps the first findings, so the changed files come first.
     findings.sort_by(|a, b| b.severity.cmp(&a.severity).then_with(|| a.target.cmp(&b.target)));
-    let mut r = ScanResult::scanned("supply.artifacts", &target, findings, None);
+    let mut r = ScanResult::scanned("supply.artifacts", "artifacts", findings, None);
+    r.note = Some(format!("directories: {dirs}"));
     if !errors.is_empty() {
         r.coverage = dsa_core::detection::Coverage::Failed;
         r.note = Some(errors.join("; "));
