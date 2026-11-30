@@ -348,7 +348,8 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
         return (r, false);
     }
     if path == "/v1/permissions" || path.starts_with("/v1/permissions/") {
-        let (r, event) = crate::permissions_api::handle(paths.store, me, method, path, body, now);
+        let first = store.users.iter().min_by_key(|(n, u)| (u.created_at, (*n).clone())).map(|(n, _)| n.as_str());
+        let (r, event) = crate::permissions_api::handle(paths.store, first, me, method, path, body, now);
         if let Some((op, ok, result)) = event {
             audit(
                 paths,

@@ -93,7 +93,8 @@ fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
 }
 
 /// Returns the response and an audit event (operation, allowed, result).
-pub fn handle(store: &Path, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
+/// `first_account` is the earliest-created local account: the only one that may become owner.
+pub fn handle(store: &Path, first_account: Option<&str>, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
     if !me.principal.kind.is_human() {
         return (err(403, "human-session-required"), None);
     }
@@ -102,13 +103,14 @@ pub fn handle(store: &Path, me: &Session, method: &str, route: &str, body: &Valu
     let Ok(mut engine) = load(&p) else {
         return (err(503, "permissions-unavailable"), None);
     };
-    if engine.grants().next().is_none() {
-        // First signed-in human owns the local install, as with `identity init`.
+    let c = ctx(me, now);
+    let is_first = me.principal.kind == dsa_core::PrincipalKind::User && first_account == Some(me.principal.id.as_str());
+    if engine.grants().next().is_none() && is_first && c.mfa {
+        // The account `identity init` created owns the local install.
         if engine.bootstrap_owner(&me.principal, now).is_err() || !save(&p, &engine) {
             return (err(503, "permissions-unavailable"), None);
         }
     }
-    let c = ctx(me, now);
     if method == "POST" && route != "/v1/permissions/check" && !c.mfa {
         return (err(403, "mfa-required"), None);
     }
