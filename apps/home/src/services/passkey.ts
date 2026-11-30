@@ -14,12 +14,26 @@ export function fromB64url(v: string): Uint8Array<ArrayBuffer> {
   return out;
 }
 
+/** The page's host may use the RP ID: the same name or a subdomain of it (never an IP address). */
+export function hostMatchesRpId(host: string, rpId: string): boolean {
+  const h = host.toLowerCase();
+  const r = rpId.toLowerCase();
+  return r !== "" && (h === r || h.endsWith(`.${r}`));
+}
+
 /**
- * Browsers offer passkeys only in a secure context: https with a trusted
- * certificate, or http://localhost. http://127.0.0.1 and LAN addresses get none.
+ * Browsers offer passkeys only in a secure context (https with a trusted certificate, or
+ * http://localhost) and only for an RP ID the page's host belongs to, so http://127.0.0.1
+ * or a LAN IP cannot use a `localhost` / domain RP ID.
  */
-export function passkeysSupported(): boolean {
-  return typeof window !== "undefined" && window.isSecureContext && typeof window.PublicKeyCredential === "function";
+export function passkeysSupported(rpId: string | null): boolean {
+  return (
+    !!rpId &&
+    typeof window !== "undefined" &&
+    window.isSecureContext &&
+    typeof window.PublicKeyCredential === "function" &&
+    hostMatchesRpId(window.location.hostname, rpId)
+  );
 }
 
 type Json = Record<string, unknown>;

@@ -192,8 +192,8 @@ export interface HomeAuthStatus {
   configured: boolean;
   session: HomeAuthSession | null;
   failedLogins24h: number | null;
-  /** The agent accepts passkeys on the origins it was configured with. */
-  passkeys: boolean;
+  /** The agent's WebAuthn RP ID, or null when it has no passkey configuration. */
+  passkeyRpId: string | null;
 }
 
 /** A passkey of the signed-in user (no key material). */

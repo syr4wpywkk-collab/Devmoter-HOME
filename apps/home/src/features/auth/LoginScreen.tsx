@@ -35,7 +35,7 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
   const agentDown = status === null || status.agent !== "connected";
   const notice: MessageKey | null = status === null ? "login.error.network" : agentDown ? "login.error.agent" : !status.configured ? "login.notConfigured" : null;
 
-  const offerPasskey = !agentDown && status?.passkeys === true && passkeysSupported();
+  const offerPasskey = !agentDown && passkeysSupported(status?.passkeyRpId ?? null);
 
   async function signInWithPasskey() {
     setBusy(true);

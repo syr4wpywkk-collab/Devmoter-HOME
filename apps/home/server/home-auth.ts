@@ -171,7 +171,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const s = await agent("GET", "/v1/auth/status", null);
     const agentState: HomeAuthStatus["agent"] = s === "not-connected" ? "not-connected" : s.status === 200 ? "connected" : "unreachable";
     const configured = s !== "not-connected" && s.status === 200 && s.body.configured === true;
-    const passkeys = s !== "not-connected" && s.status === 200 && (s.body.passkeys as { available?: unknown } | undefined)?.available === true;
+    const pk = s !== "not-connected" && s.status === 200 ? (s.body.passkeys as { available?: unknown; rp_id?: unknown } | undefined) : undefined;
+    const passkeyRpId = pk?.available === true && typeof pk.rp_id === "string" ? str(pk.rp_id, 253) : null;
     // While sign-in is off there is no session to show: the /auth routes that would manage it are closed.
     const c = mode === "required" && agentState === "connected" ? await current(req) : "none";
     return {
@@ -180,7 +181,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       configured,
       session: typeof c === "string" ? null : c.session,
       failedLogins24h: typeof c === "string" ? null : c.failed,
-      passkeys
+      passkeyRpId
     };
   }
 

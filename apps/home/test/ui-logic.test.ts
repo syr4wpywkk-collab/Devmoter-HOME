@@ -64,4 +64,9 @@ test("passkey payloads round-trip through base64url", async () => {
   assert.doesNotMatch(enc, /[+/=]/);
   assert.deepEqual([...fromB64url(enc)], [...bytes]);
   assert.equal(toB64url(new TextEncoder().encode("ab?")), "YWI_");
+  const { hostMatchesRpId } = await import("../src/services/passkey.ts");
+  assert.ok(hostMatchesRpId("localhost", "localhost"));
+  assert.ok(hostMatchesRpId("home.devmoter.lan", "devmoter.lan"));
+  assert.ok(!hostMatchesRpId("127.0.0.1", "localhost"));
+  assert.ok(!hostMatchesRpId("evildevmoter.lan", "devmoter.lan"));
 });

@@ -65,7 +65,7 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
       )
       .finally(onChanged);
   };
-  const passkeyNotice: MessageKey | null = !status.passkeys ? "auth.passkeyAgentOff" : !passkeysSupported() ? "auth.passkeyUnsupported" : null;
+  const passkeyNotice: MessageKey | null = !status.passkeyRpId ? "auth.passkeyAgentOff" : !passkeysSupported(status.passkeyRpId) ? "auth.passkeyUnsupported" : null;
 
   if (status.mode === "off" && !status.session) {
     return (

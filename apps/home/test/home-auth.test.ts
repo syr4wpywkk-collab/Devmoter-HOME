@@ -219,7 +219,7 @@ test("session calls name this browser's device and suspicious sessions are shown
 
 test("passkey sign-in sets the same cookies; passkey management is filtered and forwarded", async () => {
   const st = await call("GET", `${P}/auth/status`);
-  assert.equal(st.json.passkeys, true);
+  assert.equal(st.json.passkeyRpId, "localhost");
   const opts = await call("POST", `${P}/auth/passkey/options`, { body: "{}" });
   assert.deepEqual(opts.json, { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost" } });
   const answer = { id: "Y3JlZA", clientData: "Y2Q", authenticatorData: "YWQ", signature: "c2ln" };
