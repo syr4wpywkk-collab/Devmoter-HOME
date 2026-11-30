@@ -1761,6 +1761,8 @@ async function passkeyRoute(req, res, url) {
       return true;
     }
     if (req.method === "POST" && url.pathname === "/api/auth/passkey/logout") {
+      const current = await externalAuth.session(req);
+      if (current?.provider === "devmoter") await securityAgentGate?.signIn.logout(current.id);
       res.setHeader("set-cookie", [await externalAuth.logout(req), await passkeys.logout(req)]);
       json(res, 200, { ok: true });
       return true;
