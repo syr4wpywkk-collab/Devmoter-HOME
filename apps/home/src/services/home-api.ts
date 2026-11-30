@@ -37,8 +37,13 @@ export async function fetchOverview(signal?: AbortSignal, background = false): P
 }
 
 /** The agent's sandbox state; anything unexpected reads as unreachable, never as verified. */
-export async function fetchSandboxStatus(signal?: AbortSignal): Promise<HomeSandbox> {
-  const response = await fetch(`${HOME_API_PREFIX}/security/sandbox`, { signal, credentials: "same-origin", cache: "no-store", headers: { accept: "application/json" } });
+export async function fetchSandboxStatus(signal?: AbortSignal, background = false): Promise<HomeSandbox> {
+  const response = await fetch(`${HOME_API_PREFIX}/security/sandbox`, {
+    signal,
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: background ? { accept: "application/json", "x-devmoter-background": "1" } : { accept: "application/json" }
+  });
   if (!response.ok) throw new HomeApiError(`HTTP ${response.status}`, response.status);
   const body = (await response.json()) as Partial<HomeSandbox> | null;
   const agent = body?.agent;

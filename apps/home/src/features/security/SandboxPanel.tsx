@@ -13,12 +13,14 @@ export function SandboxPanel() {
   const [state, setState] = useState<HomeSandbox | "loading">("loading");
   useEffect(() => {
     const controller = new AbortController();
-    const load = () =>
-      fetchSandboxStatus(controller.signal).then(setState, () => {
+    const load = (background = false) =>
+      fetchSandboxStatus(controller.signal, background).then(setState, () => {
         if (!controller.signal.aborted) setState({ agent: "unreachable" });
       });
     void load();
-    const timer = setInterval(() => void load(), REFRESH_MS);
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") void load(true);
+    }, REFRESH_MS);
     return () => {
       controller.abort();
       clearInterval(timer);
