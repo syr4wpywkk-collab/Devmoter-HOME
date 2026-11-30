@@ -208,7 +208,7 @@ button { font: inherit; color: inherit; }
 .dm-login__remember { display: flex; gap: 8px; align-items: center; font-size: 13px; color: var(--text-2); }
 .dm-field { display: grid; gap: 4px; font-size: 13px; font-weight: 600; }
 .dm-field input { height: 40px; padding: 0 12px; border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--surface); color: var(--text); font: inherit; font-weight: 400; }
-.dm-field input:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.dm-field input:focus-visible, .dm-field textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 .dm-auth h3 { margin: 8px 0 0; font-size: 14px; }
 .dm-auth__list { list-style: none; margin: 0; padding: 0; display: grid; }
 .dm-auth__list li { display: flex; align-items: center; justify-content: space-between; gap: 16px; padding: 8px 0; border-top: 1px solid var(--border); font-size: 13px; }
@@ -229,3 +229,14 @@ button { font: inherit; color: inherit; }
 .dm-auth__add { display: flex; gap: 8px; align-items: end; flex-wrap: wrap; }
 .dm-login__or { margin: 0; text-align: center; font-size: 12px; }
 .dm-num { font-variant-numeric: tabular-nums; }
+
+.dm-field textarea.dm-vault__input {
+  padding: 8px 12px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font: 13px var(--font-mono);
+  resize: vertical;
+  -webkit-text-security: disc;
+}
