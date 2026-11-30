@@ -71,6 +71,12 @@ pub struct StagedMount {
     pub stage: String,
     #[serde(default)]
     pub backup: Option<String>,
+    /// Host tree fingerprint when staged; commit refuses if it changed.
+    #[serde(default)]
+    pub host_fingerprint: Option<String>,
+    /// Host tree fingerprint right after commit; rollback refuses if it changed.
+    #[serde(default)]
+    pub committed_fingerprint: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -310,12 +316,68 @@ impl Ctx {
     }
 }
 
-fn record(state: &Path, rec: &RunRecord) -> Result<(), String> {
-    let mut s = load(state)?;
-    s.runs.retain(|r| r.id != rec.id);
-    s.runs.insert(0, rec.clone());
-    s.runs.truncate(MAX_RUNS);
-    save(state, &s)
+/// Serializes every read-modify-write of `sandbox.json`, so a slow commit
+/// cannot overwrite a run recorded meanwhile.
+fn locked<T>(state: &Path, f: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
+    let lock = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(state.join("sandbox.lock"))
+        .map_err(|e| format!("sandbox lock: {e}"))?;
+    lock.lock().map_err(|e| format!("sandbox lock: {e}"))?;
+    f()
+}
+
+fn record(ctx: &Ctx, rec: &RunRecord) -> Result<(), String> {
+    locked(&ctx.state, || {
+        let mut s = load(&ctx.state)?;
+        s.runs.retain(|r| r.id != rec.id);
+        s.runs.insert(0, rec.clone());
+        // An evicted run can no longer be committed or rolled back by id, so
+        // its stage and backups go with it.
+        for old in s.runs.drain(MAX_RUNS.min(s.runs.len())..) {
+            let _ = std::fs::remove_dir_all(ctx.staging_root.join(&old.id));
+        }
+        save(&ctx.state, &s)
+    })
+}
+
+/// Detects edits to a host tree: paths, types, sizes, modes, mtimes and link targets.
+pub fn fingerprint(root: &Path) -> std::io::Result<String> {
+    use std::hash::{Hash, Hasher};
+    use std::os::unix::fs::MetadataExt;
+    fn walk(root: &Path, p: &Path, h: &mut std::collections::hash_map::DefaultHasher) -> std::io::Result<()> {
+        let m = std::fs::symlink_metadata(p)?;
+        p.strip_prefix(root).unwrap_or(p).hash(h);
+        (m.mode(), m.len(), m.mtime(), m.mtime_nsec()).hash(h);
+        if m.file_type().is_symlink() {
+            std::fs::read_link(p)?.hash(h);
+        } else if m.is_dir() {
+            let mut names: Vec<_> = std::fs::read_dir(p)?.map(|e| e.map(|e| e.file_name())).collect::<Result<_, _>>()?;
+            names.sort();
+            names.len().hash(h);
+            for n in names {
+                walk(root, &p.join(n), h)?;
+            }
+        }
+        Ok(())
+    }
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    walk(root, root, &mut h)?;
+    Ok(format!("{:016x}", h.finish()))
+}
+
+fn private_dir(p: &Path) -> std::io::Result<()> {
+    use std::os::unix::fs::{DirBuilderExt, PermissionsExt};
+    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p)?;
+    std::fs::set_permissions(p, std::fs::Permissions::from_mode(0o700))
+}
+
+fn private_file(p: &Path) -> std::io::Result<std::fs::File> {
+    use std::os::unix::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).open(p)
 }
 
 /// Defense state decides first: a fail-closed or isolated agent runs nothing.
@@ -394,7 +456,7 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
         rec.finished_at = Some(now());
         rec.detail = Some(why.clone());
         ctx.audit("sandbox.run", &rec.id, AuditOutcome::Deny, &why)?;
-        record(&ctx.state, rec)?;
+        record(ctx, rec)?;
         Err(why)
     };
     if let Err(why) = gate(ctx, agent, policy) {
@@ -405,11 +467,26 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
         Err(e) => return refuse(&mut rec, e.to_string()),
     };
     rec.backend = Some(backend);
+    let writable: Vec<&Path> = policy.mounts.iter().filter(|m| m.writable).map(|m| Path::new(&m.host)).collect();
+    for (a, x) in writable.iter().enumerate() {
+        if let Some(y) = writable[a + 1..].iter().find(|y| x.starts_with(y) || y.starts_with(x)) {
+            let why = format!("writable mounts {} and {} overlap", x.display(), y.display());
+            return refuse(&mut rec, why);
+        }
+    }
     let run_dir = ctx.staging_root.join(&id);
+    if let Err(e) = private_dir(&run_dir) {
+        return refuse(&mut rec, format!("staging dir failed: {e}"));
+    }
     let mut effective = policy.clone();
     for (n, m) in effective.mounts.iter_mut().enumerate().filter(|(_, m)| m.writable) {
         let stage = run_dir.join("stage").join(n.to_string());
-        if let Err(e) = copy_tree(Path::new(&m.host), &stage) {
+        let fp = fingerprint(Path::new(&m.host));
+        if let Err(e) = fp
+            .as_ref()
+            .map_err(|e| e.to_string())
+            .and_then(|_| copy_tree(Path::new(&m.host), &stage).map_err(|e| e.to_string()))
+        {
             let _ = std::fs::remove_dir_all(&run_dir);
             return refuse(&mut rec, format!("staging {} failed: {e}", m.host));
         }
@@ -417,6 +494,8 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
             host: m.host.clone(),
             stage: stage.display().to_string(),
             backup: None,
+            host_fingerprint: fp.ok(),
+            committed_fingerprint: None,
         });
         m.host = stage.display().to_string();
     }
@@ -434,13 +513,12 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
         argv.insert(2, format!("--name=dsa-{id}"));
     }
     ctx.audit("sandbox.run", &id, AuditOutcome::Allow, &format!("{backend:?}: {}", command.join(" ")))?;
-    std::fs::create_dir_all(&run_dir).map_err(|e| e.to_string())?;
     let (out_path, err_path) = (run_dir.join("stdout"), run_dir.join("stderr"));
     let spawned = Command::new(&argv[0])
         .args(&argv[1..])
         .stdin(Stdio::null())
-        .stdout(std::fs::File::create(&out_path).map_err(|e| e.to_string())?)
-        .stderr(std::fs::File::create(&err_path).map_err(|e| e.to_string())?)
+        .stdout(private_file(&out_path).map_err(|e| e.to_string())?)
+        .stderr(private_file(&err_path).map_err(|e| e.to_string())?)
         .spawn();
     let mut child = match spawned {
         Ok(c) => c,
@@ -482,7 +560,7 @@ pub fn run(ctx: &Ctx, policy: &SandboxPolicy, command: &[String], agent: Option<
         discard_stages(&rec);
         rec.staging = Staging::RolledBack;
     }
-    record(&ctx.state, &rec)?;
+    record(ctx, &rec)?;
     Ok(RunResult {
         stdout: tail(&out_path),
         stderr: tail(&err_path),
@@ -549,65 +627,102 @@ fn find(s: &mut SandboxState, id: &str) -> Result<usize, String> {
 }
 
 /// Applies a successful run's staged changes to the host, after backing up
-/// each target. Any failure restores the backups already taken.
+/// each target. Any failure restores the backups already taken. Refuses if
+/// the host changed since the run was staged.
 pub fn commit(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
-    let mut s = load(&ctx.state)?;
-    let i = find(&mut s, id)?;
-    let mut rec = s.runs[i].clone();
-    if rec.outcome != RunOutcome::Ok || rec.staging != Staging::Staged {
-        return Err(format!("run {id} has nothing to commit ({:?}, {:?})", rec.outcome, rec.staging));
-    }
-    let defense = DefenseState::load(&ctx.state.join("defense.json"));
-    let d = defense.check(&ctx.actor, DefendedOp::Mutation);
-    if !d.allowed {
-        return Err(format!("denied by defense state ({:?})", d.reason));
-    }
-    ctx.audit("sandbox.commit", id, AuditOutcome::Allow, &format!("{} mount(s)", rec.staged.len()))?;
-    let run_dir = ctx.staging_root.join(id);
-    for n in 0..rec.staged.len() {
-        let backup = run_dir.join("backup").join(n.to_string());
-        let host = PathBuf::from(&rec.staged[n].host);
-        let res = copy_tree(&host, &backup).and_then(|_| replace_contents(&host, Path::new(&rec.staged[n].stage)));
-        rec.staged[n].backup = Some(backup.display().to_string());
-        if let Err(e) = res {
-            for m in rec.staged[..=n].iter() {
-                if let Some(b) = &m.backup {
-                    let _ = replace_contents(Path::new(&m.host), Path::new(b));
-                }
-            }
-            let why = format!("commit failed on {}, restored: {e}", host.display());
-            ctx.audit("sandbox.commit", id, AuditOutcome::Error, &why)?;
-            return Err(why);
+    locked(&ctx.state, || {
+        let mut s = load(&ctx.state)?;
+        let i = find(&mut s, id)?;
+        let mut rec = s.runs[i].clone();
+        if rec.outcome != RunOutcome::Ok || rec.staging != Staging::Staged {
+            return Err(format!("run {id} has nothing to commit ({:?}, {:?})", rec.outcome, rec.staging));
         }
-    }
-    discard_stages(&rec);
-    rec.staging = Staging::Committed;
-    s.runs[i] = rec.clone();
-    save(&ctx.state, &s)?;
-    Ok(rec)
+        mutation_allowed(ctx)?;
+        for m in &rec.staged {
+            let now = fingerprint(Path::new(&m.host)).map_err(|e| format!("{}: {e}", m.host))?;
+            if m.host_fingerprint.as_deref() != Some(now.as_str()) {
+                return Err(format!("{} changed since run {id} was staged; refusing to overwrite it", m.host));
+            }
+        }
+        ctx.audit("sandbox.commit", id, AuditOutcome::Allow, &format!("{} mount(s)", rec.staged.len()))?;
+        let run_dir = ctx.staging_root.join(id);
+        for n in 0..rec.staged.len() {
+            let backup = run_dir.join("backup").join(n.to_string());
+            let host = PathBuf::from(&rec.staged[n].host);
+            let res = match copy_tree(&host, &backup) {
+                // The host was not touched, so only earlier mounts are restored.
+                Err(e) => Err((e, n)),
+                Ok(()) => {
+                    rec.staged[n].backup = Some(backup.display().to_string());
+                    replace_contents(&host, Path::new(&rec.staged[n].stage)).map_err(|e| (e, n + 1))
+                }
+            };
+            if let Err((e, touched)) = res {
+                for m in rec.staged[..touched].iter() {
+                    if let Some(b) = &m.backup {
+                        let _ = replace_contents(Path::new(&m.host), Path::new(b));
+                    }
+                }
+                let why = format!("commit failed on {}, restored: {e}", host.display());
+                ctx.audit("sandbox.commit", id, AuditOutcome::Error, &why)?;
+                return Err(why);
+            }
+        }
+        for m in rec.staged.iter_mut() {
+            m.committed_fingerprint = fingerprint(Path::new(&m.host)).ok();
+        }
+        discard_stages(&rec);
+        rec.staging = Staging::Committed;
+        s.runs[i] = rec.clone();
+        save(&ctx.state, &s)?;
+        Ok(rec)
+    })
 }
 
-/// Staged: discards the copies. Committed: restores the pre-commit backups.
-pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
-    let mut s = load(&ctx.state)?;
-    let i = find(&mut s, id)?;
-    let mut rec = s.runs[i].clone();
-    match rec.staging {
-        Staging::Staged => discard_stages(&rec),
-        Staging::Committed => {
-            for m in &rec.staged {
-                let b = m.backup.as_ref().ok_or("commit has no backup")?;
-                replace_contents(Path::new(&m.host), Path::new(b)).map_err(|e| format!("restore {} failed: {e}", m.host))?;
-            }
-        }
-        other => return Err(format!("run {id} cannot be rolled back ({other:?})")),
+fn mutation_allowed(ctx: &Ctx) -> Result<(), String> {
+    let d = DefenseState::load(&ctx.state.join("defense.json")).check(&ctx.actor, DefendedOp::Mutation);
+    if d.allowed {
+        Ok(())
+    } else {
+        Err(format!("denied by defense state ({:?})", d.reason))
     }
-    ctx.audit("sandbox.rollback", id, AuditOutcome::Allow, &format!("from {:?}", rec.staging))?;
-    let _ = std::fs::remove_dir_all(ctx.staging_root.join(id));
-    rec.staging = Staging::RolledBack;
-    s.runs[i] = rec.clone();
-    save(&ctx.state, &s)?;
-    Ok(rec)
+}
+
+/// Staged: discards the copies. Committed: restores the pre-commit backups,
+/// unless the host was edited after the commit.
+pub fn rollback(ctx: &Ctx, id: &str) -> Result<RunRecord, String> {
+    locked(&ctx.state, || {
+        let mut s = load(&ctx.state)?;
+        let i = find(&mut s, id)?;
+        let mut rec = s.runs[i].clone();
+        match rec.staging {
+            Staging::Staged => {
+                ctx.audit("sandbox.rollback", id, AuditOutcome::Allow, "from Staged")?;
+                discard_stages(&rec);
+            }
+            Staging::Committed => {
+                mutation_allowed(ctx)?;
+                for m in &rec.staged {
+                    let now = fingerprint(Path::new(&m.host)).map_err(|e| format!("{}: {e}", m.host))?;
+                    if m.committed_fingerprint.as_deref() != Some(now.as_str()) {
+                        return Err(format!("{} changed since run {id} was committed; refusing to overwrite it", m.host));
+                    }
+                    m.backup.as_ref().ok_or("commit has no backup")?;
+                }
+                ctx.audit("sandbox.rollback", id, AuditOutcome::Allow, "from Committed")?;
+                for m in &rec.staged {
+                    let b = m.backup.as_deref().unwrap_or_default();
+                    replace_contents(Path::new(&m.host), Path::new(b)).map_err(|e| format!("restore {} failed: {e}", m.host))?;
+                }
+            }
+            other => return Err(format!("run {id} cannot be rolled back ({other:?})")),
+        }
+        let _ = std::fs::remove_dir_all(ctx.staging_root.join(id));
+        rec.staging = Staging::RolledBack;
+        s.runs[i] = rec.clone();
+        save(&ctx.state, &s)?;
+        Ok(rec)
+    })
 }
 
 /// Escape probes against `backend`. Each must hold for the backend to pass.
@@ -621,6 +736,8 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
         image: image.map(String::from),
         ..probe_policy()
     };
+    // Probes keep their own throwaway state, so the real defense state is checked here.
+    gate(ctx, None, &base)?;
     let probes: Vec<(&str, SandboxPolicy, String, bool)> = vec![
         (
             "no_network",
@@ -714,27 +831,31 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
         checks,
     };
     let _ = std::fs::remove_dir_all(&probe_ctx.state);
-    let mut s = load(&ctx.state)?;
-    s.verification = Some(v.clone());
-    s.backends = ctx.backends.clone();
-    s.checked_at = Some(v.checked_at.clone());
     ctx.audit(
         "sandbox.verify",
         &format!("{backend:?}"),
         if v.passed { AuditOutcome::Allow } else { AuditOutcome::Error },
         &format!("{} checks", v.checks.len()),
     )?;
-    save(&ctx.state, &s)?;
+    locked(&ctx.state, || {
+        let mut s = load(&ctx.state)?;
+        s.verification = Some(v.clone());
+        s.backends = ctx.backends.clone();
+        s.checked_at = Some(v.checked_at.clone());
+        save(&ctx.state, &s)
+    })?;
     Ok(v)
 }
 
 /// Records the probe result so HOME can show it.
 pub fn refresh(ctx: &Ctx) -> Result<SandboxState, String> {
-    let mut s = load(&ctx.state)?;
-    s.backends = ctx.backends.clone();
-    s.checked_at = Some(now());
-    save(&ctx.state, &s)?;
-    Ok(s)
+    locked(&ctx.state, || {
+        let mut s = load(&ctx.state)?;
+        s.backends = ctx.backends.clone();
+        s.checked_at = Some(now());
+        save(&ctx.state, &s)?;
+        Ok(s)
+    })
 }
 
 pub fn mount_arg(s: &str) -> Result<Mount, String> {

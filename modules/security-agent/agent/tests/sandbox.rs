@@ -221,3 +221,105 @@ fn verify_passes_on_bubblewrap() {
     assert!(s.verification.unwrap().passed);
     assert!(s.runs.is_empty(), "probe runs stay out of the run history");
 }
+
+fn rw(host: &Path, target: &str) -> Mount {
+    Mount {
+        host: host.display().to_string(),
+        target: target.into(),
+        writable: true,
+    }
+}
+
+#[test]
+fn overlapping_writable_mounts_are_refused() {
+    let root = tmp("overlap");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(proj.join("sub")).unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let p = policy(vec![rw(&proj, "/work"), rw(&proj.join("sub"), "/sub")]);
+    let err = sandbox::run(&c, &p, &sh("true"), None).err().unwrap();
+    assert!(err.contains("overlap"), "{err}");
+    assert!(!c.staging_root.exists() || std::fs::read_dir(&c.staging_root).unwrap().next().is_none());
+}
+
+#[test]
+fn commit_and_rollback_refuse_to_overwrite_host_edits() {
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("drift");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("f"), "a").unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let p = policy(vec![rw(&proj, "/work")]);
+
+    let r = sandbox::run(&c, &p, &sh("echo b > f"), None).unwrap();
+    std::fs::write(proj.join("other"), "mine").unwrap();
+    let err = sandbox::commit(&c, &r.record.id).err().unwrap();
+    assert!(err.contains("changed since"), "{err}");
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "a");
+    assert!(proj.join("other").exists());
+
+    let r = sandbox::run(&c, &p, &sh("echo b > f"), None).unwrap();
+    sandbox::commit(&c, &r.record.id).unwrap();
+    std::fs::write(proj.join("later"), "mine").unwrap();
+    let err = sandbox::rollback(&c, &r.record.id).err().unwrap();
+    assert!(err.contains("changed since"), "{err}");
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "b\n");
+    assert!(proj.join("later").exists());
+}
+
+#[test]
+fn rollback_of_commit_is_denied_when_defense_fails_closed() {
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("rbsafe");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    std::fs::write(proj.join("f"), "a").unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let r = sandbox::run(&c, &policy(vec![rw(&proj, "/work")]), &sh("echo b > f"), None).unwrap();
+    sandbox::commit(&c, &r.record.id).unwrap();
+    std::fs::write(c.state.join("defense.json"), "not json").unwrap();
+    assert!(sandbox::rollback(&c, &r.record.id).err().unwrap().contains("denied"));
+    assert_eq!(std::fs::read_to_string(proj.join("f")).unwrap(), "b\n");
+    assert!(sandbox::verify(&c, Backend::Bubblewrap, None).err().unwrap().contains("denied"));
+}
+
+#[test]
+fn run_output_is_owner_only() {
+    use std::os::unix::fs::PermissionsExt;
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("perm");
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let r = sandbox::run(&c, &policy(vec![]), &sh("echo secret"), None).unwrap();
+    let dir = c.staging_root.join(&r.record.id);
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    assert_eq!(std::fs::metadata(dir.join("stdout")).unwrap().permissions().mode() & 0o777, 0o600);
+}
+
+#[test]
+fn evicted_runs_lose_their_stage() {
+    if !bwrap_works() {
+        eprintln!("skipped: bubblewrap unavailable");
+        return;
+    }
+    let root = tmp("evict");
+    let proj = root.join("proj");
+    std::fs::create_dir_all(&proj).unwrap();
+    let c = ctx(&root, &[Backend::Bubblewrap]);
+    let first = sandbox::run(&c, &policy(vec![rw(&proj, "/work")]), &sh("true"), None).unwrap();
+    assert!(c.staging_root.join(&first.record.id).exists());
+    let none = ctx(&root, &[]);
+    for _ in 0..50 {
+        let _ = sandbox::run(&none, &policy(vec![]), &sh("true"), None);
+    }
+    assert!(!c.staging_root.join(&first.record.id).exists());
+}
