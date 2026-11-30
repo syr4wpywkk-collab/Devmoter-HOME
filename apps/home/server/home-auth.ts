@@ -29,11 +29,15 @@ export function readAuthMode(env: NodeJS.ProcessEnv): HomeAuthMode {
   return env[HOME_AUTH_ENV]?.trim() === "required" ? "required" : "off";
 }
 
+/** First value wins: browsers send the cookie with the longest matching path first (RFC 6265 5.4), so
+ * HOME's own `Path=/api/home/v1/` cookie wins over a stale same-name `Path=/` one; cookies ignore ports,
+ * so another HOME on the same host can leave one behind. */
 export function parseCookies(header: string | undefined): Map<string, string> {
   const out = new Map<string, string>();
   for (const part of (header ?? "").split(";")) {
     const i = part.indexOf("=");
-    if (i > 0) out.set(part.slice(0, i).trim(), part.slice(i + 1).trim());
+    const name = part.slice(0, i).trim();
+    if (i > 0 && !out.has(name)) out.set(name, part.slice(i + 1).trim());
   }
   return out;
 }
@@ -360,6 +364,8 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)];
     const issued = body.device_token;
     if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, TRUSTED_MAX_AGE_S));
+    // Clear same-name cookies a HOME elsewhere on this host left at Path=/.
+    for (const name of [SESSION_COOKIE, DEVICE_COOKIE]) set.push(`${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure(req)}`);
     res.setHeader("Set-Cookie", set);
     sendJson(res, 200, { session });
   }

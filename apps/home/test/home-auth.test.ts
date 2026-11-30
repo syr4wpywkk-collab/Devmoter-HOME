@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import { builtinModules, createModuleRegistry } from "@devmoter/module-registry";
 import { createHomeApi } from "../server/api.ts";
-import type { AuthFetcher } from "../server/home-auth.ts";
+import { parseCookies, type AuthFetcher } from "../server/home-auth.ts";
 import type { HomeDetection } from "@devmoter/contracts";
 
 const root = mkdtempSync(path.join(tmpdir(), "home-auth-"));
@@ -137,9 +137,11 @@ test("login sets HttpOnly SameSite=Strict cookies and never returns the token", 
   assert.equal(ok.status, 200);
   assert.ok(!JSON.stringify(ok.json).includes(TOKEN));
   const cookies = (ok.headers["set-cookie"] ?? []) as string[];
-  assert.equal(cookies.length, 2);
+  assert.equal(cookies.length, 4);
   assert.ok(cookies[0]!.startsWith(`devmoter_home_session=${TOKEN};`));
-  for (const c of cookies) assert.match(c, /Path=\/api\/home\/v1\/; HttpOnly; SameSite=Strict/);
+  for (const c of cookies.slice(0, 2)) assert.match(c, /Path=\/api\/home\/v1\/; HttpOnly; SameSite=Strict/);
+  assert.deepEqual(cookies.slice(2).map((c) => c.split(";")[0]), ["devmoter_home_session=", "devmoter_home_device="], "stale Path=/ cookies are cleared");
+  for (const c of cookies.slice(2)) assert.match(c, /Path=\/; .*Max-Age=0/);
   assert.match(cookies[1]!, /^devmoter_home_device=home-[A-Za-z0-9_-]+;/);
   const login = seen.findLast((s) => s.path === "/v1/auth/login")!;
   assert.match(JSON.parse(login.body!).device, /^home-/);
@@ -450,4 +452,9 @@ test("an old session token is rotated on the status check and the new one is set
   } finally {
     rotateTo = null;
   }
+});
+
+test("the first cookie of a name wins, so HOME's own path-scoped cookie beats a stale Path=/ one", () => {
+  const c = parseCookies("devmoter_home_session=new; devmoter_home_device=home-a; devmoter_home_session=old; devmoter_home_device=home-b; x=1");
+  assert.deepEqual([c.get("devmoter_home_session"), c.get("devmoter_home_device"), c.get("x")], ["new", "home-a", "1"]);
 });
