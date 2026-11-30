@@ -208,7 +208,12 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
           </ul>
         </>
       ) : null}
-      <MfaSection onChanged={onChanged} />
+      <MfaSection
+        onChanged={() => {
+          load();
+          onChanged();
+        }}
+      />
       <h3>{t("auth.passkeys")}</h3>
       {passkeys.length > 0 ? (
         <ul className="dm-auth__list">
