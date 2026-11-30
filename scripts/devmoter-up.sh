@@ -1,13 +1,16 @@
 #!/usr/bin/env bash
 # `devmoter` for DevMoter HOME. With no arguments: save uncommitted work to a
 # backup branch, move to the latest main, reinstall dependencies when the
-# lockfile changed, rebuild when the UI sources changed, and (re)start the
-# devmoter-home.service user unit (127.0.0.1:8788 by default). It replaces the
+# lockfile changed, rebuild when the UI sources changed, build the Security
+# Agent when its sources changed, and (re)start the devmoter-security.service
+# (127.0.0.1:8795) and devmoter-home.service (127.0.0.1:8788) user units. It replaces the
 # old devmoter-fast.service on the same port. Everything runs inside main() so
 # bash has read the whole script before git replaces this file on disk.
 set -Eeuo pipefail
 
 UNIT="devmoter-home.service"
+SECURITY_UNIT="devmoter-security.service"
+SECURITY_BIN_DIR="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}"
 OLD_UNIT="devmoter-fast.service"
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/devmoter-home/env"
 
@@ -16,11 +19,13 @@ fail() { printf '\n失敗: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
-Usage: devmoter [status|logs|stop|--help]
-  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME を再起動します。
+Usage: devmoter [status|logs|stop|security ...|recovery ...|--help]
+  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME と Security Agent を再起動します。
   devmoter status   サービスの状態
   devmoter logs     ログを表示し続けます (Ctrl+C で終了)
-  devmoter stop     DevMoter HOME を停止します (次に devmoter を実行するまで)
+  devmoter stop     DevMoter HOME と Security Agent を停止します (次に devmoter を実行するまで)
+  devmoter security ...   Security Agent のコマンド (例: devmoter security identity init --user NAME)
+  devmoter recovery ...   独立復旧 CLI (例: devmoter recovery guide)
 USAGE
 }
 
@@ -106,13 +111,40 @@ build_fingerprint() {
   } | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum | cut -d ' ' -f 1
 }
 
+security_bin() {
+  [ -x "$SECURITY_BIN_DIR/$1" ] || fail "$SECURITY_BIN_DIR/$1 がありません。先に devmoter を実行して Security Agent をビルドしてください。"
+  printf '%s' "$SECURITY_BIN_DIR/$1"
+}
+
+# The agent's own settings (DEVMOTER_SECURITY_DIR, DEVMOTER_PASSKEY_*) come from the env file, as in the unit.
+run_security() {
+  local bin="$1"
+  shift
+  if [ -f "$ENV_FILE" ]; then
+    set -a
+    # shellcheck disable=SC1090
+    . "$ENV_FILE"
+    set +a
+  fi
+  exec "$bin" "$@"
+}
+
+security_enabled() {
+  [ "$(setting DEVMOTER_SECURITY_AGENT on)" != "off" ]
+}
+
 main() {
   case "${1:-}" in
     "") ;;
     -h|--help) usage; return 0 ;;
-    status) exec systemctl --user status "$UNIT" --no-pager -l ;;
-    logs) exec journalctl --user -u "$UNIT" -n 100 -f ;;
-    stop) systemctl --user stop "$UNIT"; echo "DevMoter HOME を停止しました。devmoter で再起動できます。"; return 0 ;;
+    status) exec systemctl --user status "$SECURITY_UNIT" "$UNIT" --no-pager -l ;;
+    logs) exec journalctl --user -u "$SECURITY_UNIT" -u "$UNIT" -n 100 -f ;;
+    stop)
+      systemctl --user stop "$UNIT" "$SECURITY_UNIT"
+      echo "DevMoter HOME と Security Agent を停止しました。devmoter で再起動できます。"
+      return 0 ;;
+    security) shift; run_security "$(security_bin devmoter-security)" "$@" ;;
+    recovery) shift; run_security "$(security_bin devmoter-recovery)" "$@" ;;
     *) usage >&2; return 2 ;;
   esac
   if [ "$#" -gt 1 ]; then usage >&2; return 2; fi
@@ -152,7 +184,7 @@ main() {
     done < <(GIT_LITERAL_PATHSPECS=1 git ls-tree -r -z --name-only "$target" -- "$path")
   done < <(git ls-files -z --others --ignored --exclude-standard --directory)
 
-  say "1/6 未コミットの変更を退避"
+  say "1/8 未コミットの変更を退避"
   if [ -n "$(git status --porcelain)" ] || [ "${#clobbered[@]}" -gt 0 ]; then
     backup="devmoter-backup/$stamp"
     git switch --quiet -c "$backup"
@@ -170,7 +202,7 @@ main() {
     echo "未コミットの変更はありません"
   fi
 
-  say "2/6 最新の $branch に移動"
+  say "2/8 最新の $branch に移動"
   if git show-ref --verify --quiet "refs/heads/$branch" &&
      ! git merge-base --is-ancestor "refs/heads/$branch" "$target"; then
     git branch "devmoter-backup/$stamp-$branch" "refs/heads/$branch"
@@ -180,7 +212,7 @@ main() {
   git branch --quiet --set-upstream-to="$remote/$branch" "$branch"
   echo "$branch: $(git log -1 --format='%h %s')"
 
-  say "3/6 依存パッケージ"
+  say "3/8 依存パッケージ"
   local lock_hash lock_stamp="node_modules/.devmoter-lock-sha256"
   lock_hash="$(sha256sum package-lock.json | cut -d ' ' -f 1)"
   if [ -d node_modules ] && [ -f "$lock_stamp" ] && [ "$(cat "$lock_stamp")" = "$lock_hash" ]; then
@@ -190,7 +222,7 @@ main() {
     printf '%s\n' "$lock_hash" > "$lock_stamp"
   fi
 
-  say "4/6 ビルド"
+  say "4/8 ビルド"
   local fingerprint build_stamp="apps/home/dist/.devmoter-source-fingerprint"
   fingerprint="$(build_fingerprint)"
   if [ -f apps/home/dist/index.html ] && [ -f "$build_stamp" ] && [ "$(cat "$build_stamp")" = "$fingerprint" ]; then
@@ -201,11 +233,58 @@ main() {
     printf '%s\n' "$fingerprint" > "$build_stamp"
   fi
 
-  say "5/6 サービスとコマンドを更新"
+  local auth hosts
+  auth="$(setting DEVMOTER_HOME_AUTH off)"
+  hosts="$(setting DEVMOTER_HOME_ALLOWED_HOSTS "")"
+  if [ -n "$hosts" ] && [ "$auth" != "required" ]; then
+    fail "DEVMOTER_HOME_ALLOWED_HOSTS ($hosts) を使うには DEVMOTER_HOME_AUTH=required も必要です ($ENV_FILE)。サインインなしで tailnet に HOME を開くことはしません。"
+  fi
+
+  say "5/8 Security Agent"
+  local security=1
+  if ! security_enabled; then
+    security=0
+    [ "$auth" != "required" ] || fail "DEVMOTER_HOME_AUTH=required には Security Agent が必要です (DEVMOTER_SECURITY_AGENT=off を外してください)。"
+    echo "DEVMOTER_SECURITY_AGENT=off のためビルドも起動もしません"
+    if systemctl --user is-enabled --quiet "$SECURITY_UNIT" 2>/dev/null; then systemctl --user disable --now --quiet "$SECURITY_UNIT"; fi
+  elif ! bash scripts/build-security-agent.sh; then
+    if [ -x "$SECURITY_BIN_DIR/devmoter-security" ] && [ "$auth" != "required" ]; then
+      echo "Security Agent をビルドできませんでした。前回ビルドしたものを使います。" >&2
+    elif [ "$auth" = "required" ]; then
+      fail "Security Agent をビルドできませんでした。DEVMOTER_HOME_AUTH=required ではサインインに必要です。"
+    else
+      security=0
+      echo "Security Agent をビルドできませんでした。HOME だけ起動します (セキュリティ状態は「不明」になります)。" >&2
+    fi
+  fi
+
+  say "6/8 サービスとコマンドを更新"
   bash scripts/install-systemd-user.sh
   bash scripts/install-command.sh || echo "devmoter コマンドは更新できませんでした (このまま続けます)。" >&2
 
-  say "6/6 DevMoter HOME を再起動"
+  if [ "$security" = 1 ]; then
+    say "7/8 Security Agent を再起動"
+    local security_url
+    security_url="$(setting DEVMOTER_HOME_SECURITY_URL "http://127.0.0.1:${DEVMOTER_SECURITY_PORT:-8795}")"
+    systemctl --user enable --quiet "$SECURITY_UNIT"
+    systemctl --user restart "$SECURITY_UNIT"
+    local security_ready=0
+    for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
+      sleep 1
+      if systemctl --user is-failed --quiet "$SECURITY_UNIT"; then break; fi
+      if [ "$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${security_url%/}/v1/health" 2>/dev/null || true)" = "200" ]; then
+        security_ready=1; break
+      fi
+    done
+    if [ "$security_ready" -ne 1 ]; then
+      fail "Security Agent の起動を確認できませんでした。ログ: journalctl --user -u $SECURITY_UNIT -n 100 --no-pager"
+    fi
+    echo "Security Agent: $security_url"
+  else
+    say "7/8 Security Agent (起動しません)"
+  fi
+
+  say "8/8 DevMoter HOME を再起動"
   local host port url
   host="$(setting DEVMOTER_HOME_HOST 127.0.0.1)"
   port="$(setting DEVMOTER_HOME_PORT 8788)"
@@ -245,6 +324,10 @@ main() {
 
   trap - ERR
   printf '\n完了: %s で開けます\n' "$url"
+  if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
+  if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
+    echo "サインイン用のアカウントがまだありません。作成: devmoter security identity init --user NAME"
+  fi
   if [ -n "$backup" ]; then echo "退避した変更: git switch $backup で戻せます"; fi
 }
 

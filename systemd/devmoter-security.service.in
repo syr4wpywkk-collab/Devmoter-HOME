@@ -1,0 +1,17 @@
+[Unit]
+Description=DevMoter Security Agent
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+EnvironmentFile=-@ENVFILE@
+ExecStart=@SECURITY_BIN@ serve --host 127.0.0.1 --port @SECURITY_PORT@
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

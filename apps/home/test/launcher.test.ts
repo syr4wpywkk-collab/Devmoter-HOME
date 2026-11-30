@@ -46,7 +46,7 @@ test("install-command writes a devmoter wrapper and replaces only DevMoter-manag
 
   const help = spawnSync(target, ["--help"], { env: box.env, encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /DevMoter HOME を再起動/);
+  assert.match(help.stdout, /DevMoter HOME と Security Agent を再起動/);
 
   writeFileSync(target, "#!/bin/sh\necho mine\n");
   const refused = box.run("install-command.sh", "--user");
@@ -65,6 +65,8 @@ test("install-systemd-user renders the HOME unit on 8788 and refuses custom unit
   assert.doesNotMatch(printed.stdout, /@[A-Z]+@/);
   assert.match(printed.stdout, /^Environment=DEVMOTER_HOME_PORT=8788$/m);
   assert.match(printed.stdout, /^Environment=DEVMOTER_HOME_HOST=127\.0\.0\.1$/m);
+  assert.match(printed.stdout, /^Environment=DEVMOTER_HOME_SECURITY_URL=http:\/\/127\.0\.0\.1:8795$/m);
+  assert.doesNotMatch(printed.stdout, /DevMoter Security Agent/);
   assert.doesNotMatch(printed.stdout, /^Conflicts=/m);
   assert.ok(printed.stdout.includes(`ExecStart=${process.execPath} ${repo}/apps/home/server/main.ts`));
   assert.ok(printed.stdout.includes(`WorkingDirectory=${repo}\n`));
@@ -101,4 +103,56 @@ test("devmoter refuses unknown arguments", () => {
   const result = box.run("devmoter-up.sh", "--bogus");
   assert.equal(result.status, 2);
   assert.match(result.stderr, /Usage: devmoter/);
+});
+
+test("install-systemd-user adds the Security Agent unit once its binary is installed", () => {
+  const box = sandbox();
+  const binDir = path.join(box.home, ".local/share/devmoter-home/bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(path.join(binDir, "devmoter-security"), "#!/bin/sh\n");
+  chmodSync(path.join(binDir, "devmoter-security"), 0o755);
+  const unitDir = path.join(box.home, ".config/systemd/user");
+
+  const installed = box.run("install-systemd-user.sh");
+  assert.equal(installed.status, 0, installed.stderr);
+  assert.match(installed.stdout, /devmoter-security\.service: installed/);
+  assert.match(installed.stdout, /devmoter-home\.service: installed/);
+  const unit = readFileSync(path.join(unitDir, "devmoter-security.service"), "utf8");
+  assert.match(unit, /^# Managed by DevMoter HOME/);
+  assert.ok(unit.includes(`ExecStart=${binDir}/devmoter-security serve --host 127.0.0.1 --port 8795\n`));
+  assert.ok(unit.includes(`EnvironmentFile=-${path.join(box.home, ".config/devmoter-home/env")}\n`));
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8"), /^Wants=network-online\.target devmoter-security\.service$/m);
+  const envFile = readFileSync(path.join(box.home, ".config/devmoter-home/env"), "utf8");
+  assert.match(envFile, /^# DEVMOTER_PASSKEY_ORIGINS=https:\/\/mari-pc\.tail1234\.ts\.net$/m);
+  assert.equal(box.run("install-systemd-user.sh", "--check").status, 0);
+
+  box.setEnv({ DEVMOTER_SECURITY_PORT: "8788" });
+  const clash = box.run("install-systemd-user.sh");
+  assert.notEqual(clash.status, 0);
+  assert.match(clash.stderr, /must differ/);
+  box.setEnv({});
+
+  writeFileSync(path.join(unitDir, "devmoter-security.service"), "[Service]\nExecStart=/bin/true\n");
+  const refused = box.run("install-systemd-user.sh");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /devmoter-security\.service was not written by DevMoter HOME/);
+});
+
+test("build-security-agent reports a missing build and refuses to install Rust when told not to", () => {
+  const box = sandbox();
+  const check = box.run("build-security-agent.sh", "--check");
+  assert.equal(check.status, 1);
+  assert.match(check.stdout, /needs build/);
+  box.setEnv({ DEVMOTER_INSTALL_RUST: "0" });
+  const refused = box.run("build-security-agent.sh");
+  assert.notEqual(refused.status, 0);
+  assert.match(refused.stderr, /cargo が見つかりません/);
+  assert.equal(existsSync(path.join(box.home, ".rustup")), false);
+});
+
+test("devmoter security needs the built Security Agent", () => {
+  const box = sandbox();
+  const result = box.run("devmoter-up.sh", "security", "identity", "users");
+  assert.notEqual(result.status, 0);
+  assert.match(result.stderr, /Security Agent をビルドしてください/);
 });
