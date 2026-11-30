@@ -93,11 +93,38 @@ fn wrong_passwords_lock_the_account_and_unknown_users_look_the_same() {
     for i in 0..4 {
         assert_eq!(e.login("wrong password!!", 20 + i).0, 401);
     }
-    assert_eq!(e.login(PW, 30).0, 429, "the right password is refused while locked");
+    let locked = e.login(PW, 30);
+    assert_eq!(locked.0, 429, "the right password is refused while locked");
+    assert_eq!(locked.1["retry_after_ms"], 10 + identity::LOCKOUT_WINDOW_MS - 30);
     assert_eq!(e.login(PW, 30 + identity::LOCKOUT_WINDOW_MS + 1000).0, 200);
     assert_eq!(e.call("POST", "/v1/auth/login", None, "{bad", 40).0, 400);
     assert_eq!(e.call("POST", "/v1/auth/login", None, r#"{"user":"../x","password":"p"}"#, 40).0, 400);
     assert_eq!(e.call("GET", "/v1/auth/login", None, "", 40).0, 405);
+}
+
+#[test]
+fn lockout_survives_other_accounts_activity_and_idle_time_is_saved() {
+    let e = Env::new("evict");
+    for i in 0..5 {
+        assert_eq!(e.login("wrong password!!", 10 + i).0, 401);
+    }
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    for i in 0..1500 {
+        s.registry.record(
+            Principal::new(PrincipalKind::User, format!("u{i}")),
+            dsa_core::identity::AuthMethod::Password,
+            "login_failed",
+            None,
+            20,
+        );
+    }
+    s.save(&e.store, 20).unwrap();
+    assert_eq!(e.login(PW, 30).0, 429);
+
+    let e = Env::new("idle");
+    let token = e.login(PW, 0).1["token"].as_str().unwrap().to_string();
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000).0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000 + 29 * 60_000).0, 200);
 }
 
 #[test]
@@ -150,10 +177,24 @@ fn countermeasures_and_corrupt_state_fail_closed() {
     );
     assert_eq!(e.login(PW, 21).0, 403);
     std::fs::remove_file(&e.defense).unwrap();
-    assert_eq!(e.login(PW, 22).0, 200);
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&token), "", 22).0,
+        401,
+        "lifting the measure does not revive the token"
+    );
+    let fresh = e.login(PW, 22).1["token"].as_str().unwrap().to_string();
+    std::fs::write(&e.defense, b"{corrupt").unwrap();
+    assert_eq!(e.login(PW, 23).0, 503, "unreadable defense state refuses logins");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&fresh), "", 23).0, 503);
+    std::fs::remove_file(&e.defense).unwrap();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&fresh), "", 24).0,
+        200,
+        "a repaired file restores the session"
+    );
     std::fs::write(&e.store, b"{corrupt").unwrap();
-    assert_eq!(e.login(PW, 23).0, 503);
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 23).0, 503);
+    assert_eq!(e.login(PW, 25).0, 503);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&fresh), "", 25).0, 503);
 }
 
 #[test]

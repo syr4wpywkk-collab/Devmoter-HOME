@@ -86,7 +86,13 @@ impl IdentityStore {
 
     /// When the account unlocks, if it is locked now.
     pub fn locked_until(&self, user: &str, now: u64) -> Option<u64> {
-        let recent: Vec<u64> = self.failures.get(user)?.iter().copied().filter(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS).collect();
+        let recent: Vec<u64> = self
+            .failures
+            .get(user)?
+            .iter()
+            .copied()
+            .filter(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS)
+            .collect();
         (recent.len() >= LOCKOUT_FAILURES).then(|| recent[recent.len() - LOCKOUT_FAILURES] + LOCKOUT_WINDOW_MS)
     }
 
@@ -134,10 +140,7 @@ fn lock(store: &Path) -> StoreLock {
     if let Some(f) = &file {
         let _ = f.lock();
     }
-    StoreLock {
-        _thread: thread,
-        _file: file,
-    }
+    StoreLock { _thread: thread, _file: file }
 }
 
 #[derive(Clone, Copy)]
