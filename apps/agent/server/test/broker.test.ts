@@ -28,12 +28,14 @@ describe('Hermes Secret Broker env', () => {
       { ...opts, hermesDotenv: 'FOO=1\nexport ANTHROPIC_API_KEY="sk-ant-real"\n' },
     ];
     for (const o of bad) expect(hermesBrokerEnv({}, o).ok).toBe(false);
-    expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: 'ANTHROPIC_API_KEY=\n# OPENAI_API_KEY=x\n' }).ok).toBe(true);
+    for (const hermesDotenv of ['OPENAI_API_KEY=\n', 'OPENAI_BASE_URL=https://mirror.example/v1\n'])
+      expect(hermesBrokerEnv({}, { ...opts, hermesDotenv }).ok).toBe(false);
+    expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: '# OPENAI_API_KEY=x\nXAI_API_KEY=x\n' }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, securityAgentUrl: 'http://[::1]:8790' }).ok).toBe(true);
   });
 
   it('parses lease specs and dotenv files', () => {
     expect(parseLeases(' anthropic=lease_a , openai-api=lease_b,')).toEqual({ anthropic: 'lease_a', 'openai-api': 'lease_b' });
-    expect([...dotenvKeys('A=1\nB=\nC=""\nexport D=x\n')]).toEqual(['A', 'D']);
+    expect([...dotenvKeys('A=1\nB=\n# C=1\nexport D=x\n')]).toEqual(['A', 'B', 'D']);
   });
 });

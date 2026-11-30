@@ -41,12 +41,12 @@ export function parseLeases(spec: string): Record<string, string> {
   return leases;
 }
 
-/** Names in a dotenv text that hold a non-empty value. */
+/** Names a dotenv text assigns, empty values included (Hermes loads `.env` over the environment). */
 export function dotenvKeys(text: string): Set<string> {
   const keys = new Set<string>();
   for (const line of text.split(/\r?\n/)) {
-    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
-    if (m && m[2].replace(/^["']|["']$/g, '').trim()) keys.add(m[1]);
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=/.exec(line);
+    if (m) keys.add(m[1]);
   }
   return keys;
 }
@@ -54,7 +54,7 @@ export function dotenvKeys(text: string): Set<string> {
 /**
  * The environment Hermes runs with. Refuses (never falls back to a plaintext key) when the
  * Agent URL is not loopback http, the token or a lease id is missing or malformed, a provider
- * is unknown, or Hermes's own `.env` still holds a key for a brokered provider.
+ * is unknown, or Hermes's own `.env` assigns a brokered provider's key or base URL (even empty).
  */
 export function hermesBrokerEnv(
   base: NodeJS.ProcessEnv,
@@ -77,8 +77,8 @@ export function hermesBrokerEnv(
     const p = HERMES_PROVIDERS[slug];
     if (!p) return { ok: false, error: `unknown provider ${slug}` };
     if (!LEASE.test(lease)) return { ok: false, error: `invalid lease id for ${slug}` };
-    const kept = p.keyVars.find((k) => stored.has(k));
-    if (kept) return { ok: false, error: `${kept} is still set in the Hermes .env; remove it to use the Secret Broker` };
+    const kept = [...p.keyVars, p.baseUrlVar].find((k) => stored.has(k));
+    if (kept) return { ok: false, error: `${kept} is set in the Hermes .env and would replace the Broker's; remove it` };
     for (const k of p.keyVars) delete env[k];
     env[p.baseUrlVar] = `${agent.origin}/v1/broker/forward/${lease}${new URL(p.upstream).pathname.replace(/\/+$/, '')}`;
     env[p.keyVars[0]] = opts.token;
