@@ -96,10 +96,27 @@ fn dummy_phc() -> &'static str {
     PHC.get_or_init(|| password_hash(b"devmoter-dummy-password").unwrap_or_default())
 }
 
-/// Serialises read-modify-write of the store between API threads.
-fn lock() -> std::sync::MutexGuard<'static, ()> {
+pub struct StoreLock {
+    _thread: std::sync::MutexGuard<'static, ()>,
+    _file: Option<std::fs::File>,
+}
+
+/// Serialises read-modify-write of the store between API threads and with
+/// the `identity` CLI in another process (`<store>.lock`, an OS file lock).
+fn lock(store: &Path) -> StoreLock {
     static LOCK: Mutex<()> = Mutex::new(());
-    LOCK.lock().unwrap_or_else(|e| e.into_inner())
+    let thread = LOCK.lock().unwrap_or_else(|e| e.into_inner());
+    let file = store
+        .parent()
+        .filter(|d| d.is_dir())
+        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(store.with_extension("lock")).ok());
+    if let Some(f) = &file {
+        let _ = f.lock();
+    }
+    StoreLock {
+        _thread: thread,
+        _file: file,
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -177,7 +194,7 @@ fn blocked(defense: &Path, who: &Principal) -> bool {
 
 /// Handles `/v1/auth/*` once the caller presented the agent API token.
 pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
-    let _guard = lock();
+    let _guard = lock(paths.store);
     let mut store = match IdentityStore::load(paths.store) {
         Ok(s) => s,
         Err(_) => return err(503, "identity-unavailable"),
@@ -344,8 +361,14 @@ fn fmt_time(ms: u64) -> String {
 /// Passwords come from `DEVMOTER_IDENTITY_PASSWORD_FILE` or a no-echo prompt.
 pub fn cli(args: &[String]) -> Result<(), String> {
     let path = store_path();
+    let sub = args.get(1).map(String::as_str);
+    // Prompt before taking the lock, so the API is not blocked while the owner types.
+    let new_password = match sub {
+        Some("init" | "passwd") => Some(crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?),
+        _ => None,
+    };
+    let _guard = lock(&path);
     let now = dsa_core::crypto::now_ms();
-    let _guard = lock();
     let mut store = IdentityStore::load(&path)?;
     let user = flag(args, "--user");
     let audit_dir = crate::state_dir().join("audit");
@@ -354,7 +377,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         defense: &crate::defense_cli::defense_path(),
         audit: Some(&audit_dir),
     };
-    match args.get(1).map(String::as_str) {
+    match sub {
         Some(cmd @ ("init" | "passwd")) => {
             let user = user.ok_or("--user is required")?;
             match (cmd, store.users.contains_key(&user)) {
@@ -362,7 +385,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 ("passwd", false) => return Err(format!("no user {user}")),
                 _ => {}
             }
-            let pw = crate::vault_cli::new_passphrase("DEVMOTER_IDENTITY_PASSWORD_FILE", "New password: ")?;
+            let pw = new_password.unwrap_or_default();
             store.set_password(&user, &pw, now)?;
             let who = user_principal(&user);
             let revoked = if cmd == "passwd" { store.registry.revoke_all(&who, now) } else { 0 };
