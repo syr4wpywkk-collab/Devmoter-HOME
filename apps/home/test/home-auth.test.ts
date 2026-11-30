@@ -102,6 +102,12 @@ test("login sets HttpOnly SameSite=Strict cookies and never returns the token", 
   assert.match(cookies[1]!, /^devmoter_home_device=home-[A-Za-z0-9_-]+;/);
   const login = seen.findLast((s) => s.path === "/v1/auth/login")!;
   assert.match(JSON.parse(login.body!).device, /^home-/);
+  assert.equal(JSON.parse(login.body!).code, undefined);
+
+  await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "right password!", code: "123456" }) });
+  assert.equal(JSON.parse(seen.findLast((s) => s.path === "/v1/auth/login")!.body!).code, "123456", "a 6-digit code is forwarded");
+  await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "right password!", code: "12x456" }) });
+  assert.equal(JSON.parse(seen.findLast((s) => s.path === "/v1/auth/login")!.body!).code, undefined, "a malformed code is dropped");
 });
 
 test("a valid session opens the API; the Auth Center data is filtered", async () => {

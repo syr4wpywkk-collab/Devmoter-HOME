@@ -315,3 +315,94 @@ fn auth_api_needs_the_api_token_and_accepts_bodies_over_tcp() {
     let posture = server::route("POST", "/v1/posture", Some("127.0.0.1"), Some(&format!("Bearer {api}")), &api, &|| "{}".into());
     assert_eq!(posture.status, 405, "only /v1/auth accepts POST");
 }
+
+fn login_with_code(e: &Env, code: Option<&str>, now: u64) -> (u16, Value) {
+    let mut body = serde_json::json!({ "user": "owner", "password": PW, "device": "dev-abcdef12" });
+    if let Some(c) = code {
+        body["code"] = c.into();
+    }
+    e.call("POST", "/v1/auth/login", None, &body.to_string(), now)
+}
+
+#[test]
+fn totp_second_factor_is_required_single_use_and_survives_passwd() {
+    use dsa_core::totp;
+    let e = Env::new("totp");
+    let secret = totp::base32_encode(b"12345678901234567890");
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().totp = Some(identity::Totp {
+        secret: secret.clone(),
+        enrolled_at: 1,
+        last_step: None,
+    });
+    s.save(&e.store, 1).unwrap();
+    let now = 1_234_567_890_000;
+    let good = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(now));
+
+    assert_eq!(login_with_code(&e, None, now).1["error"], "mfa-required");
+    let wrong = if good == "000000" { "111111" } else { "000000" };
+    assert_eq!(login_with_code(&e, Some(wrong), now).1["error"], "invalid-code");
+    let (status, body) = login_with_code(&e, Some(&good), now);
+    assert_eq!(status, 200, "{body}");
+    assert_eq!(body["session"]["mfa"], true);
+    assert_eq!(login_with_code(&e, Some(&good), now + 1).1["error"], "invalid-code", "a code works once");
+    assert!(!std::fs::read_to_string(&e.store).unwrap().contains(&good));
+
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.set_password("owner", "another long password", now).unwrap();
+    assert!(s.users["owner"].totp.is_some(), "changing the password keeps the second factor");
+}
+
+#[test]
+fn wrong_codes_count_toward_lockout() {
+    use dsa_core::totp;
+    let e = Env::new("totp-lock");
+    let secret = totp::base32_encode(b"12345678901234567890");
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    s.users.get_mut("owner").unwrap().totp = Some(identity::Totp {
+        secret: secret.clone(),
+        enrolled_at: 1,
+        last_step: None,
+    });
+    s.save(&e.store, 1).unwrap();
+    let now = 1_234_567_890_000;
+    let good = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(now));
+    let wrong = if good == "000000" { "111111" } else { "000000" };
+    for i in 0..identity::LOCKOUT_FAILURES as u64 {
+        assert_eq!(login_with_code(&e, Some(wrong), now + i).0, 401);
+    }
+    assert_eq!(login_with_code(&e, Some(&good), now + 10).1["error"], "locked");
+}
+
+#[test]
+fn cli_enrolls_and_confirms_a_second_factor() {
+    use std::process::Command;
+    let dir = std::env::temp_dir().join(format!("dsa-id-cli-mfa-{}", dsa_core::crypto::random_id("t").unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("pw"), PW).unwrap();
+    let run = |args: &[&str]| {
+        let o = Command::new(env!("CARGO_BIN_EXE_devmoter-security"))
+            .arg("identity")
+            .args(args)
+            .env("DEVMOTER_SECURITY_DIR", dir.join("state"))
+            .env("DEVMOTER_IDENTITY_PASSWORD_FILE", dir.join("pw"))
+            .output()
+            .unwrap();
+        (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
+    };
+    assert!(run(&["init", "--user", "owner"]).0);
+    let (ok, out) = run(&["mfa", "enroll", "--user", "owner"]);
+    assert!(ok && out.starts_with("otpauth://totp/DevMoter:owner?secret="), "{out}");
+    let secret = out.lines().find_map(|l| l.strip_prefix("secret: ")).unwrap().to_string();
+    assert!(!run(&["mfa", "confirm", "--user", "owner", "--code", "12345"]).0);
+    assert!(run(&["users"]).1.contains("mfa off"), "pending until confirmed");
+    let code = dsa_core::totp::code(
+        &dsa_core::totp::base32_decode(&secret).unwrap(),
+        dsa_core::totp::step_at(dsa_core::crypto::now_ms()),
+    );
+    assert!(run(&["mfa", "confirm", "--user", "owner", "--code", &code]).0);
+    assert!(run(&["users"]).1.contains("mfa on"));
+    assert!(run(&["mfa", "disable", "--user", "owner"]).0);
+    assert!(run(&["users"]).1.contains("mfa off"));
+    let _ = std::fs::remove_dir_all(&dir);
+}

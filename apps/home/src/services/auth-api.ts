@@ -40,7 +40,8 @@ export async function fetchAuthStatus(signal?: AbortSignal): Promise<HomeAuthSta
   return s;
 }
 
-export const login = (user: string, password: string) => call<{ session: HomeAuthSession }>("POST", "/login", { user, password });
+export const login = (user: string, password: string, code?: string) =>
+  call<{ session: HomeAuthSession }>("POST", "/login", code ? { user, password, code } : { user, password });
 export const logout = () => call<{ ok: true }>("POST", "/logout", {});
 export const listSessions = () => call<{ sessions: HomeAuthSession[] }>("GET", "/sessions").then((r) => r.sessions);
 export const listActivity = () => call<{ activity: HomeLoginActivity[] }>("GET", "/activity").then((r) => r.activity);
