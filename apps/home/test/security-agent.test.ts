@@ -47,6 +47,37 @@ test("malformed or hostile posture is rejected as a whole", () => {
   assert.equal(parseAgentPosture({ ...posture([]), mechanisms: [{ id: "root", status: "available" }] }), null);
 });
 
+test("recovery lifecycle is parsed; older agents without it still parse", () => {
+  const base = posture([]);
+  const old = parseAgentPosture(base)!;
+  assert.deepEqual(old.recovery, { keysActive: 1, backupEngine: false, keys: [], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 });
+  const full = parseAgentPosture({
+    ...base,
+    recovery: {
+      keys_active: 1,
+      backup_engine: true,
+      keys: [{ id: "rk_1", created_at: 1_700_000_000_000, rotation_due: true, test_due: true, phc: "$argon2id$secret" }],
+      last_backup: { at: 1_800_000_000_000, ok: false },
+      schedule: "daily",
+      backup_overdue: true,
+      last_restore_test: { at: 1_800_000_000_000, ok: true },
+      incidents_unresolved: 2
+    }
+  })!;
+  assert.deepEqual(full.recovery.keys, [{ id: "rk_1", createdAt: new Date(1_700_000_000_000).toISOString(), lastTestedAt: null, rotationDue: true, testDue: true }]);
+  assert.equal(full.recovery.schedule, "daily");
+  assert.equal(full.recovery.backupOverdue, true);
+  assert.equal(full.recovery.lastBackup?.ok, false);
+  assert.equal(full.recovery.incidentsUnresolved, 2);
+  assert.ok(!JSON.stringify(full).includes("argon2"), "only the listed fields pass");
+  const bad = (recovery: unknown) => parseAgentPosture({ ...base, recovery: { ...base.recovery, ...(recovery as object) } });
+  assert.equal(bad({ schedule: "yearly" }), null);
+  assert.equal(bad({ last_backup: { at: -1, ok: true } }), null);
+  assert.equal(bad({ keys: [{ id: "rk", created_at: 1, rotation_due: "no", test_due: false }] }), null);
+  assert.equal(bad({ incidents_unresolved: 1.5 }), null);
+  assert.equal(bad({ last_restore_test: { at: Number.MAX_SAFE_INTEGER, ok: true } }), null, "out-of-range times are refused, not thrown");
+});
+
 test("findings are sorted by severity, capped, and keep no extra fields", () => {
   const many = Array.from({ length: 60 }, (_, i) => ({ ...finding(i === 59 ? "critical" : "low"), secret: "sk-live-should-not-pass" }));
   const report = parseAgentPosture(posture([scanned("betterleaks", many)]))!;

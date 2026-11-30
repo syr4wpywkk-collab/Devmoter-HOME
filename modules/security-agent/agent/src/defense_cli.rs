@@ -15,7 +15,7 @@ use dsa_core::{Principal, Severity};
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-pub const USAGE: &str = "incident open --title T --severity S --module M | incident list | incident move --id ID --to STATE [--note N] | incident evidence --id ID --file PATH --summary S | incident resolve --id ID --root-cause T --impact T --actions T --prevention T | incident report --id ID [--out FILE] | counter apply --incident ID --measure M [--target KIND:ID] [--emergency] [--reason R] | counter release --id CM --confirm CM [--note N] | counter status | counter check --principal KIND:ID --op OP";
+pub const USAGE: &str = "incident open --title T --severity S --module M | incident list [--unresolved] | incident move --id ID --to STATE [--note N] | incident evidence --id ID --file PATH --summary S | incident resolve --id ID --root-cause T --impact T --actions T --prevention T | incident report --id ID [--out FILE] | counter apply --incident ID --measure M [--target KIND:ID] [--emergency] [--reason R] | counter release --id CM --confirm CM [--note N] | counter status | counter check --principal KIND:ID --op OP";
 
 fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
@@ -170,12 +170,20 @@ pub fn incident(args: &[String]) -> Result<(), String> {
             println!("{id}");
         }
         Some("list") => {
-            for i in load_incidents()?.values() {
+            let unresolved = args.iter().any(|a| a == "--unresolved");
+            for i in load_incidents()?.values().filter(|i| !unresolved || i.needs_resolution()) {
                 let st = serde_json::to_value(i.state).unwrap();
                 println!(
-                    "{}  {:<14} {:<8} {}  {}",
+                    "{}  {:<14} {:<10} {:<8} {}  {}",
                     i.id,
                     st.as_str().unwrap_or(""),
+                    if i.needs_resolution() {
+                        "unresolved"
+                    } else if i.resolution.is_some() {
+                        "resolved"
+                    } else {
+                        "-"
+                    },
                     format!("{:?}", i.severity).to_lowercase(),
                     i.module,
                     i.title

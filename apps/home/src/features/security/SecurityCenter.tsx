@@ -1,4 +1,4 @@
-import type { HomeOverview, SecurityAgentReport, SecurityPosture } from "@devmoter/contracts";
+import type { HomeOverview, RecoveryRun, SecurityAgentReport, SecurityPosture, SecurityRecoveryStatus } from "@devmoter/contracts";
 import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge, type IconName } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
@@ -143,14 +143,80 @@ function AgentReportView({ report }: { report: SecurityAgentReport }) {
           <span>{t("securityCenter.audit")}</span>
           <StatusBadge tone={report.audit.state === "ok" ? "success" : report.audit.state === "broken" ? "danger" : "warning"} label={t(`audit.${report.audit.state}` as MessageKey)} />
         </li>
-        <li>
-          <span>{t("securityCenter.recoveryKeys", { count: report.recovery.keysActive })}</span>
-        </li>
-        <li>
-          <span>{t("securityCenter.backupEngine")}</span>
-          <StatusBadge tone={report.recovery.backupEngine ? "success" : "muted"} label={report.recovery.backupEngine ? t("common.present") : t("common.absent")} />
-        </li>
+        <RecoveryRows recovery={report.recovery} />
       </ul>
     </div>
+  );
+}
+
+function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
+  const { t, locale } = useI18n();
+  const date = new Intl.DateTimeFormat(locale, {
+    dateStyle: "medium",
+    timeStyle: "short"
+  });
+  const rotate = recovery.keys.some((k) => k.rotationDue);
+  const test = recovery.keys.some((k) => k.testDue);
+  const run = (r: RecoveryRun | null, failed: MessageKey) =>
+    r ? <StatusBadge tone={r.ok ? "success" : "danger"} label={r.ok ? date.format(new Date(r.at)) : t(failed)} /> : <StatusBadge tone="muted" label={t("securityCenter.never")} />;
+  return (
+    <>
+      <li>
+        <span>{t("securityCenter.recoveryKeys", { count: recovery.keysActive })}</span>
+        {recovery.keysActive === 0 ? <StatusBadge tone="danger" label={t("securityCenter.keyMissing")} /> : null}
+        {rotate ? <StatusBadge tone="warning" label={t("securityCenter.keyRotate")} /> : null}
+        {test && !rotate ? <StatusBadge tone="warning" label={t("securityCenter.keyTest")} /> : null}
+      </li>
+      {recovery.keysActive === 0 ? (
+        <li>
+          <code>devmoter-recovery key init</code>
+        </li>
+      ) : null}
+      {recovery.keys
+        .filter((k) => k.rotationDue || k.testDue)
+        .map((k) => (
+          <li key={k.id}>
+            <span>{t(k.rotationDue ? "securityCenter.keyRotateHint" : "securityCenter.keyTestHint", { id: k.id })}</span>
+            <code>{k.rotationDue ? "devmoter-recovery key rotate" : "devmoter-recovery key test"}</code>
+          </li>
+        ))}
+      <li>
+        <span>{t("securityCenter.backupEngine")}</span>
+        <StatusBadge tone={recovery.backupEngine ? "success" : "muted"} label={recovery.backupEngine ? t("common.present") : t("common.absent")} />
+      </li>
+      <li>
+        <span>{t("securityCenter.backupSchedule")}</span>
+        <StatusBadge tone={recovery.schedule ? "success" : "warning"} label={recovery.schedule ? t(`securityCenter.schedule.${recovery.schedule}` as MessageKey) : t("securityCenter.scheduleOff")} />
+      </li>
+      <li>
+        <span>{t("securityCenter.lastBackup")}</span>
+        {recovery.backupOverdue && recovery.lastBackup?.ok !== false ? <StatusBadge tone="warning" label={t("securityCenter.backupOverdue")} /> : null}
+        {run(recovery.lastBackup, "securityCenter.backupFailed")}
+      </li>
+      {!recovery.schedule ? (
+        <li>
+          <code>devmoter-recovery backup schedule --repo PATH --every daily</code>
+        </li>
+      ) : null}
+      <li>
+        <span>{t("securityCenter.lastRestoreTest")}</span>
+        {run(recovery.lastRestoreTest, "securityCenter.restoreTestFailed")}
+      </li>
+      {recovery.incidentsUnresolved > 0 ? (
+        <li>
+          <span>
+            {t("securityCenter.incidentsUnresolved", {
+              count: recovery.incidentsUnresolved
+            })}
+          </span>
+          <code>devmoter-security incident list --unresolved</code>
+        </li>
+      ) : null}
+      {recovery.incidentsUnresolved > 0 ? (
+        <li>
+          <code>devmoter-security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
+        </li>
+      ) : null}
+    </>
   );
 }

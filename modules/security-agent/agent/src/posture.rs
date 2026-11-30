@@ -108,6 +108,38 @@ pub struct AuditStatus {
 pub struct RecoveryStatus {
     pub keys_active: usize,
     pub backup_engine: bool,
+    #[serde(default)]
+    pub keys: Vec<RecoveryKeyStatus>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_backup: Option<RunStatus>,
+    /// `hourly` / `daily` / `weekly` when `devmoter-recovery backup schedule` is set.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub schedule: Option<String>,
+    /// Scheduled, but no successful backup within two intervals.
+    #[serde(default)]
+    pub backup_overdue: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_restore_test: Option<RunStatus>,
+    #[serde(default)]
+    pub incidents_unresolved: usize,
+}
+
+/// Lifecycle of one active recovery key; never the key or its hash.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RecoveryKeyStatus {
+    pub id: String,
+    pub created_at: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_tested_at: Option<u64>,
+    pub rotation_due: bool,
+    pub test_due: bool,
+}
+
+/// Outcome of the last backup or restore test, as the recovery CLI recorded it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RunStatus {
+    pub at: u64,
+    pub ok: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -162,13 +194,64 @@ pub fn audit_status(dir: &Path) -> AuditStatus {
     }
 }
 
-pub fn recovery_status(recovery_dir: &Path, backup_engine: bool) -> RecoveryStatus {
-    let keys_active = std::fs::read(recovery_dir.join("recovery-keys.json"))
+fn read_json(p: &Path) -> Option<serde_json::Value> {
+    serde_json::from_slice(&std::fs::read(p).ok()?).ok()
+}
+
+fn run_status(p: &Path) -> Option<RunStatus> {
+    let v = read_json(p)?;
+    Some(RunStatus {
+        at: v["at"].as_u64()?,
+        ok: v["error"].is_null(),
+    })
+}
+
+/// Reads what the offline recovery CLI recorded; nothing here can change it.
+pub fn recovery_status(recovery_dir: &Path, state: &Path, backup_engine: bool, now: u64) -> RecoveryStatus {
+    let store = std::fs::read(recovery_dir.join("recovery-keys.json"))
         .ok()
         .and_then(|b| serde_json::from_slice::<dsa_core::recovery::RecoveryKeyStore>(&b).ok())
-        .map(|s| s.active())
+        .unwrap_or_default();
+    let keys = store
+        .keys
+        .values()
+        .filter(|r| r.revoked_at.is_none())
+        .map(|r| RecoveryKeyStatus {
+            id: r.id.clone(),
+            created_at: r.created_at,
+            last_tested_at: r.last_tested_at,
+            rotation_due: r.rotation_due(now),
+            test_due: r.test_due(now),
+        })
+        .collect();
+    let schedule = read_json(&recovery_dir.join("schedule.json"))
+        .and_then(|s| s["every"].as_str().map(str::to_owned))
+        .filter(|e| matches!(e.as_str(), "hourly" | "daily" | "weekly"));
+    let last_backup = run_status(&recovery_dir.join("backup-status.json"));
+    let backup_overdue = schedule.as_deref().is_some_and(|every| {
+        let interval = match every {
+            "hourly" => 3_600_000,
+            "daily" => 86_400_000,
+            _ => 604_800_000,
+        };
+        // A failed run keeps the time of the last good one unknown, so it counts as overdue too.
+        last_backup.as_ref().is_none_or(|b| !b.ok || now.saturating_sub(b.at) > 2 * interval)
+    });
+    let incidents_unresolved = std::fs::read(state.join("incidents.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<std::collections::BTreeMap<String, dsa_core::incident::Incident>>(&b).ok())
+        .map(|m| m.values().filter(|i| i.needs_resolution()).count())
         .unwrap_or(0);
-    RecoveryStatus { keys_active, backup_engine }
+    RecoveryStatus {
+        keys_active: store.active(),
+        backup_engine,
+        keys,
+        last_backup,
+        schedule,
+        backup_overdue,
+        last_restore_test: run_status(&recovery_dir.join("restore-test.json")),
+        incidents_unresolved,
+    }
 }
 
 pub fn read_report(state: &Path) -> Option<ScanReport> {
@@ -194,7 +277,7 @@ pub fn posture(state: &Path, recovery_dir: &Path, backup_engine: bool) -> Postur
         agent_version: env!("CARGO_PKG_VERSION").into(),
         last_scan: read_report(state),
         audit: audit_status(&state.join("audit")),
-        recovery: recovery_status(recovery_dir, backup_engine),
+        recovery: recovery_status(recovery_dir, state, backup_engine, dsa_core::crypto::now_ms()),
         mechanisms: mechanisms(),
         defense: {
             let d = dsa_core::defense::DefenseState::load(&state.join("defense.json"));

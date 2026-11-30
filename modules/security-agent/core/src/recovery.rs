@@ -18,6 +18,21 @@ pub struct RecoveryKeyRecord {
     pub last_tested_at: Option<u64>,
 }
 
+/// A key older than this is due for rotation.
+pub const ROTATE_AFTER_MS: u64 = 365 * 86_400_000;
+/// A key not proven with `key test` within this window is due for a test.
+pub const TEST_EVERY_MS: u64 = 90 * 86_400_000;
+
+impl RecoveryKeyRecord {
+    pub fn rotation_due(&self, now: u64) -> bool {
+        now.saturating_sub(self.created_at) > ROTATE_AFTER_MS
+    }
+
+    pub fn test_due(&self, now: u64) -> bool {
+        self.last_tested_at.is_none_or(|t| now.saturating_sub(t) > TEST_EVERY_MS)
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RecoveryKeyStore {
     pub keys: BTreeMap<String, RecoveryKeyRecord>,

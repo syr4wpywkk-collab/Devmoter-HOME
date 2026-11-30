@@ -169,6 +169,11 @@ impl Incident {
         Ok(self.resolution.as_ref().expect("just set"))
     }
 
+    /// Contained but still without an approved resolution, so it cannot recover or close.
+    pub fn needs_resolution(&self) -> bool {
+        self.resolution.is_none() && matches!(self.state, Contained | Resolving | Verified | Recovered | AwaitingHuman) && self.was_contained()
+    }
+
     fn was_contained(&self) -> bool {
         self.history.iter().any(|t| t.to == Contained)
     }

@@ -1,9 +1,12 @@
 import {
+  BACKUP_SCHEDULES,
   FINDING_SEVERITIES,
   MECHANISM_IDS,
   SCAN_COVERAGES,
   type FindingSeverity,
   type MechanismStatus,
+  type RecoveryKeyLifecycle,
+  type RecoveryRun,
   type SecurityAgentReport,
   type SecurityFinding,
   type SecurityPosture,
@@ -41,6 +44,35 @@ function parseFinding(v: unknown): SecurityFinding | null {
   return { ruleId, source, severity, target, line, message, fingerprint };
 }
 
+const MAX_RECOVERY_KEYS = 20;
+const MAX_TIME_MS = 8.64e15;
+const iso = (v: unknown): string | null => {
+  const n = count(v);
+  return n === null || n > MAX_TIME_MS ? null : new Date(n).toISOString();
+};
+
+/** Absent (older agent, never run) is null; present but malformed is undefined. */
+function parseRun(v: unknown): RecoveryRun | null | undefined {
+  if (v === undefined || v === null) return null;
+  const at = isObject(v) ? iso(v.at) : null;
+  return at && typeof v === "object" && typeof (v as Json).ok === "boolean" ? { at, ok: (v as Json).ok as boolean } : undefined;
+}
+
+function parseKey(v: unknown): RecoveryKeyLifecycle | null {
+  if (!isObject(v)) return null;
+  const id = text(v.id, 64);
+  const createdAt = iso(v.created_at);
+  const lastTestedAt = v.last_tested_at === undefined || v.last_tested_at === null ? null : iso(v.last_tested_at);
+  if (!id || !createdAt || (v.last_tested_at != null && !lastTestedAt) || typeof v.rotation_due !== "boolean" || typeof v.test_due !== "boolean") return null;
+  return {
+    id,
+    createdAt,
+    lastTestedAt,
+    rotationDue: v.rotation_due,
+    testDue: v.test_due
+  };
+}
+
 /**
  * Validates the agent's `/v1/posture` JSON into HOME's contract. Anything
  * malformed makes the whole report invalid rather than partially trusted.
@@ -55,6 +87,22 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
   const events = count(audit.events);
   const keysActive = count(recovery.keys_active);
   if (!auditState || events === null || keysActive === null || typeof recovery.backup_engine !== "boolean") return null;
+  const rawKeys = recovery.keys ?? [];
+  if (!Array.isArray(rawKeys)) return null;
+  const keys = rawKeys.slice(0, MAX_RECOVERY_KEYS).map(parseKey);
+  const lastBackup = parseRun(recovery.last_backup);
+  const lastRestoreTest = parseRun(recovery.last_restore_test);
+  const schedule = recovery.schedule === undefined || recovery.schedule === null ? null : oneOf(BACKUP_SCHEDULES, recovery.schedule);
+  const incidentsUnresolved = count(recovery.incidents_unresolved ?? 0);
+  if (
+    keys.some((k) => k === null) ||
+    lastBackup === undefined ||
+    lastRestoreTest === undefined ||
+    (recovery.schedule != null && !schedule) ||
+    incidentsUnresolved === null ||
+    (recovery.backup_overdue !== undefined && typeof recovery.backup_overdue !== "boolean")
+  )
+    return null;
 
   const mechanisms: SecurityAgentReport["mechanisms"] = [];
   for (const m of value.mechanisms) {
@@ -92,7 +140,16 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
     findings: findings.slice(0, MAX_FINDINGS),
     findingTotal: findings.length,
     audit: { state: auditState, events },
-    recovery: { keysActive, backupEngine: recovery.backup_engine },
+    recovery: {
+      keysActive,
+      backupEngine: recovery.backup_engine,
+      keys: keys as RecoveryKeyLifecycle[],
+      lastBackup,
+      schedule,
+      backupOverdue: recovery.backup_overdue === true,
+      lastRestoreTest,
+      incidentsUnresolved
+    },
     mechanisms
   };
 }
