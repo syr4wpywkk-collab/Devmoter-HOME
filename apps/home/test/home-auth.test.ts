@@ -285,4 +285,7 @@ test("Permission Center data is filtered and changes are validated before they r
   assert.equal((await call("POST", `${P}/auth/permissions/revoke`, { cookie, body: JSON.stringify({ id: "../x" }) })).status, 400);
   const check = await call("POST", `${P}/auth/permissions/check`, { cookie, body: JSON.stringify({ subject: good.subject, action: "read", resource: good.resource }) });
   assert.deepEqual(check.json, { allowed: false, reason: "no_matching_grant" });
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/check")!.body!).mfa, false);
+  await call("POST", `${P}/auth/permissions/check`, { cookie, body: JSON.stringify({ subject: good.subject, action: "read", resource: { kind: "audit_log", id: "x" }, mfa: true }) });
+  assert.equal(JSON.parse(seen.findLast((x) => x.path === "/v1/permissions/check")!.body!).mfa, true);
 });
