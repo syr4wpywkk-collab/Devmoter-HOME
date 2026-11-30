@@ -94,6 +94,9 @@ fn service_cli_issues_lists_and_revokes() {
         .collect();
     assert!(issuers.into_iter().all(|h| h.join().unwrap()));
     assert_eq!(run(&["list"]).1.lines().filter(|l| l.contains("active")).count(), 8, "no concurrent issue lost");
+    use std::os::unix::fs::PermissionsExt;
+    let lock = std::fs::metadata(dir.join("service-tokens.lock")).unwrap();
+    assert_eq!(lock.permissions().mode() & 0o777, 0o600, "other users cannot hold the lock");
     let store = std::fs::read_to_string(dir.join("service-tokens.json")).unwrap();
     assert!(!store.contains(out.trim()));
     std::fs::remove_dir_all(dir).unwrap();
