@@ -94,11 +94,19 @@ fn parse<T: serde::de::DeserializeOwned>(v: &Value) -> Option<T> {
 
 /// Returns the response and an audit event (operation, allowed, result).
 /// `first_account` is the earliest-created local account: the only one that may become owner.
-pub fn handle(store: &Path, defense: &Path, first_account: Option<&str>, me: &Session, method: &str, route: &str, body: &Value, now: u64) -> (Response, Option<(&'static str, bool, String)>) {
+pub fn handle(
+    paths: &crate::identity::AuthPaths,
+    first_account: Option<&str>,
+    me: &Session,
+    method: &str,
+    route: &str,
+    body: &Value,
+    now: u64,
+) -> (Response, Option<(&'static str, bool, String)>) {
     if !me.principal.kind.is_human() {
         return (err(403, "human-session-required"), None);
     }
-    let p = path_for(store);
+    let p = path_for(paths.store);
     let _g = LOCK.lock().unwrap_or_else(|x| x.into_inner());
     let Ok(mut engine) = load(&p) else {
         return (err(503, "permissions-unavailable"), None);
@@ -115,7 +123,10 @@ pub fn handle(store: &Path, defense: &Path, first_account: Option<&str>, me: &Se
         if !c.mfa {
             return (err(403, "mfa-required"), None);
         }
-        if !dsa_core::defense::DefenseState::load(defense).check(&me.principal, dsa_core::defense::DefendedOp::Mutation).allowed {
+        if !dsa_core::defense::DefenseState::load(paths.defense)
+            .check(&me.principal, dsa_core::defense::DefendedOp::Mutation)
+            .allowed
+        {
             return (err(403, "blocked-by-countermeasure"), Some(("permission_change", false, "blocked".into())));
         }
     }
