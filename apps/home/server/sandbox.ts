@@ -20,7 +20,8 @@ import { readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
 const MAX_BACKENDS = 10;
 const MAX_CHECKS = 30;
 const MAX_RUNS = 50;
-const MAX_ISOLATED = 50;
+// Every active isolating measure must stay visible; the 512 KiB read cap bounds the response.
+const MAX_ISOLATED = 1000;
 const MAX_TIME_MS = 8.64e15;
 const SAFE_TEXT = /[\u0000-\u001f\u007f]/g;
 

@@ -36,6 +36,11 @@ test("a valid sandbox state is parsed, newest run first, unknown fields ignored"
   assert.deepEqual(s.isolated[0], { id: "cm-1", measure: "stop_agent", target: "agent:devv", reason: "token leak", appliedAt: "2026-11-30T00:53:20.000Z" });
 });
 
+test("every active isolating measure stays visible, even past 50", () => {
+  const isolated = Array.from({ length: 60 }, (_, i) => ({ id: `cm-${i}`, measure: "stop_agent", target: `agent:a${i}`, reason: "r", applied_at: 1_796_000_000_000 }));
+  assert.equal(parseSandbox({ ...sample(), isolated })?.isolated.length, 60);
+});
+
 test("a verification without checks is not a pass", () => {
   const v = sample();
   assert.equal(parseSandbox({ ...v, verification: { ...v.verification, checks: [] } })!.verification?.passed, false);
