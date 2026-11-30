@@ -648,11 +648,44 @@ fn incidents_follow_state_machine_and_ai_cannot_resolve() {
         i.transition(&owner(), false, IncidentState::Verified, T0, "").unwrap_err(),
         TransitionError::MfaRequired
     );
-    for s in [IncidentState::Verified, IncidentState::Recovered, IncidentState::Closed] {
+    i.transition(&owner(), true, IncidentState::Verified, T0, "checked").unwrap();
+    assert_eq!(
+        i.transition(&owner(), true, IncidentState::Recovered, T0, "").unwrap_err(),
+        TransitionError::ResolutionRequired
+    );
+    let fields = ["key committed", "fast only", "rotated key", "pre-commit scan"];
+    assert_eq!(
+        i.resolve(&ai, true, fields, T0).unwrap_err(),
+        TransitionError::HumanRequired(IncidentState::Verified)
+    );
+    assert_eq!(i.resolve(&owner(), false, fields, T0).unwrap_err(), TransitionError::MfaRequired);
+    assert_eq!(
+        i.resolve(&owner(), true, ["x", " ", "y", "z"], T0).unwrap_err(),
+        TransitionError::ResolutionIncomplete
+    );
+    i.resolve(&owner(), true, fields, T0).unwrap();
+    for s in [IncidentState::Recovered, IncidentState::Closed] {
         i.transition(&owner(), true, s, T0, "checked").unwrap();
     }
     assert!(IncidentState::Closed.successors().is_empty());
     assert_eq!(i.history.len(), 7);
+    let report = i.report(&["stop_agent agent:devv".into()]);
+    assert!(report.contains("Root cause: key committed") && report.contains("stop_agent agent:devv") && report.contains("Verified -> Recovered"));
+    let mut legacy = i.clone();
+    legacy.state = IncidentState::Recovered;
+    legacy.resolution = None;
+    assert_eq!(
+        legacy.transition(&owner(), true, IncidentState::Closed, T0, "").unwrap_err(),
+        TransitionError::ResolutionRequired
+    );
+    legacy.resolve(&owner(), true, fields, T0).unwrap();
+    legacy.transition(&owner(), true, IncidentState::Closed, T0, "").unwrap();
+    let mut early = Incident::detect("inc2", "x", Severity::Low, "base", T0);
+    assert_eq!(
+        early.resolve(&owner(), true, fields, T0).unwrap_err(),
+        TransitionError::ResolutionIncomplete,
+        "nothing to resolve before containment"
+    );
 }
 
 #[test]

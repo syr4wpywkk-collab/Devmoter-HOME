@@ -114,7 +114,14 @@ devmoter-security counter apply --incident inc_... --measure stop_agent --target
 devmoter-security counter apply --incident inc_... --measure enter_safe_mode --emergency
 devmoter-security counter check --principal agent:devv --op tool_execution   # exit 2 when denied
 devmoter-security counter release --id cm_... --confirm cm_...
+devmoter-security incident resolve --id inc_... --root-cause "..." --impact "..." --actions "..." --prevention "..."
+devmoter-security incident report --id inc_... --out ./incident.md          # never overwrites
 ```
+
+`recovered` and `closed` need a resolution (root cause, impact, actions taken,
+prevention) approved by a human with the recovery key, recorded once the
+incident has been contained. `incident report` writes the timeline, evidence
+digests, countermeasures and resolution as Markdown.
 
 Medium measures need a CONFIRMED incident; high ones need an independent
 human approval or `--emergency`. Resolving states (`verified`, `recovered`,
