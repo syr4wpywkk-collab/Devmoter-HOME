@@ -201,8 +201,17 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             } else {
                 store.registry.validate(token, Domain::Normal, now)
             };
+            let dirty = store.registry.take_dirty();
             let session = match validated {
                 Ok(s) if store.users.contains_key(&s.principal.id) => s,
+                // A replaced token used again ended its session: keep that on disk.
+                _ if dirty => {
+                    return if store.save(paths.store, now).is_ok() {
+                        err(401, "session-invalid")
+                    } else {
+                        err(503, "store-unavailable")
+                    }
+                }
                 _ => return err(401, "session-invalid"),
             };
             if let (Some(seen), Some(opened)) = (req.device, session.device_id.as_deref()) {
@@ -235,7 +244,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             }
             // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
             let r = authed(paths, &mut store, &session, token, m, p, &body, now);
-            if (!req.passive || r.1) && store.save(paths.store, now).is_err() {
+            if (!req.passive || r.1 || dirty) && store.save(paths.store, now).is_err() {
                 return err(503, "identity-unavailable");
             }
             r.0
@@ -556,7 +565,8 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
             (respond(200, json!({ "removed": 1, "revoked": revoked })), true)
         }
         ("POST", "/v1/auth/rotate") => {
-            if SessionRegistry::token_age(me, now) < ROTATE_AFTER_MS {
+            // A replaced token here means the browser never got the new one: issue it again.
+            if SessionRegistry::token_age(me, now) < ROTATE_AFTER_MS && !store.registry.is_replaced_token(token) {
                 return (respond(200, json!({ "rotated": false })), false);
             }
             match store.registry.reissue_token(&me.id, now) {
