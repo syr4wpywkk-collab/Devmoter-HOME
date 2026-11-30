@@ -135,6 +135,8 @@ export function createAgentRunService({
         }
         if (browser) threadParams.config = { ...browser.config };
       }
+      // A cancel while the defense check or project lookup was pending must not start Codex late.
+      if (TERMINAL_STATES.has(runtime.getRun(run.id)?.state)) throw new Error("Agent run ended before it started");
       const startedThread = await codex.request("thread/start", threadParams);
       const thread = startedThread?.thread;
       if (!thread?.id) throw new Error("Codex subagent did not return a thread id");
