@@ -139,12 +139,12 @@ fn peak_across_accounts(failures: &[&AuditEvent], window: u64) -> (usize, usize)
     best
 }
 
-fn finding(rule: &str, severity: Severity, target: String, message: String, first_event: &str) -> Finding {
+fn finding(rule: &str, severity: Severity, target: String, message: String) -> Finding {
     Finding {
         rule_id: rule.into(),
         source: "dsa_rule".into(),
         severity,
-        fingerprint: fingerprint(rule, &target, first_event),
+        fingerprint: fingerprint(rule, &target, ""),
         target,
         line: None,
         message,
@@ -176,7 +176,6 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
     let mut out = Vec::new();
     for ((rule, actor), evs) in &groups {
         let ai = evs[0].record.actor.kind.is_ai();
-        let first = evs[0].event_id.as_str();
         let n = evs.len();
         let ops = || {
             let mut o: Vec<&str> = evs.iter().map(|e| e.record.operation.as_str()).collect();
@@ -195,7 +194,6 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
                         Severity::High,
                         actor.clone(),
                         format!("{p} failed sign-ins within {} min ({n} in 24 h)", t.auth_window_ms / MINUTE),
-                        first,
                     ));
                 }
             }
@@ -210,7 +208,6 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
                         raise(Severity::Medium),
                         actor.clone(),
                         format!("{p} API calls within {mins} min ({})", ops()),
-                        first,
                     ));
                 }
                 if d >= t.api_denied {
@@ -219,7 +216,6 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
                         raise(Severity::Medium),
                         actor.clone(),
                         format!("{d} denied API calls within {mins} min ({})", ops()),
-                        first,
                     ));
                 }
             }
@@ -234,7 +230,7 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
                 // Refused attempts are still worth a look, one level lower.
                 let sev = raise(if allowed == 0 { lower(base) } else { base });
                 let tried = if allowed < n { format!(", {} refused", n - allowed) } else { String::new() };
-                out.push(finding(rule, sev, actor.clone(), format!("{n} {what} in 24 h{tried} ({})", ops()), first));
+                out.push(finding(rule, sev, actor.clone(), format!("{n} {what} in 24 h{tried} ({})", ops())));
             }
         }
     }
@@ -246,7 +242,6 @@ pub fn detect(events: &[AuditEvent], now: u64, t: &Thresholds) -> Vec<Finding> {
             Severity::High,
             "all accounts".into(),
             format!("{p} failed sign-ins across {actors} accounts within {} min", t.auth_window_ms / MINUTE),
-            &all_failures[0].event_id,
         ));
     }
     out.sort_by(|a, b| {
