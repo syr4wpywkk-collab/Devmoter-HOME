@@ -11,7 +11,8 @@ import {
   loadMultiApiProviders,
   publicMultiApiProviders,
   runMultiApiChat,
-  testMultiApiProvider
+  testMultiApiProvider,
+  throughSecretBroker
 } from "../server/multi-api.mjs";
 import { createMultiApiAttachmentStore } from "../server/multi-api-attachments.mjs";
 import { readHandle, withOpenFile } from "../server/safe-file.mjs";
@@ -452,4 +453,36 @@ test("multi-api chat rejects models outside the configured allowlist", async () 
     }),
     /not allowed/
   );
+});
+
+test("Secret Broker providers keep only a lease id and send through the Security Agent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-api-"));
+  const filePath = join(dir, "llm-providers.json");
+  try {
+    const store = createMultiApiStore({ filePath, env: {} });
+    await assert.rejects(store.upsert({ presetId: "openai", name: "OpenAI", credentialMode: "broker", brokerLeaseId: "../x", models: ["gpt-test"] }), /lease id/);
+    await assert.rejects(store.upsert({ presetId: "openai", name: "OpenAI", credentialMode: "broker", apiKey: "sk-x", brokerLeaseId: "lease_abc", models: ["gpt-test"] }), /Secret Broker/);
+    const saved = await store.upsert({ presetId: "openai", name: "OpenAI", credentialMode: "broker", brokerLeaseId: "lease_abc", models: ["gpt-test"] });
+    assert.deepEqual([saved.ready, saved.credentialSource, saved.brokerLeaseId], [true, "broker", "lease_abc"]);
+    const disk = JSON.parse(await readFile(filePath, "utf8"));
+    assert.equal(disk.providers[0].brokerLeaseId, "lease_abc");
+    assert.equal("apiKey" in disk.providers[0], false);
+
+    const [provider] = await store.listResolved();
+    assert.throws(() => throughSecretBroker(provider, null), error => error.status === 503);
+    const gate = { forwardBase: (lease, upstream) => ({ ok: true, baseUrl: `http://127.0.0.1:8795/v1/broker/forward/${lease}${new URL(upstream).pathname}`, apiKey: "service-token" }) };
+    const brokered = throughSecretBroker(provider, gate);
+    assert.equal(throughSecretBroker({ ...provider, brokerLeaseId: "" }, gate).baseUrl, provider.baseUrl);
+
+    let seen;
+    const fetchImpl = async (url, init) => {
+      seen = { url: String(url), auth: init.headers.authorization };
+      return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "hi" } }] }), { status: 200, headers: { "content-type": "application/json" } });
+    };
+    const result = await runMultiApiChat([brokered], { providerId: provider.id, model: "gpt-test", messages: [{ role: "user", content: "hello" }] }, fetchImpl);
+    assert.equal(result.message.content, "hi");
+    assert.deepEqual(seen, { url: "http://127.0.0.1:8795/v1/broker/forward/lease_abc/v1/chat/completions", auth: "Bearer service-token" });
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
 });

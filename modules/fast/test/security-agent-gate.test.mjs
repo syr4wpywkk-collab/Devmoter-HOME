@@ -60,3 +60,16 @@ test("an unusable agent denies everything except reads", async t => {
     assert.equal((await gate.check(FAST_AGENT_PRINCIPAL, "read")).allowed, true);
   }
 });
+
+test("forward base sends provider requests through the Secret Broker with the service token", () => {
+  const gate = createDefenseGate({ url: "http://127.0.0.1:8795", token: TOKEN });
+  assert.deepEqual(gate.forwardBase("lease_abc1", "https://api.openai.com/v1"), {
+    ok: true,
+    baseUrl: "http://127.0.0.1:8795/v1/broker/forward/lease_abc1/v1",
+    apiKey: TOKEN
+  });
+  assert.equal(gate.forwardBase("lease_a", "https://api.anthropic.com").baseUrl, "http://127.0.0.1:8795/v1/broker/forward/lease_a");
+  assert.equal(gate.forwardBase("../x", "https://api.openai.com").ok, false);
+  assert.equal(createDefenseGate({ url: "http://example.com", token: TOKEN }).forwardBase("lease_a", "https://api.openai.com").ok, false);
+  assert.equal(createDefenseGate({ url: "http://127.0.0.1:8795", token: "" }).forwardBase("lease_a", "https://api.openai.com").error, "no token");
+});

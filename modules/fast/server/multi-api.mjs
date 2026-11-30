@@ -196,6 +196,14 @@ function normalizeSecretReference(value) {
   return reference;
 }
 
+const BROKER_LEASE_ID = /^lease_[A-Za-z0-9]{1,128}$/;
+
+function normalizeBrokerLeaseId(value) {
+  const lease = String(value || "").trim();
+  if (lease && !BROKER_LEASE_ID.test(lease)) throw new Error("Secret Broker lease id is invalid");
+  return lease;
+}
+
 function normalizeProviderInput(input, { requireKey = false, allowEmptyModels = false } = {}) {
   const presetId = String(input?.presetId || "custom").trim().slice(0, 64);
   const preset = MULTI_API_PRESETS.find(item => item.id === presetId);
@@ -206,15 +214,16 @@ function normalizeProviderInput(input, { requireKey = false, allowEmptyModels = 
   const apiKey = String(input?.apiKey || "").trim();
   const secretRef = normalizeSecretReference(input?.secretRef);
   const projectId = String(input?.projectId || "").trim();
+  const brokerLeaseId = normalizeBrokerLeaseId(input?.brokerLeaseId);
   const models = normalizeModels(input?.models, { allowEmpty: allowEmptyModels });
 
   if (!name) throw new Error("Provider name is required");
   if (presetId === "custom" && !String(input?.baseUrl || "").trim()) {
     throw new Error("Custom API requires a Base URL");
   }
-  if (apiKey && secretRef) throw new Error("Choose either an API key or a Vault reference");
+  if ([apiKey, secretRef, brokerLeaseId].filter(Boolean).length > 1) throw new Error("Choose one of an API key, a Vault reference or a Secret Broker lease");
   if (secretRef && !projectId) throw new Error("A registered project is required for a Vault reference");
-  if (requireKey && !apiKey && !secretRef) throw new Error("API key or Vault reference is required");
+  if (requireKey && !apiKey && !secretRef && !brokerLeaseId) throw new Error("API key or Vault reference is required");
 
   return {
     id,
@@ -225,8 +234,22 @@ function normalizeProviderInput(input, { requireKey = false, allowEmptyModels = 
     apiKey,
     secretRef,
     projectId,
+    brokerLeaseId,
     models
   };
+}
+
+/**
+ * Points a provider backed by a Secret Broker lease at the Security Agent's
+ * forward proxy: the Agent adds the key and sends the request to the lease's
+ * destination, so FAST only holds its own service token. Other providers are
+ * returned unchanged.
+ */
+export function throughSecretBroker(provider, gate) {
+  if (!provider?.brokerLeaseId) return provider;
+  const forward = gate?.forwardBase ? gate.forwardBase(provider.brokerLeaseId, provider.baseUrl) : { ok: false, error: "security agent not configured" };
+  if (!forward.ok) throw Object.assign(new Error(`Secret Broker is unavailable (${forward.error})`), { status: 503 });
+  return { ...provider, baseUrl: forward.baseUrl, apiKey: forward.apiKey, brokerLeaseId: "" };
 }
 
 function providerHeaders(provider) {
@@ -419,9 +442,10 @@ function publicProvider(provider) {
     presetId: provider.presetId || "custom",
     protocol: provider.protocol,
     baseUrl: provider.baseUrl,
-    ready: Boolean(provider.apiKey || provider.secretRef),
-    credentialSource: provider.secretRef ? "vault" : "api-key",
+    ready: Boolean(provider.apiKey || provider.secretRef || provider.brokerLeaseId),
+    credentialSource: provider.secretRef ? "vault" : provider.brokerLeaseId ? "broker" : "api-key",
     ...(provider.secretRef ? { secretRef: provider.secretRef, projectId: provider.projectId } : {}),
+    ...(provider.brokerLeaseId ? { brokerLeaseId: provider.brokerLeaseId } : {}),
     models: provider.models,
     reasoningModes: reasoningModesForProvider(provider),
     source: provider.source || "file",
@@ -492,6 +516,7 @@ async function readProviderFile(filePath) {
         apiKey: item?.apiKey,
         secretRef: item?.secretRef,
         projectId: item?.projectId,
+        brokerLeaseId: item?.brokerLeaseId,
         models: item?.models
       }),
       createdAt: Number(item?.createdAt) || Date.now(),
@@ -517,7 +542,9 @@ async function writeProviderFile(filePath, providers) {
       presetId: provider.presetId,
       protocol: provider.protocol,
       baseUrl: provider.baseUrl,
-      ...(provider.secretRef ? { secretRef: provider.secretRef, projectId: provider.projectId } : { apiKey: provider.apiKey }),
+      ...(provider.secretRef
+        ? { secretRef: provider.secretRef, projectId: provider.projectId }
+        : provider.brokerLeaseId ? { brokerLeaseId: provider.brokerLeaseId } : { apiKey: provider.apiKey }),
       models: provider.models,
       createdAt: provider.createdAt,
       updatedAt: provider.updatedAt
@@ -558,22 +585,25 @@ export function createMultiApiStore({ filePath, env = process.env } = {}) {
       throw new Error("Too many API providers");
     }
 
-    const credentialMode = input?.credentialMode === "vault"
-      ? "vault"
-      : input?.credentialMode === "api-key"
-        ? "api-key"
-        : "legacy";
+    const credentialMode = ["vault", "api-key", "broker"].includes(input?.credentialMode)
+      ? input.credentialMode
+      : "legacy";
     const requestedSecretRef = String(input?.secretRef || "").trim();
     if (String(input?.apiKey || "").trim() && (credentialMode === "vault" || requestedSecretRef)) {
       throw new Error("Choose either an API key or a Vault reference");
     }
-    const useVault = credentialMode === "vault" || (credentialMode === "legacy" && Boolean(requestedSecretRef || existing?.secretRef));
+    if (String(input?.apiKey || "").trim() && credentialMode === "broker") {
+      throw new Error("Choose either an API key or a Secret Broker lease");
+    }
+    const useBroker = credentialMode === "broker" || (credentialMode === "legacy" && !requestedSecretRef && Boolean(input?.brokerLeaseId || existing?.brokerLeaseId));
+    const useVault = !useBroker && (credentialMode === "vault" || (credentialMode === "legacy" && Boolean(requestedSecretRef || existing?.secretRef)));
     const candidatePreset = MULTI_API_PRESETS.find(item => item.id === String(input?.presetId || "custom").trim().slice(0, 64));
     const candidateProtocol = normalizeProtocol(input?.protocol || candidatePreset?.protocol || "openai-compatible");
     const candidateBaseUrl = normalizeBaseUrl(input?.baseUrl || candidatePreset?.baseUrl);
     const canRetainExistingKey = Boolean(
       existing &&
       !existing.secretRef &&
+      !useBroker &&
       existing.apiKey &&
       existing.protocol === candidateProtocol &&
       new URL(existing.baseUrl).origin === new URL(candidateBaseUrl).origin
@@ -583,10 +613,11 @@ export function createMultiApiStore({ filePath, env = process.env } = {}) {
       id: existing?.id || input?.id,
       secretRef: useVault ? requestedSecretRef || existing?.secretRef : "",
       projectId: useVault ? input?.projectId || existing?.projectId : "",
-      apiKey: useVault ? "" : String(input?.apiKey || "").trim() || (canRetainExistingKey ? existing.apiKey : "")
+      brokerLeaseId: useBroker ? String(input?.brokerLeaseId || "").trim() || existing?.brokerLeaseId || "" : "",
+      apiKey: useVault || useBroker ? "" : String(input?.apiKey || "").trim() || (canRetainExistingKey ? existing.apiKey : "")
     });
 
-    if (!normalized.apiKey && !normalized.secretRef) throw new Error("API key or Vault reference is required");
+    if (!normalized.apiKey && !normalized.secretRef && !normalized.brokerLeaseId) throw new Error("API key or Vault reference is required");
 
     const now = Date.now();
     const record = {

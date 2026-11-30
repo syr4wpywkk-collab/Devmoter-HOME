@@ -22,7 +22,8 @@ type ApiProvider = {
   ready: boolean;
   secretRef?: string;
   projectId?: string;
-  credentialSource?: "api-key" | "vault";
+  credentialSource?: "api-key" | "vault" | "broker";
+  brokerLeaseId?: string;
   models: string[];
   reasoningModes?: string[];
   source?: "file" | "env";
@@ -792,6 +793,8 @@ export function mountApiChat(
     });
     if (provider.secretRef) {
       meta.textContent = t("apiChat.providerMetaVault", { source, count: modelCount });
+    } else if (provider.brokerLeaseId) {
+      meta.textContent = t("apiChat.providerMetaBroker", { source, count: modelCount });
     }
     copy.append(title, meta);
 
@@ -944,6 +947,7 @@ export function mountApiChat(
         <select data-field="credentialMode">
           <option value="api-key">${escapeHtml(t("apiChat.credentialApiKeyOption"))}</option>
           <option value="vault" ${provider?.secretRef ? "selected" : ""} ${bindingProjectId && (vaultSecrets.length || provider?.secretRef) ? "" : "disabled"}>${escapeHtml(t("apiChat.credentialVaultOption"))}</option>
+          <option value="broker" ${provider?.brokerLeaseId ? "selected" : ""}>${escapeHtml(t("apiChat.credentialBrokerOption"))}</option>
         </select>
         <small data-credential-hint></small>
       </label>
@@ -952,6 +956,12 @@ export function mountApiChat(
         <span>${escapeHtml(t("apiChat.vaultSecretLabel"))}</span>
         <select data-field="secretRef"></select>
         <small data-vault-status></small>
+      </label>
+
+      <label data-broker-lease-row hidden>
+        <span>${escapeHtml(t("apiChat.brokerLeaseLabel"))}</span>
+        <input data-field="brokerLeaseId" autocomplete="off" spellcheck="false" maxlength="134" placeholder="lease_…" />
+        <small>${escapeHtml(t("apiChat.brokerLeaseHint"))}</small>
       </label>
 
       <label data-api-key-row>
@@ -999,6 +1009,8 @@ export function mountApiChat(
     const secretRefSelect = providerForm.querySelector<HTMLSelectElement>('[data-field="secretRef"]')!;
     const vaultReferenceRow = providerForm.querySelector<HTMLElement>("[data-vault-reference-row]")!;
     const apiKeyRow = providerForm.querySelector<HTMLElement>("[data-api-key-row]")!;
+    const brokerLeaseRow = providerForm.querySelector<HTMLElement>("[data-broker-lease-row]")!;
+    const brokerLeaseInput = providerForm.querySelector<HTMLInputElement>('[data-field="brokerLeaseId"]')!;
     const credentialHint = providerForm.querySelector<HTMLElement>("[data-credential-hint]")!;
     const vaultStatus = providerForm.querySelector<HTMLElement>("[data-vault-status]")!;
     const apiKeyInput = providerForm.querySelector<HTMLInputElement>('[data-field="apiKey"]')!;
@@ -1075,7 +1087,9 @@ export function mountApiChat(
       }
       if (credentialModeSelect.value === "vault" && !canUseVault) credentialModeSelect.value = "api-key";
       vaultReferenceRow.hidden = credentialModeSelect.value !== "vault";
-      apiKeyRow.hidden = credentialModeSelect.value === "vault";
+      brokerLeaseRow.hidden = credentialModeSelect.value !== "broker";
+      brokerLeaseInput.required = credentialModeSelect.value === "broker";
+      apiKeyRow.hidden = credentialModeSelect.value !== "api-key";
       apiKeyInput.required = credentialModeSelect.value === "api-key" && (!provider?.ready || provider.credentialSource === "vault");
       credentialHint.textContent = bindingProjectId ? "" : t("apiChat.selectProjectForVault");
       vaultStatus.textContent = vaultSecrets.length
@@ -1093,7 +1107,8 @@ export function mountApiChat(
       apiKeyInput.placeholder = provider.ready
         ? provider.secretRef ? t("apiChat.managedInVault") : t("apiChat.keySavedPlaceholder")
         : t("apiChat.pasteApiKeyPlaceholder");
-      credentialModeSelect.value = provider.secretRef ? "vault" : "api-key";
+      credentialModeSelect.value = provider.secretRef ? "vault" : provider.brokerLeaseId ? "broker" : "api-key";
+      brokerLeaseInput.value = provider.brokerLeaseId || "";
       advanced.open = provider.presetId === "custom";
       syncPresetButtons();
     } else {
@@ -1121,6 +1136,7 @@ export function mountApiChat(
         apiKey: credentialModeSelect.value === "api-key" ? apiKeyInput.value.trim() : "",
         secretRef: credentialModeSelect.value === "vault" ? secretRefSelect.value : "",
         projectId: credentialModeSelect.value === "vault" ? bindingProjectId : "",
+        brokerLeaseId: credentialModeSelect.value === "broker" ? brokerLeaseInput.value.trim() : "",
         models: modelsOverride ?? modelsInput.value
           .split(/\n|,/)
           .map(item => item.trim())
