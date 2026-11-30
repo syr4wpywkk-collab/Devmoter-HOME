@@ -109,6 +109,7 @@ pub fn route_with(
         "/v1/health" => json(200, &format!(r#"{{"ok":true,"version":"{}"}}"#, env!("CARGO_PKG_VERSION"))),
         "/v1/posture" if bearer_ok(authorization, token) => json(200, &posture()),
         "/v1/posture" => json(401, r#"{"error":"unauthorized"}"#),
+        "/v1/sandbox" => crate::sandbox_api::route(bearer_ok(authorization, token), &crate::state_dir()),
         "/v1/check" if bearer_ok(authorization, token) => check(path.split_once('?').map_or("", |(_, q)| q)),
         "/v1/check" => service_check(authorization, path.split_once('?').map_or("", |(_, q)| q), check),
         _ => json(404, r#"{"error":"not-found"}"#),

@@ -7,6 +7,7 @@ import { applySecurityHeaders, rejectForeignHost, sendJson } from "./http.ts";
 import { isLoopbackHost } from "./loopback.ts";
 import { MetricsCollector } from "./metrics.ts";
 import { resolveModuleStatus, type Fetcher } from "./module-status.ts";
+import { fetchSandbox } from "./sandbox.ts";
 import { securityPosture } from "./security.ts";
 import { fetchAgentReport, SECURITY_URL_ENV, type AgentResult } from "./security-agent.ts";
 
@@ -127,6 +128,10 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
       } catch {
         sendJson(res, 500, { error: "overview-failed" });
       }
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/security/sandbox`) {
+      sendJson(res, 200, await fetchSandbox(options.env, options.fetch));
       return true;
     }
     sendJson(res, 404, { error: "not-found" });

@@ -1,4 +1,4 @@
-import { HOME_API_PREFIX, MODULE_STATES, type HomeOverview } from "@devmoter/contracts";
+import { HOME_API_PREFIX, MODULE_STATES, type HomeOverview, type HomeSandbox } from "@devmoter/contracts";
 
 export class HomeApiError extends Error {
   readonly status?: number;
@@ -34,4 +34,23 @@ export async function fetchOverview(signal?: AbortSignal, background = false): P
   const body: unknown = await response.json();
   if (!isHomeOverview(body)) throw new HomeApiError("unexpected response");
   return body;
+}
+
+/** The agent's sandbox state; anything unexpected reads as unreachable, never as verified. */
+export async function fetchSandboxStatus(signal?: AbortSignal, background = false): Promise<HomeSandbox> {
+  const response = await fetch(`${HOME_API_PREFIX}/security/sandbox`, {
+    signal,
+    credentials: "same-origin",
+    cache: "no-store",
+    headers: background ? { accept: "application/json", "x-devmoter-background": "1" } : { accept: "application/json" }
+  });
+  if (!response.ok) throw new HomeApiError(`HTTP ${response.status}`, response.status);
+  const body = (await response.json()) as Partial<HomeSandbox> | null;
+  const agent = body?.agent;
+  if (agent === "not-connected" || agent === "unreachable" || agent === "unreadable") return { agent };
+  if (agent === "connected" && body && "sandbox" in body) {
+    const s = body.sandbox;
+    if (s && Array.isArray(s.backends) && Array.isArray(s.runs) && Array.isArray(s.isolated) && (s.verification === null || Array.isArray(s.verification?.checks))) return { agent, sandbox: s };
+  }
+  return { agent: "unreachable" };
 }
