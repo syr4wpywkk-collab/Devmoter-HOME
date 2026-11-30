@@ -11,7 +11,7 @@ import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { hermesBrokerEnv, parseLeases, readToken } from './broker.ts';
+import { configModelBaseUrl, hermesBrokerEnv, parseLeases, readToken } from './broker.ts';
 
 const env = process.env;
 const args = process.argv.slice(2);
@@ -24,13 +24,15 @@ const homes =
   profile === null
     ? [root, ...(existsSync(join(root, 'profiles')) ? readdirSync(join(root, 'profiles'), { withFileTypes: true }).filter((d) => d.isDirectory()).map((d) => join(root, 'profiles', d.name)) : [])]
     : [profile === 'default' ? root : join(root, 'profiles', profile)];
-const read = (name: string) => homes.map((h) => join(h, name)).filter((p) => existsSync(p)).map((p) => readFileSync(p, 'utf8')).join('\n');
+const files = (name: string) => homes.map((h) => join(h, name)).filter((p) => existsSync(p)).map((p) => readFileSync(p, 'utf8'));
+const read = (name: string) => files(name).join('\n');
 const result = hermesBrokerEnv(env, {
   securityAgentUrl: env.DEVMOTER_SECURITY_AGENT_URL ?? '',
   token: readToken(env),
   leases: parseLeases(env.DEVMOTER_BROKER_LEASES ?? ''),
   hermesDotenv: read('.env'),
-  hermesConfig: read('config.yaml'),
+  // Each config.yaml is its own document: the first profile's empty base_url must not hide a later one.
+  hermesConfig: files('config.yaml').find((c) => configModelBaseUrl(c)) ?? '',
 });
 if (!result.ok) {
   console.error(`Secret Broker: ${result.error}. Hermes was not started.`);
