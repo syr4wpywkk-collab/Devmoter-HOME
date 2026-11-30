@@ -98,7 +98,7 @@ test("login sets HttpOnly SameSite=Strict cookies and never returns the token", 
   const cookies = (ok.headers["set-cookie"] ?? []) as string[];
   assert.equal(cookies.length, 2);
   assert.ok(cookies[0]!.startsWith(`devmoter_home_session=${TOKEN};`));
-  for (const c of cookies) assert.match(c, /HttpOnly; SameSite=Strict/);
+  for (const c of cookies) assert.match(c, /Path=\/api\/home\/v1\/; HttpOnly; SameSite=Strict/);
   assert.match(cookies[1]!, /^devmoter_home_device=home-[A-Za-z0-9_-]+;/);
   const login = seen.findLast((s) => s.path === "/v1/auth/login")!;
   assert.match(JSON.parse(login.body!).device, /^home-/);

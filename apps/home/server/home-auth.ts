@@ -126,7 +126,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
   };
   const secure = (req: IncomingMessage) => (req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "");
   const cookie = (req: IncomingMessage, name: string, value: string, maxAge: number) =>
-    `${name}=${value}; Path=/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req)}`;
+    `${name}=${value}; Path=${HOME_API_PREFIX}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req)}`;
 
   async function current(req: IncomingMessage): Promise<{ session: HomeAuthSession; failed: number | null } | "none" | "unavailable"> {
     const token = sessionToken(req);
