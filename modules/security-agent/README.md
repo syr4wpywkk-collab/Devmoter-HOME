@@ -97,7 +97,8 @@ The `serve` port also answers `/v1/auth/*`, always behind the API bearer token:
 and `GET activity`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
 15 minutes lock the account (429); unknown users get the same answer and cost as wrong passwords;
 an active countermeasure on `user:U` refuses logins (403) and revokes its sessions for good (at
-`counter apply` time, and again on any use while it is active); an
+`counter apply` and `counter release` time, and on any use while it is active; `release` refuses
+while `identity.json` cannot be updated); an
 unreadable `defense.json` refuses logins and sessions (503) until it is repaired; an unreadable
 `identity.json` refuses everything (503). Bodies are capped at 4 KiB. Login activity never records
 passwords or tokens.
