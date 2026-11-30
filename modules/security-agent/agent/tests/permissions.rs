@@ -351,3 +351,27 @@ fn no_owner_is_registered_while_a_countermeasure_blocks_changes() {
     let (_, view) = e.call("GET", "/v1/permissions", Some(&token), "", now + 11);
     assert!(!view["grants"].as_array().unwrap().is_empty());
 }
+
+#[test]
+fn long_ended_grants_drop_out_of_the_view() {
+    let e = Env::new("perm-ended");
+    let now = 1_234_567_890_000;
+    let token = mfa_session(&e, now);
+    let (_, out) = e.call(
+        "POST",
+        "/v1/permissions/grant",
+        Some(&token),
+        &grant_body("fast/coder-1", &["read"], Some(60_000)),
+        now + 1,
+    );
+    let id = out["grant"]["id"].as_str().unwrap().to_string();
+    let has = |v: &serde_json::Value| v["grants"].as_array().unwrap().iter().any(|g| g["id"] == id.as_str());
+    let (_, v) = e.call("GET", "/v1/permissions", Some(&token), "", now + 120_000);
+    assert!(has(&v), "recently expired grants stay visible");
+    let later = now + 8 * 24 * 3_600_000;
+    let token = mfa_session(&e, later);
+    let (_, v) = e.call("GET", "/v1/permissions", Some(&token), "", later + 1);
+    assert!(!has(&v), "long-expired grants drop out");
+    assert!(!v["graph"].to_string().contains(&id));
+    assert!(!v["grants"].as_array().unwrap().is_empty(), "owner grants stay");
+}

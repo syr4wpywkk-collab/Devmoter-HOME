@@ -85,7 +85,7 @@ or child process.
 | `GET /v1/vault/leases` | session | leases with state (`active`, `expired`, `used_up`, `revoked`), never values |
 | `POST /v1/vault/leases` | session + MFA | `{"secret_id","holder":"service:fast","purpose","destinations":["https://api.openai.com"],"operations":["chat"],"ttl_minutes":60,"max_uses":100}` |
 | `POST /v1/vault/leases/revoke` `{"id"}` | session | |
-| `GET /v1/permissions` | human session | Permission Center: grants with state (`active`, `expired`, `revoked`), over-privilege findings, graph, last 200 changes; the first local account (`identity init`) becomes owner on its first visit with a second factor |
+| `GET /v1/permissions` | human session | Permission Center: grants with state (`active`, `expired`, `revoked`; ended grants drop out after 7 days), over-privilege findings, graph, last 200 changes; the first local account (`identity init`) becomes owner on its first visit with a second factor |
 | `POST /v1/permissions/grant` | session + MFA | `{"subject":{"kind":"agent","id":"fast/coder-1"},"actions":["read"],"resource":{"kind":"project","id":"home"},"ttl_ms":3600000,"effect":"allow"}`; `ttl_ms` 1 min to 1 year makes it temporary |
 | `POST /v1/permissions/revoke` | session + MFA | `{"id"}` (and its delegations) or `{"subject"}` (every root grant of that subject); your own owner grant cannot be revoked |
 | `POST /v1/permissions/check` | human session | `{"subject","action","resource","mfa"?}` → the decision the engine would make now |
