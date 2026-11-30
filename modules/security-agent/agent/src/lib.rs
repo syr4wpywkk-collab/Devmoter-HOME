@@ -9,6 +9,7 @@ pub mod identity;
 pub mod passkey;
 pub mod permissions_api;
 pub mod posture;
+pub mod runtime;
 pub mod sandbox;
 pub mod sandbox_cli;
 pub mod server;

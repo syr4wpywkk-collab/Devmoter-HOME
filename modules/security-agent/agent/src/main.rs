@@ -40,6 +40,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
         adapters::betterleaks(&System, &root),
         adapters::ast_grep(&System, &root, &rules_dir()),
         adapters::crowdsec(&System, &root),
+        devmoter_security::runtime::scan(&state_dir().join("audit"), now_ms()),
     ];
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
     scans.extend(supply::scan(&root, &state_dir()));
