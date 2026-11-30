@@ -694,3 +694,71 @@ fn repeated_wrong_codes_end_a_pending_enrollment() {
     assert_eq!(call("/v1/auth/mfa/confirm", serde_json::json!({ "code": good })).1["error"], "mfa-not-pending");
     assert_eq!(e.call("GET", "/v1/auth/mfa", Some(&token), "", now).1["pending"], false);
 }
+
+#[test]
+fn session_tokens_are_rotated_after_fifteen_minutes() {
+    let e = Env::new("rotate");
+    let now = 1_000_000;
+    let token = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let id = e.call("GET", "/v1/auth/session", Some(&token), "", now).1["session"]["id"].clone();
+    assert_eq!(
+        e.call("POST", "/v1/auth/rotate", Some(&token), "{}", now + 60_000).1,
+        serde_json::json!({ "rotated": false })
+    );
+    let later = now + 16 * 60_000;
+    let (status, r) = e.call("POST", "/v1/auth/rotate", Some(&token), "{}", later);
+    assert_eq!((status, r["rotated"].clone()), (200, Value::Bool(true)), "{r}");
+    let next = r["token"].as_str().unwrap();
+    assert_ne!(next, token);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", later).0, 200, "until the new token is used");
+    let (status, me) = e.call("GET", "/v1/auth/session", Some(next), "", later);
+    assert_eq!((status, me["session"]["id"].clone()), (200, id), "same session, new token");
+    assert_eq!(e.call("POST", "/v1/auth/rotate", Some(next), "{}", later + 60_000).1["rotated"], false);
+    assert!(!std::fs::read_to_string(&e.store).unwrap().contains(next));
+}
+
+#[test]
+fn a_replaced_token_works_until_the_new_one_is_used_and_reuse_after_that_ends_the_session() {
+    let e = Env::new("rotate-reuse");
+    let now = 1_000_000;
+    let old = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let t1 = now + 16 * 60_000;
+    let lost = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1).1["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 1_000).0,
+        200,
+        "the reply may not have arrived"
+    );
+    let (_, tab) = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1 + 2_000);
+    assert_eq!(
+        tab["rotated"], false,
+        "another tab rotating at the same time keeps the first reply's token: {tab}"
+    );
+    let (_, again) = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1 + 12_000);
+    assert_eq!(again["rotated"], true, "{again}");
+    let next = again["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&lost), "", t1 + 13_000).0,
+        401,
+        "the lost token is dropped"
+    );
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 14_000).0, 200);
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 19_000).0,
+        200,
+        "a request already in flight"
+    );
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&old), "", t1 + 30_000).0, 401, "two holders");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 31_000).0, 401, "the session is ended");
+}
+
+#[test]
+fn signing_out_with_the_replaced_token_ends_the_session() {
+    let e = Env::new("rotate-logout");
+    let now = 1_000_000;
+    let old = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    let t1 = now + 16 * 60_000;
+    let next = e.call("POST", "/v1/auth/rotate", Some(&old), "{}", t1).1["token"].as_str().unwrap().to_string();
+    assert_eq!(e.call("POST", "/v1/auth/logout", Some(&old), "{}", t1 + 500).0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 1_000).0, 401);
+}

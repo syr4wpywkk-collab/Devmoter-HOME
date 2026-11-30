@@ -32,7 +32,17 @@ pub struct Session {
     pub last_seen: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+    /// When the current token was issued, if it replaced the first one (`reissue_token`).
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub token_issued_at: u64,
     token_digest: String,
+    /// The token the current one replaced. It keeps working until the current token
+    /// is first used (the browser may not have received it yet); used after that, it
+    /// means two parties hold the session, which is then ended.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    prev_digest: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    current_used_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +50,9 @@ pub struct SessionPolicy {
     pub absolute_ms: u64,
     pub idle_ms: u64,
 }
+
+/// Requests already in flight with the replaced token when the new one is first used.
+pub const REPLACED_TOKEN_RACE_MS: u64 = 10_000;
 
 impl Default for SessionPolicy {
     fn default() -> Self {
@@ -70,6 +83,9 @@ pub struct SessionRegistry {
     by_digest: BTreeMap<String, String>,
     #[serde(default)]
     activity: Vec<LoginActivity>,
+    /// A validation changed state a host must persist (first use of a new token, reuse ended a session).
+    #[serde(skip)]
+    dirty: bool,
 }
 
 pub enum Domain {
@@ -106,7 +122,10 @@ impl SessionRegistry {
             idle_timeout_ms: policy.idle_ms,
             last_seen: now,
             revoked_at: None,
+            token_issued_at: 0,
             token_digest: digest.clone(),
+            prev_digest: None,
+            current_used_at: None,
         };
         self.activity.push(LoginActivity {
             at: now,
@@ -148,6 +167,18 @@ impl SessionRegistry {
         if s.revoked_at.is_some() || now >= s.expires_at || now.saturating_sub(s.last_seen) >= s.idle_timeout_ms {
             return Err(DecisionReason::SessionInvalid);
         }
+        if s.token_digest == digest {
+            if s.current_used_at.is_none() {
+                s.current_used_at = Some(now);
+                self.dirty = true;
+            }
+        } else if s.current_used_at.is_some_and(|t| now.saturating_sub(t) > REPLACED_TOKEN_RACE_MS) {
+            s.revoked_at = Some(now);
+            let (principal, method, id) = (s.principal.clone(), s.method, s.id.clone());
+            self.record(principal, method, "session_suspicious", Some(id), now);
+            self.dirty = true;
+            return Err(DecisionReason::SessionInvalid);
+        }
         let recovery = s.method == AuthMethod::Recovery;
         match domain {
             Domain::Normal if recovery => return Err(DecisionReason::RecoverySessionScope),
@@ -174,6 +205,46 @@ impl SessionRegistry {
         s.expires_at = s.expires_at.min(old.expires_at.max(now + policy.idle_ms));
         self.sessions.insert(s.id.clone(), s.clone());
         Ok((s, t))
+    }
+
+    /// Replaces a live session's token in place; the session id, expiry and last use stay.
+    /// The replaced token works until the new one is first used. If the new one is never
+    /// used (its reply was lost), reissuing replaces it and keeps the earlier token.
+    pub fn reissue_token(&mut self, session_id: &str, now: u64) -> Result<String, String> {
+        let s = self.sessions.get_mut(session_id).filter(|s| s.revoked_at.is_none()).ok_or("no live session")?;
+        let token = format!("dsasess_{}", crypto::hex(&crypto::random_bytes::<32>().map_err(|e| e.to_string())?));
+        let digest = crypto::sha256_hex(token.as_bytes());
+        let old = std::mem::replace(&mut s.token_digest, digest.clone());
+        if s.current_used_at.is_some() || s.prev_digest.is_none() {
+            if let Some(p) = s.prev_digest.replace(old) {
+                self.by_digest.remove(&p);
+            }
+        } else {
+            self.by_digest.remove(&old);
+        }
+        s.current_used_at = None;
+        s.token_issued_at = now;
+        self.by_digest.insert(digest, s.id.clone());
+        Ok(token)
+    }
+
+    /// Whether a validation since the last call changed state that must be saved.
+    pub fn take_dirty(&mut self) -> bool {
+        std::mem::take(&mut self.dirty)
+    }
+
+    /// The token is a session's replaced token, still accepted because the new one is unused.
+    pub fn is_replaced_token(&self, token: &str) -> bool {
+        let digest = crypto::sha256_hex(token.as_bytes());
+        self.by_digest
+            .get(&digest)
+            .and_then(|id| self.sessions.get(id))
+            .is_some_and(|s| s.prev_digest.as_deref() == Some(digest.as_str()))
+    }
+
+    /// When the session's current token was issued.
+    pub fn token_age(s: &Session, now: u64) -> u64 {
+        now.saturating_sub(s.issued_at.max(s.token_issued_at))
     }
 
     /// The session a token belongs to, without validating or touching it.
@@ -271,7 +342,9 @@ impl SessionRegistry {
             .map(|s| (s.id.clone(), s.token_digest.clone()))
             .collect();
         for (id, digest) in dead {
-            self.sessions.remove(&id);
+            if let Some(p) = self.sessions.remove(&id).and_then(|s| s.prev_digest) {
+                self.by_digest.remove(&p);
+            }
             self.by_digest.remove(&digest);
         }
         if self.activity.len() > max_activity {
@@ -279,4 +352,8 @@ impl SessionRegistry {
             self.activity.drain(..excess);
         }
     }
+}
+
+fn is_zero(n: &u64) -> bool {
+    *n == 0
 }

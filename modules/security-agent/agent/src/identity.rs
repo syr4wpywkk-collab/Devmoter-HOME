@@ -9,7 +9,10 @@ use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
-use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry, REPLACED_TOKEN_RACE_MS};
+
+/// A session token older than this is replaced on the next `/v1/auth/rotate`.
+const ROTATE_AFTER_MS: u64 = 15 * 60 * 1000;
 use dsa_core::{totp, webauthn, Principal, PrincipalKind};
 use serde_json::{json, Value};
 use std::path::Path;
@@ -171,6 +174,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             | "/v1/auth/passkeys/register"
             | "/v1/auth/passkeys/remove"
             | "/v1/auth/mfa"
+            | "/v1/auth/rotate"
             | "/v1/auth/mfa/enroll"
             | "/v1/auth/mfa/confirm"
             | "/v1/auth/mfa/disable"
@@ -197,8 +201,17 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             } else {
                 store.registry.validate(token, Domain::Normal, now)
             };
+            let dirty = store.registry.take_dirty();
             let session = match validated {
                 Ok(s) if store.users.contains_key(&s.principal.id) => s,
+                // A replaced token used again ended its session: keep that on disk.
+                _ if dirty => {
+                    return if store.save(paths.store, now).is_ok() {
+                        err(401, "session-invalid")
+                    } else {
+                        err(503, "store-unavailable")
+                    }
+                }
                 _ => return err(401, "session-invalid"),
             };
             if let (Some(seen), Some(opened)) = (req.device, session.device_id.as_deref()) {
@@ -231,7 +244,7 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             }
             // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
             let r = authed(paths, &mut store, &session, token, m, p, &body, now);
-            if (!req.passive || r.1) && store.save(paths.store, now).is_err() {
+            if (!req.passive || r.1 || dirty) && store.save(paths.store, now).is_err() {
                 return err(503, "identity-unavailable");
             }
             r.0
@@ -550,6 +563,20 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
             store.registry.record(me.principal.clone(), AuthMethod::Passkey, "passkey_removed", None, now);
             audit(paths, &me.principal, "remove_passkey", "passkey", Outcome::Allow, &format!("revoked={revoked}"));
             (respond(200, json!({ "removed": 1, "revoked": revoked })), true)
+        }
+        ("POST", "/v1/auth/rotate") => {
+            // A replaced token here means the browser never got the new one: issue it again.
+            // Within the race window it is another tab rotating at the same time instead, and
+            // issuing again would void the token that tab's reply carries.
+            let age = SessionRegistry::token_age(me, now);
+            let lost = store.registry.is_replaced_token(token) && age >= REPLACED_TOKEN_RACE_MS;
+            if age < ROTATE_AFTER_MS && !lost {
+                return (respond(200, json!({ "rotated": false })), false);
+            }
+            match store.registry.reissue_token(&me.id, now) {
+                Ok(token) => (respond(200, json!({ "rotated": true, "token": token })), true),
+                Err(_) => (err(503, "identity-unavailable"), false),
+            }
         }
         ("GET", "/v1/auth/mfa") => {
             let u = store.users.get(&me.principal.id);
