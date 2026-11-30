@@ -20,11 +20,15 @@ fail() { printf '\n失敗: %s\n' "$*" >&2; exit 1; }
 
 usage() {
   cat <<'USAGE'
-Usage: devmoter [status|logs|stop|security ...|recovery ...|--help]
+Usage: devmoter [start|stop|restart|status|doctor|resources|config ...|logs|security ...|recovery ...|--help]
   devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動します。
-  devmoter status   サービスの状態
+  devmoter start|stop|restart [all|modules|home|security|fast|base|agent]   管理対象だけを依存順に操作
+  devmoter status [--json]  systemd・ヘルス・異常終了の要約 (--raw: systemctl 出力)
+  devmoter doctor    設定・ポート競合・systemd・実行環境を検査
+  devmoter resources CPU・メモリ・ストレージ使用量
+  devmoter config print|validate|path   統一ランタイム設定
   devmoter logs [home|security|fast|base|agent]   ログを表示し続けます (Ctrl+C で終了)
-  devmoter stop     DevMoter HOME と Security Agent を停止します (次に devmoter を実行するまで)
+  devmoter stop     DevMoter HOME と Security Agent・モジュールを停止します (次に devmoter start または devmoter で再起動)
   devmoter security ...   Security Agent のコマンド (例: devmoter security identity init --user NAME)
   devmoter recovery ...   独立復旧 CLI (例: devmoter recovery guide)
 USAGE
@@ -119,13 +123,23 @@ security_bin() {
 
 # The agent's own settings (DEVMOTER_SECURITY_DIR, DEVMOTER_PASSKEY_*) come from the env file, as in the unit.
 run_security() {
-  local bin="$1"
+  local bin="$1" line key value
   shift
   if [ -f "$ENV_FILE" ]; then
-    set -a
-    # shellcheck disable=SC1090
-    . "$ENV_FILE"
-    set +a
+    # Parse the runtime env file as data. It is documented as KEY=value and must
+    # never become a shell-exec path just because an operator edits it.
+    while IFS= read -r line || [ -n "$line" ]; do
+      [[ "$line" =~ ^[[:space:]]*([A-Za-z_][A-Za-z0-9_]*)[[:space:]]*=(.*)$ ]] || continue
+      key="${BASH_REMATCH[1]}"
+      value="${BASH_REMATCH[2]}"
+      value="${value#"${value%%[![:space:]]*}"}"
+      value="${value%"${value##*[![:space:]]}"}"
+      case "$value" in
+        \"*\") value="${value#\"}"; value="${value%\"}" ;;
+        \'*\') value="${value#\'}"; value="${value%\'}" ;;
+      esac
+      export "$key=$value"
+    done < "$ENV_FILE"
   fi
   exec "$bin" "$@"
 }
@@ -134,11 +148,24 @@ security_enabled() {
   [ "$(setting DEVMOTER_SECURITY_AGENT on)" != "off" ]
 }
 
+runtime_cli() {
+  local repo
+  repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
+  command -v node >/dev/null 2>&1 || fail "node が見つかりません。Node.js 22.18 以降をインストールしてください。"
+  exec node "$repo/runtime/src/cli.ts" "$@"
+}
+
 main() {
   case "${1:-}" in
     "") ;;
     -h|--help) usage; return 0 ;;
-    status) exec systemctl --user status "$SECURITY_UNIT" "$UNIT" "${MODULE_UNITS[@]}" --no-pager -l ;;
+    status)
+      if [ "${2:-}" = "--raw" ]; then exec systemctl --user status "$SECURITY_UNIT" "$UNIT" "${MODULE_UNITS[@]}" --no-pager -l; fi
+      shift; runtime_cli status "$@" ;;
+    start|restart)
+      command="$1"; shift; runtime_cli "$command" "$@" ;;
+    doctor|resources|config)
+      command="$1"; shift; runtime_cli "$command" "$@" ;;
     logs)
       case "${2:-}" in
         "") exec journalctl --user -u "$SECURITY_UNIT" -u "$UNIT" -u 'devmoter-home-*' -n 100 -f ;;
@@ -149,9 +176,7 @@ main() {
         *) usage >&2; return 2 ;;
       esac ;;
     stop)
-      systemctl --user stop "${MODULE_UNITS[@]}" "$UNIT" "$SECURITY_UNIT"
-      echo "DevMoter HOME・Security Agent・モジュールを停止しました。devmoter で再起動できます。"
-      return 0 ;;
+      shift; runtime_cli stop "$@" ;;
     security) shift; run_security "$(security_bin devmoter-security)" "$@" ;;
     recovery) shift; run_security "$(security_bin devmoter-recovery)" "$@" ;;
     *) usage >&2; return 2 ;;
@@ -314,16 +339,21 @@ main() {
   fi
 
   say "9/9 DevMoter HOME とモジュールを再起動"
+  if ! node runtime/src/cli.ts doctor --preflight --allow-legacy-fast; then
+    fail "ランタイム設定またはポート競合を解消してください。管理対象外のプロセスは停止しません。"
+  fi
   local host port url
   host="$(setting DEVMOTER_HOME_HOST 127.0.0.1)"
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
   url="http://$host:$port/"
   local stop_fast=0
-  if fast_uses_port "$port"; then
+  local fast_listen_port
+  fast_listen_port="$(setting DEVMOTER_FAST_PORT 8787)"
+  if fast_uses_port "$fast_listen_port"; then
     if systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
       systemctl --user disable --quiet "$OLD_UNIT"
-      echo "旧 DevMoter FAST ($port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
+      echo "旧 DevMoter FAST ($fast_listen_port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
     fi
     if systemctl --user is-active --quiet "$OLD_UNIT" 2>/dev/null; then
       stop_fast=1
@@ -345,14 +375,14 @@ main() {
     systemctl --user restart --no-block "${module_units[@]}"
   fi
 
-  local ready=0 code
+  local home_ready=0 code
   for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
     sleep 1
     if systemctl --user is-failed --quiet "$UNIT"; then break; fi
     code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${url}api/home/v1/health" 2>/dev/null || true)"
-    if [ "$code" = "200" ]; then ready=1; break; fi
+    if [ "$code" = "200" ]; then home_ready=1; break; fi
   done
-  if [ "$ready" -ne 1 ]; then
+  if [ "$home_ready" -ne 1 ]; then
     if command -v ss >/dev/null 2>&1; then
       echo "ポート $port を使っているプロセス:" >&2
       ss -ltnpH "sport = :$port" >&2 || true
@@ -364,9 +394,9 @@ main() {
   local probe
   for m in $ready; do
     case "$m" in
-      fast) probe="http://127.0.0.1:${DEVMOTER_FAST_PORT:-8787}/api/health" ;;
-      base) probe="http://127.0.0.1:${DEVMOTER_BASE_PORT:-8796}/v1/health" ;;
-      agent) probe="http://127.0.0.1:${DEVMOTER_AGENT_PORT:-8650}/healthz" ;;
+      fast) probe="http://127.0.0.1:$(setting DEVMOTER_FAST_PORT 8787)/api/health" ;;
+      base) probe="http://127.0.0.1:$(setting DEVMOTER_BASE_PORT 8796)/v1/health" ;;
+      agent) probe="http://127.0.0.1:$(setting DEVMOTER_AGENT_PORT 8650)/healthz" ;;
     esac
     code=""
     for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
