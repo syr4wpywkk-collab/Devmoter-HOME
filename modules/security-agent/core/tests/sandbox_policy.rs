@@ -188,7 +188,8 @@ fn container_plans_drop_privileges_and_never_pass_the_socket() {
         assert!(a.contains(&"--mount=type=bind,source=/home/u/projects/app,target=/work".to_string()));
         let img = a.iter().position(|x| x == "node:22-bookworm-slim").unwrap();
         assert_eq!(a[img - 1], "--");
-        assert_eq!(&a[img + 1..], &cmd()[..]);
+        assert_eq!(a[img - 2], "--entrypoint=npm");
+        assert_eq!(&a[img + 1..], &cmd()[1..]);
     }
     assert_eq!(
         SandboxPolicy { image: None, ..policy() }.plan(Backend::Gvisor, &cmd()),

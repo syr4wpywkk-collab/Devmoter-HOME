@@ -419,8 +419,9 @@ impl SandboxPolicy {
         for (k, v) in self.base_env() {
             a.extend(["--env".into(), format!("{k}={v}")]);
         }
-        a.extend([format!("--workdir={}", self.workdir), "--".into(), image.clone()]);
-        a.extend(command.iter().cloned());
+        // The image's own ENTRYPOINT never runs: the policy's command is the whole payload.
+        a.extend([format!("--workdir={}", self.workdir), format!("--entrypoint={}", command[0]), "--".into(), image.clone()]);
+        a.extend(command[1..].iter().cloned());
         Ok(a)
     }
 
