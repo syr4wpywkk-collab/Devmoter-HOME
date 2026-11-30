@@ -838,7 +838,7 @@ export function mountApiChat(
       const item = document.createElement("div");
       item.className = "api-provider-settings-item";
       item.appendChild(providerSummary(provider));
-      if (provider.editable !== false && provider.source === "file" && provider.ready && !provider.secretRef) {
+      if (provider.editable !== false && provider.source === "file" && provider.ready && provider.credentialSource === "api-key") {
         const preset = presets.find(item => item.id === (provider.presetId || "custom"));
         const migrationEligible = Boolean(preset && preset.id !== "custom" && preset.baseUrl === provider.baseUrl && preset.protocol === provider.protocol);
         const migrate = document.createElement("button");
