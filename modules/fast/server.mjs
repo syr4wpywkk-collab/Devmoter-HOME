@@ -216,6 +216,9 @@ const browserAgentLauncher = createBrowserAgentLauncher({
   isDeviceActive: deviceId => systemFeatures.isDeviceActive(deviceId)
 });
 const securityAgentGate = await defenseGateFromEnv(process.env);
+// Child processes (Codex, terminals) inherit process.env; the agent credential stays with FAST.
+delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN;
+delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
 if (securityAgentGate) console.log("Codex subagent runs are checked against DevMoter Security Agent countermeasures");
 const agentRunService = createAgentRunService({
   filePath: join(PROJECT_CONFIG_DIR, "agent-runs.json"),
@@ -2765,11 +2768,15 @@ async function codexApproval(req, res) {
       json(res, 409, { error: sandboxPolicy.reason, sandbox: sandboxPolicy });
       return;
     }
+    if (decision === "accept" || decision === "acceptForSession") {
+      await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+    }
     codex.respondApproval(payload?.id, payload?.decision);
     json(res, 200, { ok: true });
   } catch (error) {
     json(res, Number(error?.statusCode || 400), {
-      error: errorMessage(error)
+      error: errorMessage(error),
+      ...(error?.code === "DEVMOTER_SECURITY_BLOCKED" ? { code: error.code } : {})
     });
   }
 }
