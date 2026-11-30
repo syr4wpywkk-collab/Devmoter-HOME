@@ -80,18 +80,19 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
             1,
         )
         .unwrap();
-    v.put(
-        &mut u,
-        NewSecret {
-            name: "db",
-            category: SecretCategory::DatabaseCredential,
-            owner: Principal::new(PrincipalKind::User, "owner"),
-            value: b"hunter2hunter2",
-            expires_at: None,
-        },
-        1,
-    )
-    .unwrap();
+    let db = v
+        .put(
+            &mut u,
+            NewSecret {
+                name: "db",
+                category: SecretCategory::DatabaseCredential,
+                owner: Principal::new(PrincipalKind::User, "owner"),
+                value: b"hunter2hunter2",
+                expires_at: None,
+            },
+            1,
+        )
+        .unwrap();
     drop(u);
     v.save(&vault).unwrap();
 
@@ -174,6 +175,21 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
     assert_eq!(r.status, 200);
     let out = String::from_utf8(r.body).unwrap();
     assert!(!out.contains(VALUE) && out.contains("[REDACTED]"), "an echoed value is scrubbed: {out}");
+    let (st, b) = grant(json!({ "secret_id": db }));
+    assert_eq!(st, 200, "{b}");
+    let r = server::route_broker(
+        HOST,
+        Some(&format!("Bearer {fast}")),
+        "POST",
+        "/v1/broker/redact",
+        &json!({ "text": "guess hunter2hunter2" }).to_string(),
+        now + 5,
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&r.body).unwrap()["redacted"],
+        false,
+        "a proxy lease's holder cannot test guesses against its value"
+    );
     {
         let sent = sent.lock().unwrap();
         let (m, url, h, b) = &sent[0];

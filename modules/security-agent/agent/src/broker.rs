@@ -558,16 +558,17 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             let Some(text) = body["text"].as_str() else {
                 return respond(400, json!({ "error": "text required" }));
             };
-            // Only the values this caller holds or held a lease on: matching against any other
-            // vault entry would tell it whether a guessed value is stored. A lease that ran out
-            // or expired still counts, since the service may keep the value it was given.
+            // Only the values this caller was or may be given (`delivery: value` leases):
+            // matching any other entry, proxy leases included, would tell it whether a guessed
+            // value is stored. A lease that ran out or expired still counts, since the service
+            // may keep the value it was given.
             let leased: BTreeSet<String> = {
                 let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 load(&paths.vault)
                     .map(|l| {
                         l.leases
                             .iter()
-                            .filter(|l| l.holder == *caller && (l.uses > 0 || state(l, now) == "active"))
+                            .filter(|l| l.holder == *caller && l.delivery == Delivery::Value && (l.uses > 0 || state(l, now) == "active"))
                             .map(|l| l.secret_id.clone())
                             .collect()
                     })
