@@ -346,7 +346,7 @@ fn check_api_reflects_defense_state() {
     st.active.push(ActiveMeasure {
         id: "cm-1".into(),
         measure: Countermeasure::StopAgent,
-        target: Some(Principal::new(PrincipalKind::Agent, "devv")),
+        target: Some(Principal::new(PrincipalKind::Agent, "fast/coder 1")),
         incident_id: "inc-1".into(),
         requested_by: Principal::new(PrincipalKind::User, "owner"),
         approved_by: None,
@@ -355,8 +355,10 @@ fn check_api_reflects_defense_state() {
         reason: "test".into(),
     });
     std::fs::write(&path, serde_json::to_vec(&st).unwrap()).unwrap();
-    let r = q(&path, "principal=agent%3Adevv&op=tool_execution");
+    let r = q(&path, "principal=agent%3Afast%2Fcoder+1&op=tool_execution");
     assert_eq!(r.status, 403, "{}", r.body);
+    assert_eq!(q(&path, "principal=agent:fast/coder%201&op=tool_execution").status, 403);
+    assert_eq!(q(&path, "principal=agent:fast%2&op=tool_execution").status, 400);
     assert_eq!(q(&path, "principal=agent:other&op=tool_execution").status, 200);
     // Corrupt state fails closed for mutations but keeps reads.
     std::fs::write(&path, b"{not json").unwrap();

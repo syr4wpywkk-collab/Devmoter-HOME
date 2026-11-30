@@ -172,6 +172,31 @@ pub fn serve_api(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> St
     }
 }
 
+/// Decodes one `application/x-www-form-urlencoded` value; None when malformed.
+fn percent_decode(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        match b[i] {
+            b'%' => {
+                let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+                out.push(u8::from_str_radix(hex, 16).ok()?);
+                i += 3;
+            }
+            b'+' => {
+                out.push(b' ');
+                i += 1;
+            }
+            c => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).ok()
+}
+
 /// Answers `/v1/check` from the defense state file. The state is re-read on
 /// every call, so an applied countermeasure takes effect immediately; an
 /// unreadable file denies everything except reads.
@@ -180,8 +205,8 @@ pub fn check_from(defense: &std::path::Path, query: &str) -> Response {
     let mut op = None;
     for pair in query.split('&') {
         match pair.split_once('=') {
-            Some(("principal", v)) => principal = Some(v.replace("%3A", ":").replace("%3a", ":")),
-            Some(("op", v)) => op = Some(v.to_string()),
+            Some(("principal", v)) => principal = percent_decode(v),
+            Some(("op", v)) => op = percent_decode(v),
             _ => {}
         }
     }
