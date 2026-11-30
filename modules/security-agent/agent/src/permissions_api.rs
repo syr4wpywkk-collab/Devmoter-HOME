@@ -151,13 +151,26 @@ pub fn handle(store: &Path, first_account: Option<&str>, me: &Session, method: &
                     None => return (err(400, "invalid-ttl"), None),
                 },
             };
-            let effect = if body["effect"] == "deny" { Effect::Deny } else { Effect::Allow };
+            let effect = match body["effect"].as_str() {
+                None if body["effect"].is_null() => Effect::Allow,
+                Some("allow") => Effect::Allow,
+                Some("deny") => Effect::Deny,
+                _ => return (err(400, "invalid-request"), None),
+            };
+            let flag = |k: &str| match &body[k] {
+                Value::Null => Some(false),
+                Value::Bool(b) => Some(*b),
+                _ => None,
+            };
+            let (Some(delegable), Some(require_mfa)) = (flag("delegable"), flag("require_mfa")) else {
+                return (err(400, "invalid-request"), None);
+            };
             let mut spec = GrantSpec::allow(subject.clone(), &actions.into_iter().collect::<Vec<_>>(), resource);
             spec.effect = effect;
-            spec.delegable = body["delegable"].as_bool().unwrap_or(false);
+            spec.delegable = delegable;
             spec.conditions = Conditions {
                 expires_at: ttl.map(|t| now + t),
-                require_mfa: body["require_mfa"].as_bool().unwrap_or(false),
+                require_mfa,
                 ..Default::default()
             };
             match engine.grant(&me.principal, &c, spec) {
