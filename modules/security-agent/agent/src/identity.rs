@@ -177,9 +177,10 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                     store
                         .registry
                         .record(session.principal.clone(), session.method, "session_suspicious", Some(session.id.clone()), now);
-                    let _ = store.save(paths.store, now);
+                    let saved = store.save(paths.store, now).is_ok();
                     audit(paths, &session.principal, "revoke", &session.id, Outcome::Deny, "device_mismatch");
-                    return err(401, "session-invalid");
+                    // Unsaved, the token stays valid on disk: refuse without letting HOME treat it as ended.
+                    return if saved { err(401, "session-invalid") } else { err(503, "store-unavailable") };
                 }
             }
             match defense(paths.defense, &session.principal) {
