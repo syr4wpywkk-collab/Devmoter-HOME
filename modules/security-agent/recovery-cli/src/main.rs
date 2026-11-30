@@ -423,6 +423,12 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
         if paths.is_empty() {
             return Err("nothing to back up: no DevMoter data dir and no --source".to_string());
         }
+        // A database that sits inside a source is backed up only as its consistent dump.
+        let raw_db: Vec<String> = sqlite
+            .iter()
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .flat_map(|d| ["", "-wal", "-shm", "-journal"].map(|s| format!("!{}{s}", d.display())))
+            .collect();
         let mut a = vec![
             "backup",
             "--tag",
@@ -434,6 +440,9 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
             "--glob",
             "!*.tmp",
         ];
+        for g in &raw_db {
+            a.extend(["--glob", g.as_str()]);
+        }
         if scheduled {
             a.extend(["--tag", "scheduled"]);
         }
@@ -490,15 +499,25 @@ fn backup_schedule(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         println!("schedule removed; run `systemctl --user daemon-reload`");
         return Ok(());
     }
-    let repo = flag(args, "--repo").ok_or("--repo required")?;
+    // The timer runs from another working directory, so local paths are saved absolute.
+    let abs = |v: String| -> String {
+        if v.contains(':') || Path::new(&v).is_absolute() {
+            v
+        } else {
+            std::path::absolute(&v).map(|p| p.to_string_lossy().into_owned()).unwrap_or(v)
+        }
+    };
+    let repo = abs(flag(args, "--repo").ok_or("--repo required")?);
     let every = flag(args, "--every").ok_or("--every hourly|daily|weekly required")?;
     interval_ms(&every).ok_or("--every must be hourly, daily or weekly")?;
-    let password_file = flag(args, "--password-file");
+    let password_file = flag(args, "--password-file").map(abs);
+    let sources: Vec<String> = flags(args, "--source").into_iter().map(abs).collect();
+    let sqlite: Vec<String> = flags(args, "--sqlite").into_iter().map(abs).collect();
     let line_safe = |v: &str| !v.contains(['\n', '\r', '"', '\\', '%']);
     let mut all = vec![repo.clone()];
     all.extend(password_file.clone());
-    all.extend(flags(args, "--source"));
-    all.extend(flags(args, "--sqlite"));
+    all.extend(sources.clone());
+    all.extend(sqlite.clone());
     if !all.iter().all(|v| line_safe(v)) {
         return Err("paths for a schedule cannot contain newlines, quotes, backslashes or %".into());
     }
@@ -506,8 +525,8 @@ fn backup_schedule(ctx: &Ctx, args: &[String]) -> Result<(), String> {
     let plan = serde_json::json!({
         "repo": repo,
         "every": every,
-        "sources": flags(args, "--source"),
-        "sqlite": flags(args, "--sqlite"),
+        "sources": sources,
+        "sqlite": sqlite,
         "postgres": flags(args, "--postgres"),
         "created_at": now_ms(),
     });

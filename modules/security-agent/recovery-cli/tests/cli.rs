@@ -393,6 +393,19 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     assert!(l.contains(data.to_str().unwrap()), "data dir is the default source: {l}");
     assert!(l.contains("sqlite-0-app.db"), "database dump is in the snapshot: {l}");
     assert!(!dir.join("staging").read_dir().unwrap().any(|_| true), "staged dumps are cleaned up");
+    let in_source = data.join("live.db");
+    std::fs::write(&in_source, "sqlite").unwrap();
+    assert!(
+        cli(&["backup", "create", "--repo", "/repo", "--sqlite", in_source.to_str().unwrap()], Some(&good))
+            .status
+            .success()
+    );
+    let real = std::fs::canonicalize(&in_source).unwrap();
+    assert!(
+        logged().contains(&format!("--glob !{} --glob !{}-wal", real.display(), real.display())),
+        "live file is excluded: {}",
+        logged()
+    );
     let doc = stdout(&cli(&["doctor"], None));
     assert!(doc.contains("last backup: ok") && doc.contains("backup schedule: none"), "{doc}");
 
@@ -416,6 +429,16 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     assert!(err(&cli(&["backup", "run-scheduled"], None)).contains("no backup schedule"));
     assert!(!cli(&["backup", "schedule", "--repo", "/repo", "--every", "daily"], None).status.success());
     assert!(err(&cli(&["backup", "schedule", "--repo", "/repo", "--every", "minutely"], Some(&good))).contains("--every must be"));
+    let mut rel = Command::new(bin());
+    rel.args(["backup", "schedule", "--repo", "/repo", "--every", "daily", "--sqlite", "app.db"])
+        .current_dir(&dir)
+        .env_clear()
+        .env("DEVMOTER_RECOVERY_DIR", &dir)
+        .env("DEVMOTER_RECOVERY_KEY_FILE", &good)
+        .env("XDG_CONFIG_HOME", &xdg);
+    assert!(rel.output().unwrap().status.success());
+    let saved = std::fs::read_to_string(dir.join("schedule.json")).unwrap();
+    assert!(saved.contains(db_s), "relative paths are saved absolute: {saved}");
     let sched = cli(&["backup", "schedule", "--repo", "/repo", "--every", "daily"], Some(&good));
     assert!(sched.status.success(), "{}", err(&sched));
     let plan = dir.join("schedule.json");
