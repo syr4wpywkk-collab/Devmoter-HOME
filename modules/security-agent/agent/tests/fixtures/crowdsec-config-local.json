@@ -1,0 +1,13 @@
+{
+  "Common": {"daemonize": true, "log_media": "file"},
+  "API": {
+    "Client": {"CredentialsFilePath": "/etc/crowdsec/local_api_credentials.yaml"},
+    "Server": {
+      "Enable": true,
+      "ListenURI": "127.0.0.1:8080",
+      "OnlineClient": null,
+      "ConsoleConfigPath": "/nonexistent/crowdsec/console.yaml",
+      "ConsoleConfig": null
+    }
+  }
+}
