@@ -98,6 +98,31 @@ fn audit(dir: Option<&Path>, actor: &Principal, operation: &str, resource: &str,
     }
 }
 
+/// One left-to-right pass, longest value first: an inserted `[REDACTED]` is never matched again.
+fn redact_values(text: &str, values: &[&str]) -> String {
+    let mut vals: Vec<&str> = values.iter().copied().filter(|v| !v.is_empty()).collect();
+    vals.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    vals.dedup();
+    if vals.is_empty() {
+        return text.to_string();
+    }
+    let mut out = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        match vals.iter().find(|v| rest.starts_with(**v)) {
+            Some(v) => {
+                out.push_str("[REDACTED]");
+                rest = &rest[v.len()..];
+            }
+            None => {
+                out.push(c);
+                rest = &rest[c.len_utf8()..];
+            }
+        }
+    }
+    out
+}
+
 fn state(l: &BrokerLease, now: u64) -> &'static str {
     if l.revoked_at.is_some() {
         "revoked"
@@ -255,16 +280,16 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             let Some(text) = body["text"].as_str() else {
                 return respond(400, json!({ "error": "text required" }));
             };
-            let mut out = redact_secret_like(text);
-            // Only the values this caller may already obtain: matching against any other
-            // vault entry would tell it whether a guessed value is stored.
+            // Only the values this caller holds or held a lease on: matching against any other
+            // vault entry would tell it whether a guessed value is stored. A lease that ran out
+            // or expired still counts, since the service may keep the value it was given.
             let leased: BTreeSet<String> = {
                 let _g = LEASES_LOCK.lock().unwrap_or_else(|p| p.into_inner());
                 load(&paths.vault)
                     .map(|l| {
                         l.leases
                             .iter()
-                            .filter(|l| l.holder == *caller && state(l, now) == "active")
+                            .filter(|l| l.holder == *caller && (l.uses > 0 || state(l, now) == "active"))
                             .map(|l| l.secret_id.clone())
                             .collect()
                     })
@@ -278,13 +303,8 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
                 })
                 .unwrap_or_default()
             };
-            for v in &known {
-                if let Ok(s) = std::str::from_utf8(v) {
-                    if !s.is_empty() {
-                        out = out.replace(s, "[REDACTED]");
-                    }
-                }
-            }
+            let values: Vec<&str> = known.iter().filter_map(|v| std::str::from_utf8(v).ok()).collect();
+            let out = redact_secret_like(&redact_values(text, &values));
             respond(200, json!({ "redacted": out != text, "text": out }))
         }
         "/v1/broker/use" => {
@@ -352,5 +372,18 @@ pub fn handle_service(paths: &BrokerPaths, caller: &Principal, route: &str, body
             respond(200, json!({ "value": text, "uses_left": uses_left, "expires_at": expires_at }))
         }
         _ => respond(404, json!({ "error": "not-found" })),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::redact_values;
+
+    #[test]
+    fn values_are_replaced_once_longest_first() {
+        assert_eq!(redact_values("a R b", &["R", "R", "E"]), "a [REDACTED] b");
+        assert_eq!(redact_values("xabcx", &["ab", "abc"]), "x[REDACTED]x");
+        assert_eq!(redact_values("日本pw日本", &["pw"]), "日本[REDACTED]日本");
+        assert_eq!(redact_values("keep", &[""]), "keep");
     }
 }
