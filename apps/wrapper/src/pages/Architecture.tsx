@@ -27,7 +27,7 @@ export function Architecture({ boot, apps }: Shared) {
   const labels = boot.criteria.map((c) => c.label);
   return (
     <>
-      <PageHeader title="アーキテクチャ">評価軸の重みを変えると、出力形式の順位がその場で変わります。Jev / Decide が使えない間は、この端末内の決定的なルールで選びます。</PageHeader>
+      <PageHeader title="アーキテクチャ">評価軸の重みを変えると、出力形式の順位がその場で変わります。素点はこの端末内のルール、加重集計は共有 Decision Engine（weighted-sum）です。Jev / Decide の AI レビューは未接続です。</PageHeader>
       <section className="section split">
         <form className="form" onSubmit={(e) => e.preventDefault()}>
           <fieldset>
@@ -66,6 +66,7 @@ export function Architecture({ boot, apps }: Shared) {
                 <tr><th scope="row">フロントエンド</th><td>{proposal.frontend}</td></tr>
                 <tr><th scope="row">バックエンド</th><td>{proposal.backend.framework}<div className="muted">{proposal.backend.reason}</div></td></tr>
                 <tr><th scope="row">データベース</th><td>{proposal.database.engine}<div className="muted">{proposal.database.reason}</div></td></tr>
+                <tr><th scope="row">Decision Engine</th><td><Yes value={proposal.decisionEngine.used} /> <span className="muted">{proposal.decisionEngine.package} / {proposal.decisionEngine.method}{!proposal.decisionEngine.used && "（重みがすべて 0 のため集計不能）"}</span></td></tr>
                 <tr><th scope="row">Jev / Decide</th><td><Yes value={proposal.jev.available} /> <span className="muted">{proposal.jev.reason}</span></td></tr>
               </tbody></table>
               <h3>構成の検証</h3>

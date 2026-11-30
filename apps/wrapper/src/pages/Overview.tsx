@@ -42,9 +42,21 @@ export function Overview({ apps, host, go }: Shared) {
           <table className="kv"><tbody>
             <tr><th scope="row">OS / CPU</th><td>{host.os} / {host.arch}</td></tr>
             <tr><th scope="row">サンドボックス</th><td>{host.sandbox.bubblewrap ? "利用可能（bubblewrap）" : `利用不可: ${host.sandbox.reason}`}</td></tr>
-            <tr><th scope="row">ビルド可能</th><td>{host.targets.filter((t) => t.buildable).map((t) => t.label).join("、")}</td></tr>
+            <tr><th scope="row">ビルド可能</th><td>{host.targets.filter((t) => t.buildable).map((t) => t.label).join("、") || "なし"}</td></tr>
             <tr><th scope="row">ソース出力のみ</th><td>{host.targets.filter((t) => !t.buildable && t.exportable).map((t) => t.label).join("、")}</td></tr>
           </tbody></table>
+          <h2>プラットフォーム対応状況</h2>
+          <table>
+            <thead><tr><th scope="col">対象</th><th scope="col">プロジェクト出力</th><th scope="col">この端末でのビルド</th><th scope="col">正確な状態</th></tr></thead>
+            <tbody>{host.targets.filter((t) => ["pwa", "tauri", "electron", "android", "ios"].includes(t.id)).map((t) => (
+              <tr key={t.id}>
+                <td>{t.label}</td>
+                <td>{t.exportable ? "出力可" : "不可"}</td>
+                <td>{t.id === "pwa" ? "コンパイル不要" : t.buildable ? "可能" : "未対応"}</td>
+                <td className="muted">{t.reason}</td>
+              </tr>
+            ))}</tbody>
+          </table>
         </div>
         <div>
           <h2>最近の操作</h2>

@@ -77,5 +77,7 @@ export const SECURITY_MECHANISMS = [
   { id: "sandbox", label: "サンドボックス実行", detail: "bubblewrap（環境変数クリア・ホーム非公開）で検査とアプリサーバーを実行。使えない場合は拒否" },
   { id: "loopback", label: "ループバック限定", detail: "Wrapper とアプリは 127.0.0.1 のみ。外部公開は未実装で設定不可" },
   { id: "network-policy", label: "取得先ネットワーク制限", detail: "解析時はメタデータ・リンクローカル等を拒否し、私設ネットワークは明示許可時のみ" },
-  { id: "secret-broker", label: "シークレット参照", detail: "Manifest には env: 参照のみ。値はゲートウェイのプロセス環境にだけ渡す" }
+  { id: "secret-broker", label: "シークレット参照", detail: "Manifest には env: 参照または broker:lease 参照のみ。値はゲートウェイのプロセス環境にだけ渡す" },
+  { id: "security-agent-gate", label: "Security Agent 防御ゲート", detail: "設定時は変更・実行操作を service:wrapper として確認。到達不能なら拒否し、肯定判断をキャッシュしない" },
+  { id: "security-agent-broker", label: "Secret Broker lease", detail: "broker:lease は目的・宛先・操作が一致する value lease のみ使用。値は Manifest・生成物・ログに書かない" }
 ] as const;
