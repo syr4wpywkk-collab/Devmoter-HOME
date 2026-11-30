@@ -407,6 +407,31 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, method: &s
     }
 }
 
+/// Revokes, in the store, every session of a user the defense state now blocks, so a
+/// token never used while the measure was active cannot come back once it is released.
+pub fn revoke_blocked(paths: &AuthPaths, state: &DefenseState, now: u64) -> Result<usize, String> {
+    let _guard = lock(paths.store);
+    let mut store = IdentityStore::load(paths.store)?;
+    let blocked: Vec<Principal> = store
+        .users
+        .keys()
+        .map(|u| user_principal(u))
+        .filter(|p| !state.check(p, DefendedOp::Read).allowed)
+        .collect();
+    let mut revoked = 0;
+    for p in &blocked {
+        let n = store.registry.revoke_all(p, now);
+        if n > 0 {
+            audit(paths, p, "revoke", "session", Outcome::Deny, &format!("blocked_by_countermeasure revoked={n}"));
+        }
+        revoked += n;
+    }
+    if revoked > 0 {
+        store.save(paths.store, now)?;
+    }
+    Ok(revoked)
+}
+
 pub const USAGE: &str = "identity init --user U | passwd --user U | users | sessions [--user U] | revoke (--id ID | --user U --all) | activity [--user U]";
 
 pub fn store_path() -> std::path::PathBuf {

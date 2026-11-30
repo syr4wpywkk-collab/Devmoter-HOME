@@ -200,6 +200,16 @@ pub fn incident(args: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+fn revoke_logins(state: &DefenseState) -> Result<usize, String> {
+    let audit_dir = state_dir().join("audit");
+    let paths = crate::identity::AuthPaths {
+        store: &crate::identity::store_path(),
+        defense: &defense_path(),
+        audit: Some(&audit_dir),
+    };
+    crate::identity::revoke_blocked(&paths, state, now_ms())
+}
+
 pub fn counter(args: &[String]) -> Result<(), String> {
     match args.get(1).map(String::as_str) {
         Some("apply") => {
@@ -242,6 +252,11 @@ pub fn counter(args: &[String]) -> Result<(), String> {
                 &format!("{measure:?} on {target_s} emergency={emergency}"),
             )?;
             state.save(&defense_path())?;
+            match revoke_logins(&state) {
+                Ok(0) => {}
+                Ok(n) => eprintln!("revoked {n} login session(s)"),
+                Err(e) => eprintln!("warning: login sessions not revoked ({e}); they stay refused while {id} is active"),
+            }
             println!("{id}");
         }
         Some("release") => {
@@ -250,6 +265,19 @@ pub fn counter(args: &[String]) -> Result<(), String> {
             let factor = second_factor("counter.release")?;
             let _lock = Lock::take()?;
             let mut state = DefenseState::load(&defense_path());
+            // Revoke while the measure still applies: a token it blocked must not come back after release.
+            // Only a measure that refuses users' sign-in needs identity.json; others release even if it is damaged.
+            let affects_logins = state.active.iter().find(|a| a.id == id).is_some_and(|a| {
+                let who = a.target.clone().unwrap_or_else(|| dsa_core::model::Principal::user("any"));
+                let alone = DefenseState {
+                    active: vec![a.clone()],
+                    ..state.clone()
+                };
+                who.kind == dsa_core::model::PrincipalKind::User && !alone.check(&who, DefendedOp::Read).allowed
+            });
+            if affects_logins {
+                revoke_logins(&state).map_err(|e| format!("login sessions could not be revoked ({e}); fix identity.json before releasing"))?;
+            }
             let note = flag(args, "--note").unwrap_or_default();
             let m = state.release(&id, &operator(), true, &confirm, &note, now_ms()).map_err(|e| e.to_string())?;
             audit(

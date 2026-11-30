@@ -191,6 +191,36 @@ fn sessions_are_listed_and_revoked_per_user() {
 }
 
 #[test]
+fn applying_a_measure_revokes_sessions_never_used_while_it_was_active() {
+    let e = Env::new("apply");
+    let token = e.login(PW, 10).1["token"].as_str().unwrap().to_string();
+    let mut st = DefenseState::default();
+    st.active.push(ActiveMeasure {
+        id: "cm-1".into(),
+        measure: Countermeasure::RevokeSession,
+        target: Some(Principal::new(PrincipalKind::User, "owner")),
+        incident_id: "inc-1".into(),
+        requested_by: Principal::new(PrincipalKind::User, "admin"),
+        approved_by: None,
+        emergency: false,
+        applied_at: 1,
+        reason: "test".into(),
+    });
+    let paths = identity::AuthPaths {
+        store: &e.store,
+        defense: &e.defense,
+        audit: None,
+    };
+    assert_eq!(identity::revoke_blocked(&paths, &st, 20).unwrap(), 1);
+    assert_eq!(identity::revoke_blocked(&paths, &DefenseState::default(), 21).unwrap(), 0);
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&token), "", 22).0,
+        401,
+        "released, but the token stays revoked"
+    );
+}
+
+#[test]
 fn countermeasures_and_corrupt_state_fail_closed() {
     let e = Env::new("defense");
     let token = e.login(PW, 10).1["token"].as_str().unwrap().to_string();

@@ -60,7 +60,10 @@ fn incident_to_countermeasure_to_release() {
 
     std::fs::write(dir.join("key"), &key).unwrap();
     assert!(fails(&cli(&dir, &["counter", "release", "--id", &cm, "--confirm", "cm_typo"])).contains("confirmation"));
+    // A damaged login store does not hold up releasing a measure that never touched sign-in.
+    std::fs::write(dir.join("state/identity.json"), "{damaged").unwrap();
     ok(&cli(&dir, &["counter", "release", "--id", &cm, "--confirm", &cm]));
+    std::fs::remove_file(dir.join("state/identity.json")).unwrap();
     ok(&cli(&dir, &["counter", "check", "--principal", "agent:devv", "--op", "read"]));
 
     let safe = ok(&cli(
