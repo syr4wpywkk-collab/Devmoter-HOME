@@ -7,9 +7,11 @@ import { useI18n, type TKey } from '../lib/i18n';
 interface ToolItem { kind: 'tool'; id: string; tool: string; preview?: string; state: 'running' | 'ok' | 'failed'; durationMs?: number; progress?: string }
 interface SubagentItem { kind: 'subagent'; id: string; goal: string; state: 'running' | 'ok' | 'failed'; summary?: string }
 interface ApprovalItem { kind: 'approval'; requestId: string; tool: string; description: string; command?: string; choices: string[]; resolved?: { choice: string; by: 'user' | 'policy' } }
+interface ClarificationItem { kind: 'clarification'; requestId: string; question: string; choices: string[]; resolved?: { answer?: string; by: 'user' | 'engine' } }
 interface NoteItem { kind: 'note'; tone: 'warn' | 'error' | 'info'; text: string }
+interface SteerItem { kind: 'steer'; accepted: boolean }
 interface ReasoningItem { kind: 'reasoning'; text: string }
-type LiveItem = ToolItem | SubagentItem | ApprovalItem | NoteItem | ReasoningItem;
+type LiveItem = ToolItem | SubagentItem | ApprovalItem | ClarificationItem | NoteItem | SteerItem | ReasoningItem;
 
 interface LiveRun { runId: string; status: 'running' | 'waiting' | 'stopping' | 'completed' | 'failed' | 'cancelled'; text: string; items: LiveItem[]; inputTokens: number; outputTokens: number }
 
@@ -18,6 +20,7 @@ const ACTIVE = new Set(['running', 'waiting', 'stopping']);
 /** Folds one engine event into the live run view (table-driven). */
 const REDUCERS: { [K in AgentEvent['type']]?: (r: LiveRun, e: Extract<AgentEvent, { type: K }>) => LiveRun } = {
   'message.delta': (r, e) => ({ ...r, text: r.text + e.delta }),
+  'message.interim': (r, e) => ({ ...r, text: e.text }),
   'reasoning.summary': (r, e) => ({ ...r, items: [...r.items, { kind: 'reasoning', text: e.text }] }),
   'tool.started': (r, e) => ({ ...r, items: [...r.items, { kind: 'tool', id: e.toolCallId, tool: e.tool, preview: e.preview, state: 'running' }] }),
   'tool.progress': (r, e) => ({ ...r, items: r.items.map((i) => (i.kind === 'tool' && i.id === e.toolCallId ? { ...i, progress: e.text } : i)) }),
@@ -25,11 +28,19 @@ const REDUCERS: { [K in AgentEvent['type']]?: (r: LiveRun, e: Extract<AgentEvent
   'subagent.start': (r, e) => ({ ...r, items: [...r.items, { kind: 'subagent', id: e.id, goal: e.goal, state: 'running' }] }),
   'subagent.complete': (r, e) => ({ ...r, items: r.items.map((i) => (i.kind === 'subagent' && i.id === e.id ? { ...i, state: e.ok ? 'ok' : 'failed', summary: e.summary } : i)) }),
   'approval.request': (r, e) => ({ ...r, status: 'waiting', items: [...r.items, { kind: 'approval', requestId: e.requestId, tool: e.tool, description: e.description, command: e.command, choices: e.choices }] }),
-  'approval.resolved': (r, e) => ({
-    ...r,
-    status: r.status === 'waiting' ? 'running' : r.status,
-    items: r.items.map((i) => (i.kind === 'approval' && i.requestId === e.requestId ? { ...i, resolved: { choice: e.choice, by: e.by } } : i)),
-  }),
+  'approval.resolved': (r, e) => {
+    const items = r.items.map((i) => (i.kind === 'approval' && i.requestId === e.requestId ? { ...i, resolved: { choice: e.choice === 'settled' && i.resolved?.choice ? i.resolved.choice : e.choice, by: e.by } } : i));
+    const waiting = items.some((i) => (i.kind === 'approval' || i.kind === 'clarification') && !i.resolved);
+    return { ...r, status: waiting ? 'waiting' : r.status === 'waiting' ? 'running' : r.status, items };
+  },
+  'clarification.request': (r, e) => ({ ...r, status: 'waiting', items: [...r.items, { kind: 'clarification', requestId: e.requestId, question: e.question, choices: e.choices }] }),
+  'clarification.resolved': (r, e) => {
+    const items = r.items.map((i) => (i.kind === 'clarification' && i.requestId === e.requestId ? { ...i, resolved: { answer: e.answer ?? i.resolved?.answer, by: e.by } } : i));
+    const waiting = items.some((i) => (i.kind === 'approval' || i.kind === 'clarification') && !i.resolved);
+    return { ...r, status: waiting ? 'waiting' : r.status === 'waiting' ? 'running' : r.status, items };
+  },
+  'run.steered': (r, e) => ({ ...r, items: [...r.items, { kind: 'steer', accepted: e.accepted }] }),
+  'replay.truncated': (r, e) => ({ ...r, items: [...r.items, { kind: 'note', tone: 'warn', text: `stream replay truncated from event ${e.oldestRetainedSeq}` }] }),
   usage: (r, e) => ({ ...r, inputTokens: e.inputTokens, outputTokens: e.outputTokens }),
   'policy.violation': (r, e) => ({ ...r, items: [...r.items, { kind: 'note', tone: 'warn', text: `${e.code}: ${e.message}` }] }),
   'run.completed': (r, e) => ({ ...r, status: 'completed', text: r.text || e.output || '' }),
@@ -82,6 +93,8 @@ export function ChatView({ status }: { status: Status | null }) {
     else sessionStorage.removeItem(DRAFT_KEY);
   }, [draft]);
   const [live, setLive] = useState<LiveRun | null>(null);
+  const [sending, setSending] = useState(false);
+  const [steering, setSteering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
   const unsub = useRef<(() => void) | null>(null);
@@ -157,13 +170,14 @@ export function ChatView({ status }: { status: Status | null }) {
   const [provider, model] = modelKey ? modelKey.split('::') : ['', ''];
   const selectedModel = inventory?.models.find((m) => m.provider === provider && m.model === model);
   const externalBlocked = !!selectedModel?.external && !status?.settings.allowExternalAi;
-  const busy = !!live && ACTIVE.has(live.status);
+  const busy = sending || (!!live && ACTIVE.has(live.status));
 
   const send = async (text = draft) => {
     const input = text.trim();
     if (!input || busy || externalBlocked) return;
     setError(null);
-    const localId = `local-${Date.now()}`;
+    const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    setSending(true);
     try {
       let sessionId = activeId;
       if (!sessionId) {
@@ -178,6 +192,7 @@ export function ChatView({ status }: { status: Status | null }) {
         sessionId, input, mode,
         ...(model ? { model, provider } : {}),
         ...(effort && selectedModel?.reasoning ? { reasoningEffort: effort } : {}),
+        idempotencyKey: localId,
       });
       attach(run.runId, sessionId);
       loadSessions();
@@ -185,6 +200,23 @@ export function ChatView({ status }: { status: Status | null }) {
       setMessages((m) => m.filter((x) => x.id !== localId));
       setDraft(input);
       setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+    } finally {
+      setSending(false);
+    }
+  };
+
+  const steer = async () => {
+    const input = draft.trim();
+    if (!live || !input || steering) return;
+    setSteering(true);
+    setError(null);
+    try {
+      await api.steer(live.runId, input);
+      setDraft('');
+    } catch (e) {
+      setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+    } finally {
+      setSteering(false);
     }
   };
 
@@ -214,7 +246,8 @@ export function ChatView({ status }: { status: Status | null }) {
   const onComposerKey = (e: ReactKeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
-      void send();
+      if (live && ACTIVE.has(live.status)) void steer();
+      else void send();
     }
   };
 
@@ -337,6 +370,7 @@ export function ChatView({ status }: { status: Status | null }) {
             {busy ? (
               <>
                 <button className="icon-btn" disabled title={t('chat.pause')} aria-label={t('chat.pause')}><Icon d="M9 5v14M15 5v14" /></button>
+                <button className="btn primary" onClick={() => void steer()} disabled={!draft.trim() || steering} title={t('chat.steerHelp')}>{t('chat.steer')}</button>
                 <button className="btn danger" onClick={stop} title="Esc">{t('chat.stop')}</button>
               </>
             ) : (
@@ -352,6 +386,7 @@ export function ChatView({ status }: { status: Status | null }) {
 function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
+  const [answer, setAnswer] = useState('');
   const [err, setErr] = useState<string | null>(null);
   if (item.kind === 'tool') {
     return (
@@ -359,6 +394,7 @@ function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
         <Icon d="M14 6a4 4 0 0 0-5 5l-6 6 3 3 6-6a4 4 0 0 0 5-5l-2 2-3-3z" size={14} />
         <code>{item.tool}</code>
         {item.preview && <span className="preview">{item.preview}</span>}
+        {item.progress && <span className="preview">{item.progress}</span>}
         <span className="state">{t(`tool.${item.state}` as TKey)}{item.durationMs !== undefined ? ` · ${item.durationMs}ms` : ''}</span>
       </div>
     );
@@ -366,8 +402,43 @@ function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
   if (item.kind === 'subagent') {
     return <div className={`event tool ${item.state}`}><strong>{t('subagent')}</strong> <span className="preview">{item.goal}</span> <span className="state">{t(`tool.${item.state}` as TKey)}</span></div>;
   }
+  if (item.kind === 'steer') return <div className="event note info" role="status">{t(item.accepted ? 'chat.steerAccepted' : 'chat.steerRejected')}</div>;
   if (item.kind === 'reasoning') return <details className="event reasoning"><summary>{t('reasoning.summary')}</summary><p>{item.text}</p></details>;
   if (item.kind === 'note') return <div className={`event note ${item.tone}`} role={item.tone === 'error' ? 'alert' : 'status'}>{item.tone === 'warn' ? `${t('policy.violation')} — ` : ''}{item.text}</div>;
+  if (item.kind === 'clarification') {
+    const respond = async (value: string) => {
+      setBusy(true);
+      setErr(null);
+      try {
+        await api.clarify(runId, item.requestId, value);
+      } catch (e) {
+        setErr(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+      } finally {
+        setBusy(false);
+      }
+    };
+    return (
+      <div className="event approval" role="group" aria-label={t('clarify.title')}>
+        <strong>{t('clarify.title')}</strong>
+        <p>{item.question}</p>
+        {item.resolved ? (
+          <p className="muted">{t('clarify.answered')}{item.resolved.answer ? `: ${item.resolved.answer}` : ''}</p>
+        ) : (
+          <div className="row">
+            {item.choices.length > 0 ? item.choices.map((choice) => (
+              <button key={choice} className="btn sm primary" disabled={busy} onClick={() => void respond(choice)}>{choice}</button>
+            )) : (
+              <>
+                <input value={answer} placeholder={t('clarify.placeholder')} onChange={(e) => setAnswer(e.target.value)} disabled={busy} />
+                <button className="btn sm primary" disabled={busy || !answer.trim()} onClick={() => void respond(answer)}>{t('clarify.submit')}</button>
+              </>
+            )}
+          </div>
+        )}
+        {err && <p className="error" role="alert">{err}</p>}
+      </div>
+    );
+  }
   const respond = async (choice: string) => {
     setBusy(true);
     setErr(null);

@@ -5,6 +5,7 @@ import {
   type ChatMessage,
   type EngineFrame,
   type Engine,
+  type EngineRunStatus,
   type EngineStatus,
   type ModelChoice,
   type ModelInventory,
@@ -103,6 +104,26 @@ export function normalizeHermesEvent(raw: Json): AgentEvent | null {
       requestId: String(raw.prompt_id ?? ''),
       choice: String(raw.choice ?? 'settled'),
       by: 'user',
+    }),
+    'clarify.request': () => ({
+      type: 'clarification.request',
+      requestId: String(raw.prompt_id ?? raw.request_id ?? ''),
+      generation: num(raw.execution_generation),
+      question: String(raw.question ?? raw.description ?? ''),
+      choices: Array.isArray(raw.choices) ? raw.choices.map(String) : [],
+      multiSelect: raw.multi_select === true,
+    }),
+    'clarify.settled': () => ({
+      type: 'clarification.resolved',
+      requestId: String(raw.prompt_id ?? raw.request_id ?? ''),
+      answer: str(raw.answer) ?? undefined,
+      by: 'engine',
+    }),
+    'run.steered': () => ({ type: 'run.steered', accepted: raw.accepted === true }),
+    'replay.truncated': () => ({
+      type: 'replay.truncated',
+      oldestRetainedSeq: num(raw.oldest_retained_seq) ?? 0,
+      requestedSeq: num(raw.requested_seq) ?? undefined,
     }),
     'run.completed': () => ({ type: 'run.completed', output: str(raw.output) ?? undefined }),
     'run.failed': () => ({ type: 'run.failed', error: String(raw.error ?? 'Run failed') }),
@@ -252,7 +273,8 @@ export class HermesEngine implements Engine {
     if (input.model) payload.model = input.model;
     if (input.provider) payload.provider = input.provider;
     if (input.reasoningEffort) payload.model_options = { reasoning: { effort: input.reasoningEffort } };
-    const body = await this.json<{ run_id: string }>('/v1/runs', { method: 'POST', body: JSON.stringify(payload) });
+    const headers = input.idempotencyKey ? { 'Idempotency-Key': input.idempotencyKey } : undefined;
+    const body = await this.json<{ run_id: string }>('/v1/runs', { method: 'POST', headers, body: JSON.stringify(payload) });
     return { runId: body.run_id };
   }
 
@@ -280,10 +302,30 @@ export class HermesEngine implements Engine {
     await this.request(`/v1/runs/${encodeURIComponent(runId)}/stop`, { method: 'POST', body: JSON.stringify({}) });
   }
 
+  async getRun(runId: string): Promise<EngineRunStatus> {
+    const body = await this.json<Json>(`/v1/runs/${encodeURIComponent(runId)}`);
+    return {
+      status: String(body.status ?? 'unknown') as EngineRunStatus['status'],
+      output: str(body.output) ?? str(body.final_response) ?? undefined,
+      error: str(body.error) ?? undefined,
+      lastEvent: str(body.last_event) ?? undefined,
+    };
+  }
+
+  async steerRun(runId: string, input: string): Promise<void> {
+    await this.request(`/v1/runs/${encodeURIComponent(runId)}/steer`, { method: 'POST', body: JSON.stringify({ input }) });
+  }
+
   async respondApproval(runId: string, requestId: string, generation: number | null, choice: string): Promise<void> {
     const body: Json = { choice, request_id: requestId };
     if (generation !== null) body.execution_generation = generation;
     await this.request(`/v1/runs/${encodeURIComponent(runId)}/approval`, { method: 'POST', body: JSON.stringify(body) });
+  }
+
+  async respondClarification(runId: string, requestId: string, generation: number | null, answer: string): Promise<void> {
+    const body: Json = { answer, request_id: requestId };
+    if (generation !== null) body.execution_generation = generation;
+    await this.request(`/v1/runs/${encodeURIComponent(runId)}/clarify`, { method: 'POST', body: JSON.stringify(body) });
   }
 
   async listModels(): Promise<ModelInventory> {

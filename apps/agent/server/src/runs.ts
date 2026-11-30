@@ -1,7 +1,9 @@
+import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { AuditLog } from './audit.ts';
 import { TERMINAL_EVENTS, type AgentEvent } from './events.ts';
 import { EngineError, type Engine, type StartRunInput } from './engines/types.ts';
-import { checkToolForMode, type ModePolicy } from './policy/modes.ts';
+import { checkToolForMode, MODES, type ModePolicy } from './policy/modes.ts';
 import type { SecurityAuthorizer } from './policy/security.ts';
 import { classifyTool } from './policy/tools.ts';
 import { redact } from './redact.ts';
@@ -19,6 +21,12 @@ interface PendingApproval {
   choices: string[];
 }
 
+interface PendingClarification {
+  generation: number | null;
+  question: string;
+  choices: string[];
+}
+
 export interface RunRecord {
   runId: string;
   sessionId: string;
@@ -30,7 +38,15 @@ export interface RunRecord {
   inputTokens: number;
   outputTokens: number;
   pending: Map<string, PendingApproval>;
+  pendingClarifications: Map<string, PendingClarification>;
   currentTool: string | null;
+}
+
+interface StoredRun {
+  runId: string;
+  sessionId: string;
+  mode: string;
+  startedAt: number;
 }
 
 interface LiveRun extends RunRecord {
@@ -59,6 +75,7 @@ export class RunError extends Error {
  * mode policy, Security Agent authorization, approval matching and run budgets.
  */
 const FINISHED_RUNS_KEPT = 50;
+const RUN_REGISTRY_VERSION = 1;
 
 export class RunSupervisor {
   private readonly runs = new Map<string, LiveRun>();
@@ -66,15 +83,94 @@ export class RunSupervisor {
   private readonly security: SecurityAuthorizer;
   private readonly audit: AuditLog;
   private readonly sleep: (ms: number) => Promise<void>;
+  private readonly registryFile: string | null;
 
-  constructor(engine: Engine, security: SecurityAuthorizer, audit: AuditLog, sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))) {
+  constructor(
+    engine: Engine,
+    security: SecurityAuthorizer,
+    audit: AuditLog,
+    sleep = (ms: number) => new Promise<void>((r) => setTimeout(r, ms)),
+    dataDir: string | null = null,
+  ) {
     this.engine = engine;
     this.security = security;
     this.audit = audit;
     this.sleep = sleep;
+    this.registryFile = dataDir ? join(dataDir, 'runs.json') : null;
+    this.restoreActive();
   }
 
   private closing = false;
+
+  private armBudget(run: LiveRun): void {
+    const remaining = run.mode.maxDurationSec * 1000 - (Date.now() - run.startedAt);
+    run.timer = setTimeout(() => void this.violate(run, 'budget_duration', `Run exceeded ${run.mode.maxDurationSec}s`), Math.max(1, remaining));
+    run.timer.unref?.();
+  }
+
+  /**
+   * Re-adopt active runs after a control-plane restart. The registry stores ids
+   * and mode only, never the prompt or output; Hermes remains the authoritative
+   * execution store and is queried through the normal stream/status paths.
+   */
+  private restoreActive(): void {
+    if (!this.registryFile || !existsSync(this.registryFile)) return;
+    let stored: StoredRun[] = [];
+    try {
+      const raw = JSON.parse(readFileSync(this.registryFile, 'utf8')) as { version?: unknown; runs?: unknown };
+      if (raw.version !== RUN_REGISTRY_VERSION || !Array.isArray(raw.runs)) return;
+      stored = raw.runs.filter((r): r is StoredRun => {
+        if (!r || typeof r !== 'object') return false;
+        const row = r as Record<string, unknown>;
+        return typeof row.runId === 'string' && row.runId.length <= 256
+          && typeof row.sessionId === 'string' && row.sessionId.length <= 256
+          && typeof row.mode === 'string' && typeof row.startedAt === 'number' && Number.isFinite(row.startedAt);
+      });
+    } catch {
+      this.audit.record({ kind: 'run.registry_error', reason: 'unreadable' });
+      return;
+    }
+    for (const row of stored) {
+      const mode = MODES[row.mode as keyof typeof MODES];
+      if (!mode?.available || this.runs.has(row.runId)) continue;
+      const run: LiveRun = {
+        runId: row.runId,
+        sessionId: row.sessionId,
+        mode,
+        status: 'running',
+        startedAt: row.startedAt,
+        endedAt: null,
+        events: [],
+        inputTokens: 0,
+        outputTokens: 0,
+        pending: new Map(),
+        pendingClarifications: new Map(),
+        currentTool: null,
+        listeners: new Set(),
+        controller: new AbortController(),
+        lastEventId: null,
+        timer: null,
+      };
+      this.armBudget(run);
+      this.runs.set(run.runId, run);
+      this.audit.record({ kind: 'run.recovered', runId: run.runId, sessionId: run.sessionId, mode: mode.id });
+      this.emit(run, { type: 'run.started', runId: run.runId, sessionId: run.sessionId });
+      void this.pump(run);
+    }
+  }
+
+  private persistActive(): void {
+    if (!this.registryFile) return;
+    const rows: StoredRun[] = this.active().map((r) => ({ runId: r.runId, sessionId: r.sessionId, mode: r.mode.id, startedAt: r.startedAt }));
+    const tmp = `${this.registryFile}.tmp`;
+    try {
+      writeFileSync(tmp, JSON.stringify({ version: RUN_REGISTRY_VERSION, runs: rows }, null, 2) + '\n', { mode: 0o600 });
+      renameSync(tmp, this.registryFile);
+      chmodSync(this.registryFile, 0o600);
+    } catch {
+      this.audit.record({ kind: 'run.registry_error', reason: 'unwritable' });
+    }
+  }
 
   /** Refuses new runs and stops every active one. */
   async shutdown(): Promise<void> {
@@ -102,15 +198,16 @@ export class RunSupervisor {
       inputTokens: 0,
       outputTokens: 0,
       pending: new Map(),
+      pendingClarifications: new Map(),
       currentTool: null,
       listeners: new Set(),
       controller: new AbortController(),
       lastEventId: null,
       timer: null,
     };
-    run.timer = setTimeout(() => void this.violate(run, 'budget_duration', `Run exceeded ${mode.maxDurationSec}s`), mode.maxDurationSec * 1000);
-    run.timer.unref?.();
+    this.armBudget(run);
     this.runs.set(runId, run);
+    this.persistActive();
     this.prune();
     this.audit.record({ kind: 'run.start', runId, sessionId: input.sessionId, mode: mode.id });
     this.emit(run, { type: 'run.started', runId, sessionId: input.sessionId });
@@ -159,6 +256,26 @@ export class RunSupervisor {
     fallback.unref?.();
   }
 
+  async steer(runId: string, input: string): Promise<void> {
+    const run = this.require(runId);
+    if (isTerminal(run.status)) throw new RunError(409, 'run_not_active', 'Run is not active');
+    if (!input.trim()) throw new RunError(400, 'invalid_steer_input', 'Steer input is empty');
+    await this.engine.steerRun(runId, input);
+    this.audit.record({ kind: 'run.steer', runId, sessionId: run.sessionId });
+  }
+
+  async clarify(runId: string, requestId: string, answer: string): Promise<void> {
+    const run = this.require(runId);
+    const pending = run.pendingClarifications.get(requestId);
+    if (!pending) throw new RunError(409, 'clarification_not_pending', 'No matching clarification request is pending');
+    if (!answer.trim() || answer.length > 16_384) throw new RunError(400, 'invalid_clarification_answer', 'Clarification answer is empty or too long');
+    await this.engine.respondClarification(runId, requestId, pending.generation, answer);
+    run.pendingClarifications.delete(requestId);
+    if (run.status === 'waiting_for_approval' && run.pending.size === 0 && run.pendingClarifications.size === 0) run.status = 'running';
+    this.audit.record({ kind: 'clarification.respond', runId, decision: 'allow' });
+    this.emit(run, { type: 'clarification.resolved', requestId, answer, by: 'user' });
+  }
+
   async approve(runId: string, requestId: string, choice: string): Promise<void> {
     const run = this.require(runId);
     const pending = run.pending.get(requestId);
@@ -173,7 +290,7 @@ export class RunSupervisor {
     }
     await this.engine.respondApproval(runId, requestId, pending.generation, choice);
     run.pending.delete(requestId);
-    if (run.status === 'waiting_for_approval' && run.pending.size === 0) run.status = 'running';
+    if (run.status === 'waiting_for_approval' && run.pending.size === 0 && run.pendingClarifications.size === 0) run.status = 'running';
     this.audit.record({ kind: 'approval.respond', runId, tool: pending.tool, decision: choice === 'deny' ? 'deny' : 'allow', reason: choice });
     this.emit(run, { type: 'approval.resolved', requestId, choice, by: 'user' });
   }
@@ -197,6 +314,7 @@ export class RunSupervisor {
         if (run.controller.signal.aborted) return;
         this.audit.record({ kind: 'run.stream_error', runId: run.runId, reason: err instanceof EngineError ? err.code : 'stream_error' });
       }
+      if (await this.reconcileTerminal(run)) return;
     }
     if (isTerminal(run.status)) return;
     // Without a stream nothing supervises the run any more, so cancel it in the engine first.
@@ -206,6 +324,39 @@ export class RunSupervisor {
       this.audit.record({ kind: 'run.stop_error', runId: run.runId, reason: 'engine_stream_lost' });
     }
     if (!isTerminal(run.status)) this.finish(run, { type: 'run.failed', error: 'engine_stream_lost' });
+  }
+
+  /** Ask Hermes for the authoritative run state after its event stream drops or ends.
+   * Live, queued and unknown executions stay active for stream retry/operator recovery rather
+   * than inventing a completion.
+   */
+  private async reconcileTerminal(run: LiveRun): Promise<boolean> {
+    if (isTerminal(run.status)) return true;
+    let status;
+    try {
+      status = await this.engine.getRun(run.runId);
+    } catch (error) {
+      if (error instanceof EngineError && error.status === 404) {
+        this.finish(run, { type: 'run.failed', error: 'engine_run_lost' });
+        return true;
+      }
+      return false;
+    }
+    if (status.status === 'completed') {
+      this.finish(run, { type: 'run.completed', output: status.output });
+      return true;
+    }
+    if (status.status === 'failed') {
+      this.finish(run, { type: 'run.failed', error: status.error ?? 'engine_run_failed' });
+      return true;
+    }
+    if (status.status === 'cancelled') {
+      this.finish(run, { type: 'run.cancelled', reason: 'engine_cancelled' });
+      return true;
+    }
+    if (status.status === 'waiting_for_approval') run.status = 'waiting_for_approval';
+    if (status.status === 'stopping') run.status = 'stopping';
+    return false;
   }
 
   private async handle(run: LiveRun, event: AgentEvent): Promise<void> {
@@ -220,8 +371,14 @@ export class RunSupervisor {
         return this.onApproval(run, event);
       case 'approval.resolved':
         run.pending.delete(event.requestId);
-        if (run.status === 'waiting_for_approval' && run.pending.size === 0) run.status = 'running';
+        if (run.status === 'waiting_for_approval' && run.pending.size === 0 && run.pendingClarifications.size === 0) run.status = 'running';
         return;
+      case 'clarification.request':
+        return this.onClarification(run, event);
+      case 'clarification.resolved':
+        run.pendingClarifications.delete(event.requestId);
+        if (run.status === 'waiting_for_approval' && run.pending.size === 0 && run.pendingClarifications.size === 0) run.status = 'running';
+        return this.emit(run, event);
       case 'usage':
         run.inputTokens = Math.max(run.inputTokens, event.inputTokens);
         run.outputTokens = Math.max(run.outputTokens, event.outputTokens);
@@ -285,6 +442,13 @@ export class RunSupervisor {
     });
   }
 
+  private async onClarification(run: LiveRun, event: Extract<AgentEvent, { type: 'clarification.request' }>): Promise<void> {
+    run.pendingClarifications.set(event.requestId, { generation: event.generation, question: event.question, choices: event.choices });
+    run.status = 'waiting_for_approval';
+    this.audit.record({ kind: 'clarification.request', runId: run.runId, sessionId: run.sessionId });
+    this.emit(run, { ...event, question: redact(event.question), choices: event.choices.map(redact) });
+  }
+
   private async violate(run: LiveRun, code: string, message: string): Promise<void> {
     if (isTerminal(run.status)) return;
     this.emit(run, { type: 'policy.violation', code, message });
@@ -296,10 +460,12 @@ export class RunSupervisor {
     run.status = event.type === 'run.completed' ? 'completed' : event.type === 'run.failed' ? 'failed' : 'cancelled';
     run.endedAt = Date.now();
     run.pending.clear();
+    run.pendingClarifications.clear();
     if (run.timer) clearTimeout(run.timer);
     this.emit(run, event.type === 'run.failed' ? { ...event, error: redact(event.error) } : event);
     this.audit.record({ kind: 'run.end', runId: run.runId, reason: run.status });
     run.controller.abort();
+    this.persistActive();
   }
 
   private emit(run: LiveRun, event: AgentEvent): void {

@@ -70,8 +70,11 @@ const StartRun = z.object({
   model: z.string().max(200).optional(),
   provider: z.string().max(100).optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  idempotencyKey: z.string().regex(/^[!-~]{1,255}$/).optional(),
 }).strict().refine((v) => !v.provider || v.model, { message: 'provider requires model', path: ['model'] });
 const Approval = z.object({ requestId: z.string().min(1).max(256), choice: z.enum(['once', 'session', 'always', 'deny']) }).strict();
+const Clarification = z.object({ requestId: z.string().min(1).max(256), answer: z.string().min(1).max(16_384) }).strict();
+const Steer = z.object({ input: z.string().min(1).max(16_384) }).strict();
 const Login = z.object({ token: z.string().min(1).max(512) }).strict();
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -89,7 +92,7 @@ function safeEqual(a: string, b: string): boolean {
 function runView(r: RunRecord) {
   return {
     runId: r.runId, sessionId: r.sessionId, mode: r.mode.id, status: r.status, startedAt: r.startedAt, endedAt: r.endedAt,
-    inputTokens: r.inputTokens, outputTokens: r.outputTokens, pendingApprovals: r.pending.size,
+    inputTokens: r.inputTokens, outputTokens: r.outputTokens, pendingApprovals: r.pending.size, pendingClarifications: r.pendingClarifications.size,
   };
 }
 
@@ -170,7 +173,7 @@ export function createApp(deps: AppDeps): Server {
       await ensureModelAllowed(input.model, input.provider);
       const mode = MODES[input.mode as keyof typeof MODES];
       const run = await deps.runs.start(
-        { sessionId: input.sessionId, input: input.input, model: input.model, provider: input.provider, reasoningEffort: input.reasoningEffort },
+        { sessionId: input.sessionId, input: input.input, model: input.model, provider: input.provider, reasoningEffort: input.reasoningEffort, idempotencyKey: input.idempotencyKey },
         mode,
       );
       return runView(run);
@@ -188,6 +191,16 @@ export function createApp(deps: AppDeps): Server {
     ['POST', /^\/api\/runs\/([^/]+)\/approval$/, async ({ params, body }) => {
       const { requestId, choice } = parse(Approval, await body());
       await deps.runs.approve(params[0], requestId, choice);
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/clarify$/, async ({ params, body }) => {
+      const { requestId, answer } = parse(Clarification, await body());
+      await deps.runs.clarify(params[0], requestId, answer);
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/steer$/, async ({ params, body }) => {
+      const { input } = parse(Steer, await body());
+      await deps.runs.steer(params[0], input);
       return { ok: true };
     }],
     ['GET', /^\/api\/models$/, async () => deps.engine.listModels()],

@@ -33,6 +33,17 @@ export const AgentEvent = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('approval.resolved'), requestId: z.string(), choice: z.string(), by: z.enum(['user', 'policy']) }),
   z.object({
+    type: z.literal('clarification.request'),
+    requestId: z.string(),
+    generation: z.number().nullable(),
+    question: z.string(),
+    choices: z.array(z.string()),
+    multiSelect: z.boolean().optional(),
+  }),
+  z.object({ type: z.literal('clarification.resolved'), requestId: z.string(), answer: z.string().optional(), by: z.enum(['user', 'engine']) }),
+  z.object({ type: z.literal('run.steered'), accepted: z.boolean() }),
+  z.object({ type: z.literal('replay.truncated'), oldestRetainedSeq: z.number(), requestedSeq: z.number().optional() }),
+  z.object({
     type: z.literal('usage'),
     inputTokens: z.number(),
     outputTokens: z.number(),
