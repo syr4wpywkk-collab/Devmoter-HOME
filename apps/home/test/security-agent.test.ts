@@ -140,3 +140,11 @@ test("HOME posture: not connected stays unknown; failing self-check forces atten
   const exposed = { ...runtime, bind: { ...runtime.bind, loopbackOnly: false } };
   assert.equal(securityPosture(exposed, { agent: "connected", report }).assessment, "attention");
 });
+
+test("a suppressed finding matches on the full scan target, not the shortened one", () => {
+  const target = "r".repeat(400);
+  const p = posture([{ ...scanned("betterleaks", [{ ...finding("critical"), fingerprint: "f1" }]), target }]);
+  const report = parseAgentPosture({ ...p, suppressed: [{ target, fingerprint: "f1" }] })!;
+  assert.equal(report.suppressedTotal, 1);
+  assert.equal(report.scans[0]!.target.length, 300);
+});

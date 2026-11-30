@@ -133,7 +133,8 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
       if (!source || target === null || !coverage) return null;
       const parsed = s.findings.map(parseFinding);
       if (parsed.some((f) => f === null)) return null;
-      for (const f of parsed as SecurityFinding[]) scopeOf.set(f, target);
+      // The agent names suppressed findings by the full target, before it is shortened for display.
+      for (const f of parsed as SecurityFinding[]) scopeOf.set(f, s.target as string);
       findings.push(...(parsed as SecurityFinding[]));
       scans.push({ source, target, coverage, findingCount: parsed.length, truncated: s.truncated === true });
     }
