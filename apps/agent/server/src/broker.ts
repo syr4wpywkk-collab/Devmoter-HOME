@@ -71,9 +71,34 @@ export function configModelBaseUrl(yaml: string): string {
  * Agent URL is not loopback http, the token or a lease id is missing or malformed, a provider
  * is unknown, `config.yaml` sets `model.base_url`, or Hermes's own `.env` assigns a brokered provider's key or base URL (even empty).
  */
+/**
+ * Credentials Hermes keeps in an auth.json for `provider` that it could pick instead of the
+ * Broker token: pool rows (`hermes auth add`, OAuth, seeded files) and per-provider OAuth state.
+ * The only row allowed is the one Hermes seeds from `keyVar` holding the Broker token itself.
+ */
+export function storedCredentials(authJson: string, provider: string, keyVar: string, token: string): string[] {
+  let store: unknown;
+  try {
+    store = JSON.parse(authJson);
+  } catch {
+    return ['an unreadable auth.json'];
+  }
+  const rec = (v: unknown) => (v && typeof v === 'object' && !Array.isArray(v) ? (v as Record<string, unknown>) : {});
+  const found: string[] = [];
+  const rows = rec(rec(store).credential_pool)[provider];
+  for (const row of Array.isArray(rows) ? rows : []) {
+    const r = rec(row);
+    const source = typeof r.source === 'string' ? r.source : 'unknown';
+    if (source === `env:${keyVar}` && r.access_token === token) continue;
+    found.push(typeof r.label === 'string' && r.label ? `${source} (${r.label})` : source);
+  }
+  if (rec(store).providers && provider in rec(rec(store).providers)) found.push('saved sign-in');
+  return found;
+}
+
 export function hermesBrokerEnv(
   base: NodeJS.ProcessEnv,
-  opts: { securityAgentUrl: string; token: string; leases: Record<string, string>; hermesDotenv?: string; hermesConfig?: string },
+  opts: { securityAgentUrl: string; token: string; leases: Record<string, string>; hermesDotenv?: string; hermesConfig?: string; hermesAuth?: string[] },
 ): BrokerEnv {
   let agent: URL;
   try {
@@ -95,6 +120,13 @@ export function hermesBrokerEnv(
     if (!LEASE.test(lease)) return { ok: false, error: `invalid lease id for ${slug}` };
     const kept = [...p.keyVars, p.baseUrlVar].find((k) => stored.has(k));
     if (kept) return { ok: false, error: `${kept} is set in the Hermes .env and would replace the Broker's; remove it` };
+    const saved = (opts.hermesAuth ?? []).flatMap((a) => storedCredentials(a, slug, p.keyVars[0], opts.token));
+    if (saved.length) {
+      return {
+        ok: false,
+        error: `Hermes has saved ${slug} credentials it would use instead of the Broker: ${saved.join(', ')}; list them with \`hermes auth list ${slug}\` and remove each with \`hermes auth remove ${slug} <number>\` (add -p <profile> for a profile)`,
+      };
+    }
     for (const k of p.keyVars) delete env[k];
     env[p.baseUrlVar] = `${agent.origin}/v1/broker/forward/${lease}${new URL(p.upstream).pathname.replace(/\/+$/, '')}`;
     env[p.keyVars[0]] = opts.token;

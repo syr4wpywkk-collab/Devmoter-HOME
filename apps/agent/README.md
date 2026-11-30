@@ -54,7 +54,9 @@ are replaced by the service token; the Agent adds the real key and sends only to
 destination. Supported: `openai-api`, `anthropic`, `openrouter`, `deepseek`, `xai`. Hermes is not
 started if the Agent URL is not loopback http, the token or a lease id is missing, a provider is
 unknown, `config.yaml` sets `model.base_url`, or `~/.hermes/.env` assigns a listed provider's key
-or base URL (even empty).
+or base URL (even empty), or an `auth.json` (the profile's or the root's) still holds a credential for a
+listed provider (`hermes auth add`, OAuth sign-in, seeded files), which Hermes would pick over the
+Broker token; the error names `hermes auth list <provider>` / `hermes auth remove <provider> <number>`.
 
 ## Status
 

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { configModelBaseUrl, dotenvKeys, hermesBrokerEnv, parseLeases } from '../src/broker.ts';
+import { configModelBaseUrl, dotenvKeys, HERMES_PROVIDERS, hermesBrokerEnv, parseLeases, storedCredentials } from '../src/broker.ts';
 
 const opts = { securityAgentUrl: 'http://127.0.0.1:8790', token: 'svc-token', leases: { anthropic: 'lease_abc', 'openai-api': 'lease_def' } };
 
@@ -40,6 +40,27 @@ describe('Hermes Secret Broker env', () => {
     expect(hermesBrokerEnv({}, { ...opts, hermesConfig: pinned }).ok).toBe(false);
     for (const free of ['model:\n  provider: openrouter\n  base_url: ""\n', 'model:\n  default: x\nauxiliary:\n  base_url: https://other\n', '# model:\n#   base_url: x\n'])
       expect(hermesBrokerEnv({}, { ...opts, hermesConfig: free }).ok).toBe(true);
+  });
+
+  it('refuses when auth.json holds credentials Hermes would pick instead of the Broker token', () => {
+    const slug = Object.keys(opts.leases)[0];
+    const keyVar = HERMES_PROVIDERS[slug].keyVars[0];
+    const auth = (rows: unknown[], providers: Record<string, unknown> = {}) => JSON.stringify({ credential_pool: { [slug]: rows }, providers });
+    const own = { source: `env:${keyVar}`, access_token: opts.token };
+    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([own])] }).ok).toBe(true);
+    expect(hermesBrokerEnv({}, { ...opts, hermesAuth: [auth([]), JSON.stringify({ credential_pool: { other: [{ source: 'manual' }] } })] }).ok).toBe(true);
+    for (const bad of [
+      [auth([own, { source: 'manual', label: 'work' }])],
+      [auth([{ source: `env:${keyVar}`, access_token: 'sk-real' }])],
+      [auth([{ source: 'env:OTHER_KEY', access_token: opts.token }])],
+      [auth([], { [slug]: { access_token: 'x' } })],
+      ['{not json'],
+    ]) {
+      const r = hermesBrokerEnv({}, { ...opts, hermesAuth: bad });
+      expect(r.ok).toBe(false);
+      if (!r.ok) expect(r.error).toContain(`hermes auth remove ${slug}`);
+    }
+    expect(storedCredentials(auth([{ source: 'manual', label: 'work' }]), slug, keyVar, opts.token)).toEqual(['manual (work)']);
   });
 
   it('parses lease specs and dotenv files', () => {

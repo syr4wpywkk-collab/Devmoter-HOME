@@ -31,6 +31,8 @@ const result = hermesBrokerEnv(env, {
   token: readToken(env),
   leases: parseLeases(env.DEVMOTER_BROKER_LEASES ?? ''),
   hermesDotenv: read('.env'),
+  // In profile mode Hermes falls back to the root auth.json, so the root is always checked.
+  hermesAuth: [...new Set([root, ...homes])].map((h) => join(h, 'auth.json')).filter((p) => existsSync(p)).map((p) => readFileSync(p, 'utf8')),
   // Each config.yaml is its own document: the first profile's empty base_url must not hide a later one.
   hermesConfig: files('config.yaml').find((c) => configModelBaseUrl(c)) ?? '',
 });
