@@ -395,9 +395,9 @@ pub fn check_unapproved(components: &[Component], baseline: &Baseline) -> Vec<Fi
         .collect()
 }
 
-/// `supply.licenses` and `supply.dependencies` for the posture report. Missing lockfiles,
+/// `supply.licenses`, `supply.dependencies` and `supply.vulnerabilities` for the posture report. Missing lockfiles,
 /// a missing baseline or an unreadable policy are `not_scanned`/`failed`, never clean.
-pub fn scan(root: &Path, state: &Path) -> Vec<ScanResult> {
+pub fn scan(root: &Path, state: &Path, now_ms: u64) -> Vec<ScanResult> {
     let target = root.display().to_string();
     let inv = inventory(root);
     if inv.lockfiles.is_empty() {
@@ -409,7 +409,7 @@ pub fn scan(root: &Path, state: &Path) -> Vec<ScanResult> {
             true => ScanResult::not_scanned(source, &target, &note),
             false => ScanResult::failed(source, &target, &note),
         };
-        return vec![result("supply.licenses"), result("supply.dependencies")];
+        return vec![result("supply.licenses"), result("supply.dependencies"), result("supply.vulnerabilities")];
     }
     let partial = |mut r: ScanResult| {
         if let Some((f, e)) = inv.errors.first() {
@@ -427,7 +427,26 @@ pub fn scan(root: &Path, state: &Path) -> Vec<ScanResult> {
         Ok(None) => ScanResult::not_scanned("supply.dependencies", &target, "no approved dependency set; run `supply approve`"),
         Err(e) => ScanResult::failed("supply.dependencies", &target, &e),
     };
-    vec![licenses, deps]
+    let vulns = match crate::osv::check(&inv.components, state, now_ms) {
+        Ok(crate::osv::Outcome::Checked { findings, stale, uncovered }) => {
+            let mut r = partial(ScanResult::scanned("supply.vulnerabilities", &target, findings, None));
+            if !uncovered.is_empty() && r.coverage == dsa_core::detection::Coverage::Scanned {
+                let names: Vec<&str> = uncovered.iter().map(|e| crate::osv::osv_name(e)).collect();
+                r.coverage = dsa_core::detection::Coverage::NotScanned;
+                r.note = Some(format!(
+                    "the local OSV database has no {} records; an import replaces the whole database, so import one directory holding every ecosystem's records (`supply osv import DIR`)",
+                    names.join(" or ")
+                ));
+            } else if stale && r.coverage == dsa_core::detection::Coverage::Scanned {
+                r.coverage = dsa_core::detection::Coverage::Stale;
+                r.note = Some("the local OSV database is older than 30 days; run `supply osv import`".into());
+            }
+            r
+        }
+        Ok(crate::osv::Outcome::Missing) => ScanResult::not_scanned("supply.vulnerabilities", &target, "no local OSV database; run `supply osv import`"),
+        Err(e) => ScanResult::failed("supply.vulnerabilities", &target, &e),
+    };
+    vec![licenses, deps, vulns]
 }
 
 /// `2026-11-30T07:00:00Z` from Unix milliseconds (UTC).
