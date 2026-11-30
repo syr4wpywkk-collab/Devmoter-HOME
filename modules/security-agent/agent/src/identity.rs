@@ -560,12 +560,7 @@ fn authed(paths: &AuthPaths, store: &mut IdentityStore, me: &Session, token: &st
                 return (respond(200, json!({ "rotated": false })), false);
             }
             match store.registry.reissue_token(&me.id, now) {
-                Ok(token) => {
-                    store
-                        .registry
-                        .record(me.principal.clone(), me.method, "session_rotated", Some(me.id.clone()), now);
-                    (respond(200, json!({ "rotated": true, "token": token })), true)
-                }
+                Ok(token) => (respond(200, json!({ "rotated": true, "token": token })), true),
                 Err(_) => (err(503, "identity-unavailable"), false),
             }
         }
