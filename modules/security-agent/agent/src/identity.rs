@@ -36,6 +36,9 @@ pub struct AuthRequest<'a> {
     /// `X-DevMoter-Device`: the device the caller (HOME) is serving; a session
     /// presented from another device than it was opened on is ended.
     pub device: Option<&'a str>,
+    /// Sent by a service token with sign-in (`service issue --sign-in`); `device` and the login
+    /// body's `device` are already namespaced to that service by the router.
+    pub service: bool,
 }
 
 /// Failed sign-ins shortly before a session was opened that mark it suspicious.
@@ -214,6 +217,11 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                 }
                 _ => return err(401, "session-invalid"),
             };
+            // A service only reaches sessions it opened itself; someone else's token is refused
+            // without ending that session, so a service cannot sign HOME or another service out.
+            if req.service && session.device_id.as_deref().is_none_or(|d| Some(d) != req.device) {
+                return err(401, "session-invalid");
+            }
             if let (Some(seen), Some(opened)) = (req.device, session.device_id.as_deref()) {
                 if seen != opened {
                     // A session token that moved to another browser was copied: end it.

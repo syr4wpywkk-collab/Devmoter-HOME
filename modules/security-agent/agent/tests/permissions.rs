@@ -41,6 +41,7 @@ impl Env {
                 body,
                 passive: false,
                 device: None,
+                service: false,
             },
             now,
         );

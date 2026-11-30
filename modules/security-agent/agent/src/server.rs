@@ -204,34 +204,51 @@ pub fn route_auth(
     if req.method != "GET" && req.method != "POST" {
         return json(405, r#"{"error":"method-not-allowed"}"#);
     }
-    if !bearer_ok(authorization, token) {
-        let bearer = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
-        let Some(caller) = bearer.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t)) else {
-            return json(401, r#"{"error":"unauthorized"}"#);
-        };
-        if let Err(e) = service_sign_in_scope(&caller, req) {
-            return json(403, &format!(r#"{{"error":"{e}"}}"#));
-        }
+    let path = req.path.split('?').next().unwrap_or("");
+    if bearer_ok(authorization, token) {
+        return auth(&crate::identity::AuthRequest { path, service: false, ..*req });
     }
-    auth(&crate::identity::AuthRequest {
-        path: req.path.split('?').next().unwrap_or(""),
-        ..*req
-    })
+    let bearer = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+    let Some(caller) = bearer
+        .zip(SERVICE_TOKENS.get())
+        .and_then(|(t, p)| crate::service_tokens::resolve_sign_in_from(p, t))
+    else {
+        return json(401, r#"{"error":"unauthorized"}"#);
+    };
+    match service_sign_in_request(&caller, req.method, path, req.body, req.device) {
+        Ok((body, device)) => auth(&crate::identity::AuthRequest {
+            path,
+            body: &body,
+            device: device.as_deref(),
+            service: true,
+            ..*req
+        }),
+        Err(e) => json(403, &format!(r#"{{"error":"{e}"}}"#)),
+    }
 }
 
-/// A service may sign its own users in with the owner's accounts (staged FAST sign-in), but
-/// only for devices named `svc-<its id>-…`. A session is bound to the device it was opened
-/// on, so a service cannot use sessions HOME or another service opened, nor they its own.
-fn service_sign_in_scope(caller: &dsa_core::Principal, req: &crate::identity::AuthRequest) -> Result<(), &'static str> {
-    let prefix = format!("svc-{}-", caller.id);
-    let ours = |d: Option<&str>| d.is_some_and(|d| d.starts_with(&prefix));
-    match (req.method, req.path.split('?').next().unwrap_or("")) {
-        ("GET", "/v1/auth/status") => Ok(()),
+/// A service token issued with `--sign-in` may sign users in with the owner's accounts
+/// (staged FAST sign-in) and check or end those sessions, nothing else. Its device names are
+/// put in a namespace derived from its principal (`svc-<hash>-<device>`), and identity only
+/// lets it reach sessions opened on such a device, so it never touches HOME's or another
+/// service's sessions.
+fn service_sign_in_request(
+    caller: &dsa_core::Principal,
+    method: &str,
+    path: &str,
+    body: &str,
+    device: Option<&str>,
+) -> Result<(String, Option<String>), &'static str> {
+    let ns = |d: &str| format!("svc-{}-{d}", &dsa_core::crypto::sha256_hex(caller.to_string().as_bytes())[..12]);
+    match (method, path) {
+        ("GET", "/v1/auth/status") => Ok((body.to_string(), None)),
         ("POST", "/v1/auth/login") => {
-            let body: serde_json::Value = serde_json::from_str(req.body).unwrap_or_default();
-            ours(body["device"].as_str()).then_some(()).ok_or("service-device-required")
+            let mut v: serde_json::Value = serde_json::from_str(body).map_err(|_| "invalid-json")?;
+            let d = v["device"].as_str().ok_or("device-required")?;
+            v["device"] = serde_json::Value::String(ns(d));
+            Ok((v.to_string(), None))
         }
-        ("GET", "/v1/auth/session") | ("POST", "/v1/auth/logout") => ours(req.device).then_some(()).ok_or("service-device-required"),
+        ("GET", "/v1/auth/session") | ("POST", "/v1/auth/logout") => Ok((body.to_string(), Some(ns(device.ok_or("device-required")?)))),
         _ => Err("service-scope"),
     }
 }
@@ -371,6 +388,7 @@ fn handle(
                     body: &body,
                     passive,
                     device: device.as_deref(),
+                    service: false,
                 };
                 route_auth(host.as_deref(), authorization.as_deref(), token, &req, auth)
             }

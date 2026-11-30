@@ -44,6 +44,7 @@ impl Env {
                 body,
                 passive: false,
                 device: None,
+                service: false,
             },
             now,
         );
@@ -66,10 +67,30 @@ impl Env {
                 body,
                 passive: false,
                 device: Some(device),
+                service: false,
             },
             now,
         );
         (r.status, serde_json::from_str(&r.body).unwrap())
+    }
+
+    fn as_service(&self, device: &str, path: &str, session: &str, now: u64) -> u16 {
+        let paths = AuthPaths {
+            store: &self.store,
+            defense: &self.defense,
+            audit: None,
+        };
+        let (method, body) = if path.ends_with("/logout") { ("POST", "{}") } else { ("GET", "") };
+        let req = AuthRequest {
+            method,
+            path,
+            session: Some(session),
+            body,
+            passive: false,
+            device: Some(device),
+            service: true,
+        };
+        identity::handle(&paths, &req, now).status
     }
 
     fn login(&self, password: &str, now: u64) -> (u16, Value) {
@@ -87,6 +108,32 @@ impl Drop for Env {
     fn drop(&mut self) {
         let _ = std::fs::remove_dir_all(&self.dir);
     }
+}
+
+#[test]
+fn a_service_reaches_only_the_sessions_it_opened() {
+    let e = Env::new("svc");
+    let sign_in = |device: &str| {
+        let body = format!(r#"{{"user":"owner","password":"{PW}","device":"{device}"}}"#);
+        let (status, v) = e.call("POST", "/v1/auth/login", None, &body, 10);
+        assert_eq!(status, 200);
+        v["token"].as_str().unwrap().to_string()
+    };
+    let home = sign_in("home-aaaaaaaa");
+    let fast = sign_in("svc-0123456789ab-fast-1");
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/session", &fast, 20), 200);
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/session", &home, 20), 401, "HOME's session");
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/logout", &home, 20), 401);
+    assert_eq!(
+        e.call_from("home-aaaaaaaa", "/v1/auth/session", &home, "", 30).0,
+        200,
+        "and HOME's session lives on"
+    );
+    assert_eq!(e.as_service("svc-ffffffffffff-other", "/v1/auth/session", &fast, 40), 401, "another service");
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/session", &fast, 50), 200, "not ended by that");
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/logout", &fast, 60), 200);
+    assert_eq!(e.as_service("svc-0123456789ab-fast-1", "/v1/auth/session", &fast, 70), 401);
+    std::fs::remove_dir_all(&e.dir).unwrap();
 }
 
 #[test]
@@ -179,6 +226,7 @@ fn passive_checks_do_not_extend_the_idle_timeout() {
                 body: "",
                 passive: true,
                 device: None,
+                service: false,
             },
             now,
         )

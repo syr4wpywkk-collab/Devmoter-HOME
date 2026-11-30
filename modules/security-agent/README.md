@@ -149,12 +149,13 @@ Give each service its own token instead of the owner's: `devmoter-security servi
 --principal service:base` prints a `dsasvc_` token once (only its SHA-256 digest is kept in
 `service-tokens.json`, 0600); `service list` / `service revoke --id ID` manage them. A service
 token is accepted on `/v1/check` only for its own principal (`403 other-principal`
-otherwise), and `/v1/posture` stays owner-only. On `/v1/auth` a service token can only sign a
-user in (`login`), check that session (`session`), end it (`logout`) and read `status`, and only
-for devices named `svc-<principal id>-…` (`403 service-device-required` / `service-scope`
-otherwise): sessions are bound to the device they were opened on, so a service never uses a
-session HOME or another service opened. This lets FAST offer sign-in with the owner's accounts
-next to its own sign-in methods. An unreadable store accepts no service token.
+otherwise), and `/v1/posture` stays owner-only. A token issued with `--sign-in` can also, on
+`/v1/auth`, sign a user in (`login`), check that session (`session`), end it (`logout`) and read
+`status` (`403 service-scope` for anything else). The Agent puts the device names it sends in a
+namespace derived from its principal and only lets it reach sessions opened there, so it never
+sees or ends a session HOME or another service opened. This lets FAST offer sign-in with the
+owner's accounts next to its own sign-in methods. Failed sign-ins count toward the same lockout
+as HOME's, so give `--sign-in` only to services you trust with your password. An unreadable store accepts no service token.
 
 ## Login and sessions
 `devmoter-security identity init --user U` creates a local account (Argon2id hash, password read

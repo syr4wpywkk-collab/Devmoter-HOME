@@ -11,6 +11,7 @@ fn service_tokens_only_check_their_own_principal() {
     let mut s = ServiceTokens::default();
     let (_, base) = s.issue(Principal::new(dsa_core::PrincipalKind::Service, "base"), 1).unwrap();
     let (fast_id, fast) = s.issue(Principal::new(dsa_core::PrincipalKind::Agent, "fast-codex"), 1).unwrap();
+    s.tokens.get_mut(&fast_id).unwrap().sign_in = true;
     std::fs::write(&store, serde_json::to_vec(&s).unwrap()).unwrap();
     assert!(!std::fs::read_to_string(&store).unwrap().contains(&base), "only digests are stored");
     server::accept_service_tokens(store.clone());
@@ -42,13 +43,14 @@ fn service_tokens_only_check_their_own_principal() {
         body: "",
         passive: false,
         device: None,
+        service: false,
     };
-    let auth = format!("Bearer {base}");
-    let ok = |_: &devmoter_security::identity::AuthRequest| server::Response {
+    let ok = |r: &devmoter_security::identity::AuthRequest| server::Response {
         status: 200,
-        body: "{}".into(),
+        body: serde_json::json!({ "body": r.body, "device": r.device, "service": r.service }).to_string(),
     };
-    let call = |method, path, body, device| {
+    let call = |bearer: &str, method, path, body, device| {
+        let auth = format!("Bearer {bearer}");
         let r = devmoter_security::identity::AuthRequest {
             method,
             path,
@@ -56,38 +58,34 @@ fn service_tokens_only_check_their_own_principal() {
             device,
             ..req
         };
-        server::route_auth(Some("127.0.0.1"), Some(&auth), &owner, &r, &ok).status
+        let out = server::route_auth(Some("127.0.0.1"), Some(&auth), &owner, &r, &ok);
+        (out.status, serde_json::from_str::<serde_json::Value>(&out.body).unwrap())
     };
-    assert_eq!(call("GET", "/v1/auth/status", "", None), 200);
-    assert_eq!(
-        call("POST", "/v1/auth/login", r#"{"user":"a","password":"b","device":"svc-base-12345678"}"#, None),
-        200
+    assert_eq!(call(&base, "GET", "/v1/auth/status", "", None).0, 401, "no sign-in without --sign-in");
+    assert_eq!(call(&fast, "GET", "/v1/auth/status", "", None).0, 200);
+    let (status, seen) = call(&fast, "POST", "/v1/auth/login", r#"{"user":"a","password":"b","device":"fast-1"}"#, None);
+    assert_eq!(status, 200);
+    assert_eq!(seen["service"], true);
+    let login: serde_json::Value = serde_json::from_str(seen["body"].as_str().unwrap()).unwrap();
+    let ns = login["device"].as_str().unwrap().to_string();
+    assert!(
+        ns.starts_with("svc-") && ns.ends_with("-fast-1") && ns.len() == "svc-".len() + 12 + "-fast-1".len(),
+        "{ns}"
     );
+    assert_eq!(call(&fast, "POST", "/v1/auth/login", r#"{"user":"a","password":"b"}"#, None).0, 403);
+    let (status, seen) = call(&fast, "GET", "/v1/auth/session", "", Some("fast-1"));
+    assert_eq!((status, seen["device"].as_str()), (200, Some(ns.as_str())), "same namespace on every call");
+    assert_eq!(call(&fast, "POST", "/v1/auth/logout", "{}", Some("fast-1")).0, 200);
+    assert_eq!(call(&fast, "GET", "/v1/auth/session", "", None).0, 403);
+    assert_eq!(call(&fast, "GET", "/v1/auth/sessions", "", Some("fast-1")).0, 403, "no account management");
+    assert_eq!(call(&fast, "POST", "/v1/auth/mfa/enroll", "{}", Some("fast-1")).0, 403);
+    let (_, owner_seen) = call(&owner, "GET", "/v1/auth/session", "", Some("home-1"));
     assert_eq!(
-        call("POST", "/v1/auth/login", r#"{"user":"a","password":"b","device":"home-12345678"}"#, None),
-        403,
-        "only its own devices"
+        (owner_seen["service"].as_bool(), owner_seen["device"].as_str()),
+        (Some(false), Some("home-1")),
+        "owner token unchanged"
     );
-    assert_eq!(call("POST", "/v1/auth/login", r#"{"user":"a","password":"b"}"#, None), 403);
-    assert_eq!(call("GET", "/v1/auth/session", "", Some("svc-base-12345678")), 200);
-    assert_eq!(call("POST", "/v1/auth/logout", "{}", Some("svc-base-12345678")), 200);
-    assert_eq!(
-        call("GET", "/v1/auth/session", "", Some("svc-fast-codex-1234")),
-        403,
-        "another service's device"
-    );
-    assert_eq!(call("GET", "/v1/auth/session", "", None), 403);
-    assert_eq!(call("GET", "/v1/auth/sessions", "", Some("svc-base-12345678")), 403, "no account management");
-    assert_eq!(call("POST", "/v1/auth/mfa/enroll", "{}", Some("svc-base-12345678")), 403);
-    let bad = devmoter_security::identity::AuthRequest {
-        method: "GET",
-        path: "/v1/auth/status",
-        ..req
-    };
-    assert_eq!(
-        server::route_auth(Some("127.0.0.1"), Some("Bearer dsasvc_unknown"), &owner, &bad, &ok).status,
-        401
-    );
+    assert_eq!(call("dsasvc_unknown", "GET", "/v1/auth/status", "", None).0, 401);
 
     s.tokens.get_mut(&fast_id).unwrap().revoked_at = Some(2);
     std::fs::write(&store, serde_json::to_vec(&s).unwrap()).unwrap();
