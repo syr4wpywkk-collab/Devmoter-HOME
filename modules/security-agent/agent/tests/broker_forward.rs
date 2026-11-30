@@ -38,6 +38,7 @@ fn a_proxy_lease_sends_the_value_only_to_its_destination() {
             body,
             passive: false,
             device: None,
+            service: false,
         };
         let r = identity::handle(&paths, &req, now);
         (r.status, serde_json::from_str(&r.body).unwrap())

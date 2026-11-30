@@ -1,7 +1,8 @@
 //! Service-to-service authentication: per-service API tokens for FAST, BASE
 //! and other callers of `/v1/check`, instead of sharing the owner's API token.
 //! A service token only asks about its own principal and cannot reach
-//! `/v1/posture` or `/v1/auth`. `<state>/service-tokens.json` (0600) keeps
+//! `/v1/posture`. Issued with `--sign-in`, it can also sign users in on
+//! `/v1/auth` and check or end only the sessions it opened. `<state>/service-tokens.json` (0600) keeps
 //! only SHA-256 digests; the token is shown once, at issue.
 
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
@@ -12,7 +13,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-pub const USAGE: &str = "service (issue --principal KIND:ID | list | revoke --id ID)";
+pub const USAGE: &str = "service (issue --principal KIND:ID [--sign-in] | list | revoke --id ID)";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ServiceToken {
@@ -22,6 +23,9 @@ pub struct ServiceToken {
     pub created_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+    /// May sign users in on `/v1/auth` (`service issue --sign-in`); off for older tokens.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub sign_in: bool,
 }
 
 #[derive(Debug, Default, Serialize, Deserialize)]
@@ -59,6 +63,7 @@ impl ServiceTokens {
                 digest: sha256_hex(token.as_bytes()),
                 created_at: now,
                 revoked_at: None,
+                sign_in: false,
             },
         );
         Ok((id, token))
@@ -66,6 +71,10 @@ impl ServiceTokens {
 
     /// The principal an active token belongs to.
     pub fn resolve(&self, token: &str) -> Option<&Principal> {
+        self.resolve_token(token).map(|t| &t.principal)
+    }
+
+    fn resolve_token(&self, token: &str) -> Option<&ServiceToken> {
         if !token.starts_with("dsasvc_") {
             return None;
         }
@@ -73,7 +82,6 @@ impl ServiceTokens {
         self.tokens
             .values()
             .find(|t| t.revoked_at.is_none() && dsa_core::crypto::constant_time_eq(t.digest.as_bytes(), d.as_bytes()))
-            .map(|t| &t.principal)
     }
 }
 
@@ -81,6 +89,15 @@ impl ServiceTokens {
 /// resolves nothing, so services are refused (fail closed).
 pub fn resolve_from(p: &Path, token: &str) -> Option<Principal> {
     ServiceTokens::load(p).ok()?.resolve(token).cloned()
+}
+
+/// Like `resolve_from`, for tokens issued with `--sign-in` only.
+pub fn resolve_sign_in_from(p: &Path, token: &str) -> Option<Principal> {
+    ServiceTokens::load(p)
+        .ok()?
+        .resolve_token(token)
+        .filter(|t| t.sign_in)
+        .map(|t| t.principal.clone())
 }
 
 fn audit(operation: &str, result: &str) {
@@ -120,6 +137,10 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                 return Err("people sign in with `identity`; service tokens are for agents, services and applications".into());
             }
             let (id, token) = store.issue(principal.clone(), now_ms())?;
+            let sign_in = args.iter().any(|a| a == "--sign-in");
+            if let Some(t) = store.tokens.get_mut(&id) {
+                t.sign_in = sign_in;
+            }
             store.save(&p)?;
             audit("issue", &format!("{id} for {principal}"));
             eprintln!("Service token {id} for {principal}. Give it to that service as DEVMOTER_SECURITY_AGENT_TOKEN(_FILE); it is shown only once:");
@@ -128,7 +149,8 @@ pub fn cli(args: &[String]) -> Result<(), String> {
         Some("list") => {
             for t in store.tokens.values() {
                 let state = if t.revoked_at.is_some() { "revoked" } else { "active" };
-                println!("{}  {}  {state}  created {}", t.id, t.principal, t.created_at);
+                let scope = if t.sign_in { "check+sign-in" } else { "check" };
+                println!("{}  {}  {state}  {scope}  created {}", t.id, t.principal, t.created_at);
             }
         }
         Some("revoke") => {
