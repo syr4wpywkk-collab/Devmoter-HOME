@@ -436,7 +436,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const resource = principalInput(input.resource);
       const action = typeof input.action === "string" && /^[a-z]{1,16}$/.test(input.action) ? input.action : undefined;
       if (!subject || !resource || !action) return sendJson(res, 400, { error: "invalid-request" });
-      return relay(res, await agent("POST", "/v1/permissions/check", token, JSON.stringify({ subject, action, resource }), false, device), (b) => {
+      return relay(res, await agent("POST", "/v1/permissions/check", token, JSON.stringify({ subject, action, resource, mfa: input.mfa === true }), false, device), (b) => {
         const d = rec(b.decision);
         return { allowed: d.allowed === true, reason: str(d.reason, 48) };
       });

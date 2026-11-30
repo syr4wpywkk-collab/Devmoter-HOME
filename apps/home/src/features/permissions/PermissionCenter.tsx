@@ -50,6 +50,7 @@ export function PermissionCenter() {
   const [resourceId, setResourceId] = useState("*");
   const [duration, setDuration] = useState<string>("1h");
   const [effect, setEffect] = useState<"allow" | "deny">("allow");
+  const [checkMfa, setCheckMfa] = useState(true);
   const [verdicts, setVerdicts] = useState<{ action: string; allowed: boolean; reason: string }[]>([]);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const when = (iso: string) => (iso ? date.format(new Date(iso)) : "-");
@@ -79,7 +80,7 @@ export function PermissionCenter() {
   const check = () => {
     setError(null);
     setVerdicts([]);
-    Promise.all(actions.map((action) => checkPermission({ ...form(), action }).then((v) => ({ action, ...v })))).then(setVerdicts, (e: unknown) =>
+    Promise.all(actions.map((action) => checkPermission({ ...form(), action, mfa: checkMfa }).then((v) => ({ action, ...v })))).then(setVerdicts, (e: unknown) =>
       setError(errorKey(e))
     );
   };
@@ -193,6 +194,10 @@ export function PermissionCenter() {
             <button type="button" className="dm-button" disabled={!subjectId.trim() || !resourceId.trim() || actions.length === 0} onClick={grant}>{t("perm.grant")}</button>
             <button type="button" className="dm-button" disabled={!subjectId.trim() || !concrete || actions.length === 0} onClick={check}>{t("perm.check")}</button>
           </div>
+          <label className="dm-check">
+            <input type="checkbox" checked={checkMfa} onChange={(e) => setCheckMfa(e.target.checked)} />
+            <span>{t("perm.checkMfa")}</span>
+          </label>
           {!concrete && resourceId.trim() ? <p className="dm-muted">{t("perm.checkNeedsId")}</p> : null}
           <div className="dm-auth__add">
           </div>

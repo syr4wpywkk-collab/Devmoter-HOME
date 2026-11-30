@@ -76,5 +76,5 @@ export const grantPermission = (input: { subject: PrincipalInput; actions: strin
   call<{ grant: unknown }>("POST", "/permissions/grant", input);
 export const revokeGrant = (id: string) => call<{ revoked: number }>("POST", "/permissions/revoke", { id });
 export const revokeSubject = (subject: PrincipalInput) => call<{ revoked: number }>("POST", "/permissions/revoke", { subject });
-export const checkPermission = (input: { subject: PrincipalInput; action: string; resource: PrincipalInput }) =>
+export const checkPermission = (input: { subject: PrincipalInput; action: string; resource: PrincipalInput; mfa?: boolean }) =>
   call<{ allowed: boolean; reason: string }>("POST", "/permissions/check", input);
