@@ -154,7 +154,7 @@ fn bubblewrap_plan_unshares_everything_and_applies_rlimits() {
     assert!(!a.iter().any(|x| x == "--share-net" || x.contains("docker.sock")));
     let w = a.windows(3).any(|w| w == ["--bind", "/home/u/projects/app", "/work"]);
     assert!(w, "writable project bind");
-    let sep = a.iter().position(|x| x == "prlimit").unwrap();
+    let sep = a.iter().position(|x| x == "/usr/bin/prlimit").unwrap();
     assert_eq!(&a[a.len() - 2..], &cmd()[..]);
     let rl = &a[sep..];
     assert!(rl.contains(&format!("--data={}", 1024u64 * 1024 * 1024)));
@@ -168,9 +168,15 @@ fn bubblewrap_plan_unshares_everything_and_applies_rlimits() {
 fn container_plans_drop_privileges_and_never_pass_the_socket() {
     let g = policy().plan(Backend::Gvisor, &cmd()).unwrap();
     assert!(g.contains(&"--runtime=runsc".to_string()));
-    let docker_ok = SandboxPolicy { acceptable: vec![Backend::RootlessDocker], ..policy() };
+    let docker_ok = SandboxPolicy {
+        acceptable: vec![Backend::RootlessDocker],
+        ..policy()
+    };
     let d = docker_ok.plan(Backend::RootlessDocker, &cmd()).unwrap();
-    assert_eq!(policy().plan(Backend::RootlessDocker, &cmd()), Err(PolicyError::BackendNotAcceptable(Backend::RootlessDocker)));
+    assert_eq!(
+        policy().plan(Backend::RootlessDocker, &cmd()),
+        Err(PolicyError::BackendNotAcceptable(Backend::RootlessDocker))
+    );
     assert!(!d.iter().any(|x| x.starts_with("--runtime")));
     for a in [&g, &d] {
         for f in [

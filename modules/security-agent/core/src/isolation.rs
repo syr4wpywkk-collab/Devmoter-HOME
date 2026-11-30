@@ -324,7 +324,8 @@ impl SandboxPolicy {
         let l = &self.limits;
         let mib = 1024 * 1024u64;
         vec![
-            "prlimit".into(),
+            // Absolute: the payload may set its own PATH.
+            "/usr/bin/prlimit".into(),
             format!("--cpu={}", l.cpu_seconds),
             format!("--data={}", u64::from(l.memory_mb) * mib),
             format!("--nproc={}", l.pids),
@@ -427,7 +428,12 @@ impl SandboxPolicy {
             a.extend(["--env".into(), format!("{k}={v}")]);
         }
         // The image's own ENTRYPOINT never runs: the policy's command is the whole payload.
-        a.extend([format!("--workdir={}", self.workdir), format!("--entrypoint={}", command[0]), "--".into(), image.clone()]);
+        a.extend([
+            format!("--workdir={}", self.workdir),
+            format!("--entrypoint={}", command[0]),
+            "--".into(),
+            image.clone(),
+        ]);
         a.extend(command[1..].iter().cloned());
         Ok(a)
     }
