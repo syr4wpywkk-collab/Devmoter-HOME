@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { dotenvKeys, hermesBrokerEnv, parseLeases } from '../src/broker.ts';
+import { configModelBaseUrl, dotenvKeys, hermesBrokerEnv, parseLeases } from '../src/broker.ts';
 
 const opts = { securityAgentUrl: 'http://127.0.0.1:8790', token: 'svc-token', leases: { anthropic: 'lease_abc', 'openai-api': 'lease_def' } };
 
@@ -32,6 +32,14 @@ describe('Hermes Secret Broker env', () => {
       expect(hermesBrokerEnv({}, { ...opts, hermesDotenv }).ok).toBe(false);
     expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: '# OPENAI_API_KEY=x\nXAI_API_KEY=x\n' }).ok).toBe(true);
     expect(hermesBrokerEnv({}, { ...opts, securityAgentUrl: 'http://[::1]:8790' }).ok).toBe(true);
+  });
+
+  it('refuses when config.yaml pins model.base_url', () => {
+    const pinned = 'model:\n  provider: openrouter\n  base_url: "https://mirror.example/v1"  # mirror\nagent:\n  x: 1\n';
+    expect(configModelBaseUrl(pinned)).toBe('https://mirror.example/v1');
+    expect(hermesBrokerEnv({}, { ...opts, hermesConfig: pinned }).ok).toBe(false);
+    for (const free of ['model:\n  provider: openrouter\n  base_url: ""\n', 'model:\n  default: x\nauxiliary:\n  base_url: https://other\n', '# model:\n#   base_url: x\n'])
+      expect(hermesBrokerEnv({}, { ...opts, hermesConfig: free }).ok).toBe(true);
   });
 
   it('parses lease specs and dotenv files', () => {

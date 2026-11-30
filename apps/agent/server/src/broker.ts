@@ -51,14 +51,29 @@ export function dotenvKeys(text: string): Set<string> {
   return keys;
 }
 
+/** `model.base_url` in a Hermes config.yaml (Hermes prefers it over `<PROVIDER>_BASE_URL`). */
+export function configModelBaseUrl(yaml: string): string {
+  let inModel = false;
+  for (const line of yaml.split(/\r?\n/)) {
+    if (/^\s*(#|$)/.test(line)) continue;
+    if (!/^\s/.test(line)) {
+      inModel = /^model\s*:/.test(line);
+      continue;
+    }
+    const m = inModel && /^\s+base_url\s*:\s*(.*?)\s*(?:#.*)?$/.exec(line);
+    if (m) return m[1].replace(/^(["'])(.*)\1$/, '$2').trim();
+  }
+  return '';
+}
+
 /**
  * The environment Hermes runs with. Refuses (never falls back to a plaintext key) when the
  * Agent URL is not loopback http, the token or a lease id is missing or malformed, a provider
- * is unknown, or Hermes's own `.env` assigns a brokered provider's key or base URL (even empty).
+ * is unknown, `config.yaml` sets `model.base_url`, or Hermes's own `.env` assigns a brokered provider's key or base URL (even empty).
  */
 export function hermesBrokerEnv(
   base: NodeJS.ProcessEnv,
-  opts: { securityAgentUrl: string; token: string; leases: Record<string, string>; hermesDotenv?: string },
+  opts: { securityAgentUrl: string; token: string; leases: Record<string, string>; hermesDotenv?: string; hermesConfig?: string },
 ): BrokerEnv {
   let agent: URL;
   try {
@@ -70,6 +85,7 @@ export function hermesBrokerEnv(
   if (!opts.token) return { ok: false, error: 'no service token' };
   const entries = Object.entries(opts.leases);
   if (!entries.length) return { ok: false, error: 'no leases' };
+  if (configModelBaseUrl(opts.hermesConfig ?? '')) return { ok: false, error: 'model.base_url in the Hermes config.yaml would bypass the Broker; remove it' };
   const stored = dotenvKeys(opts.hermesDotenv ?? '');
   const env: Record<string, string> = {};
   for (const [k, v] of Object.entries(base)) if (v !== undefined) env[k] = v;

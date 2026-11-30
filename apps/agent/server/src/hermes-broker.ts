@@ -16,11 +16,13 @@ import { hermesBrokerEnv, parseLeases, readToken } from './broker.ts';
 const env = process.env;
 const hermesHome = env.HERMES_HOME ?? join(homedir(), '.hermes');
 const dotenv = join(hermesHome, '.env');
+const config = join(hermesHome, 'config.yaml');
 const result = hermesBrokerEnv(env, {
   securityAgentUrl: env.DEVMOTER_SECURITY_AGENT_URL ?? '',
   token: readToken(env),
   leases: parseLeases(env.DEVMOTER_BROKER_LEASES ?? ''),
   hermesDotenv: existsSync(dotenv) ? readFileSync(dotenv, 'utf8') : '',
+  hermesConfig: existsSync(config) ? readFileSync(config, 'utf8') : '',
 });
 if (!result.ok) {
   console.error(`Secret Broker: ${result.error}. Hermes was not started.`);
