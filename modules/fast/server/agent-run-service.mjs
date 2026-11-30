@@ -86,6 +86,7 @@ export function createAgentRunService({
   codex,
   resolveProject,
   assertExecutionAllowed = () => {},
+  checkDefense = async () => {},
   maxRunMs = DEFAULT_MAX_RUN_MS,
   policy = { maxDepth: 3, tokenBudget: 12000, turnBudget: 8 },
   browserAgent = null
@@ -109,6 +110,7 @@ export function createAgentRunService({
       if (!projectId) throw new Error("A registered DevMoter Project is required for Codex subagents");
 
       assertExecutionAllowed();
+      await checkDefense();
       // Only a registered project selects the working directory; the id itself is never sent to Codex.
       const project = await resolveProject(projectId);
       const cwd = typeof project?.path === "string" ? project.path : "";
@@ -133,6 +135,8 @@ export function createAgentRunService({
         }
         if (browser) threadParams.config = { ...browser.config };
       }
+      // A cancel while the defense check or project lookup was pending must not start Codex late.
+      if (TERMINAL_STATES.has(runtime.getRun(run.id)?.state)) throw new Error("Agent run ended before it started");
       const startedThread = await codex.request("thread/start", threadParams);
       const thread = startedThread?.thread;
       if (!thread?.id) throw new Error("Codex subagent did not return a thread id");
@@ -184,7 +188,10 @@ export function createAgentRunService({
       if (decision === "acceptForSession") {
         throw new Error("Subagent approvals are granted one request at a time");
       }
-      if (decision === "accept") assertExecutionAllowed();
+      if (decision === "accept") {
+        assertExecutionAllowed();
+        await checkDefense();
+      }
       codex.respondApproval(approval.id, decision);
     }
   };

@@ -2649,13 +2649,6 @@ export function mountCodexRemote(
         await continueAgentRun(codexLoopRunId(request)).catch(() => {});
       }
 
-      if (effectiveDecision === "acceptForSession" && !commandRisk?.dangerous) {
-        await rememberPermission(scope, {
-          note: t("codex.approval.rememberedNote"),
-          ttlMs: 24 * 60 * 60 * 1000
-        }).catch(() => {});
-      }
-
       const approvalOperationId =
         `codex-approval-${String(request.id)}-${effectiveDecision}`;
       const res = await fetch("/api/codex/approval", {
@@ -2673,6 +2666,14 @@ export function mountCodexRemote(
           return;
         }
         throw new Error(payload?.error ? translateServerMessage(String(payload.error)) : t("codex.approval.replyFailed"));
+      }
+
+      // Remember only what the server accepted: a refused approval must not auto-approve later.
+      if (effectiveDecision === "acceptForSession" && !commandRisk?.dangerous) {
+        await rememberPermission(scope, {
+          note: t("codex.approval.rememberedNote"),
+          ttlMs: 24 * 60 * 60 * 1000
+        }).catch(() => {});
       }
 
       pendingApproval = null;

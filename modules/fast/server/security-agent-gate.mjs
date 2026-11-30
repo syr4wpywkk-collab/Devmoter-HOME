@@ -1,0 +1,70 @@
+// Asks the DevMoter Security Agent (`devmoter-security serve`, GET /v1/check)
+// whether an operation is blocked by an active countermeasure.
+//
+// Opt-in: without DEVMOTER_SECURITY_AGENT_URL, FAST behaves as before. Once
+// configured, an agent that cannot be reached or answers unexpectedly denies
+// everything except reads (fail closed).
+
+import { readFile } from "node:fs/promises";
+
+const LOOPBACK = new Set(["127.0.0.1", "localhost", "[::1]"]);
+const MAX_RESPONSE_CHARS = 64 * 1024;
+
+/** The principal FAST's Codex subagents present to the Security Agent. */
+export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
+
+export function createDefenseGate({ url, token, timeoutMs = 1500, fetchImpl = fetch }) {
+  return {
+    async check(principal, op) {
+      const closed = why => ({ allowed: op === "read", reason: `the security agent is unavailable (${why})` });
+      let target;
+      try {
+        target = new URL("/v1/check", url);
+      } catch {
+        return closed("invalid url");
+      }
+      if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname)) return closed("the agent url must be loopback http");
+      if (!token) return closed("no token");
+      target.searchParams.set("principal", principal);
+      target.searchParams.set("op", op);
+      try {
+        const response = await fetchImpl(target, {
+          headers: { authorization: `Bearer ${token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (response.status !== 200 && response.status !== 403) return closed(`HTTP ${response.status}`);
+        const text = await response.text();
+        if (text.length > MAX_RESPONSE_CHARS) return closed("oversized response");
+        const body = JSON.parse(text);
+        if (typeof body?.allowed !== "boolean" || body.allowed !== (response.status === 200)) return closed("malformed decision");
+        return { allowed: body.allowed, reason: typeof body.reason === "string" ? body.reason : "" };
+      } catch (error) {
+        return closed(error?.name === "TimeoutError" ? "timeout" : "unreachable");
+      }
+    }
+  };
+}
+
+/** Reads DEVMOTER_SECURITY_AGENT_URL and DEVMOTER_SECURITY_AGENT_TOKEN(_FILE); null when the URL is unset. */
+export async function defenseGateFromEnv(env = process.env) {
+  const url = String(env.DEVMOTER_SECURITY_AGENT_URL || "").trim();
+  if (!url) return null;
+  let token = String(env.DEVMOTER_SECURITY_AGENT_TOKEN || "").trim();
+  if (!token && env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) {
+    token = (await readFile(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, "utf8").catch(() => "")).trim();
+  }
+  return createDefenseGate({ url, token });
+}
+
+/** Throws a 403 error when `gate` denies `op` for `principal`; a null gate allows everything. */
+export async function assertDefenseAllows(gate, principal, op) {
+  if (!gate) return;
+  const decision = await gate.check(principal, op);
+  if (decision.allowed) return;
+  const error = new Error(`The DevMoter Security Agent blocked this operation: ${decision.reason}`);
+  error.statusCode = 403;
+  error.status = 403;
+  error.code = "DEVMOTER_SECURITY_BLOCKED";
+  throw error;
+}

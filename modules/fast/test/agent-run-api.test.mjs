@@ -107,3 +107,26 @@ test("agent approval API validates decisions before touching the host runtime", 
   assert.equal(approvals, 0);
   assert.match(JSON.parse(res.body).error, /Unsupported approval decision/);
 });
+
+test("a Security Agent denial reaches the caller as 403 with its code", async () => {
+  const api = createAgentRunApi({
+    service: {
+      async spawn() {
+        const error = new Error("The DevMoter Security Agent blocked this operation: stop_agent is active");
+        error.status = 403;
+        error.code = "DEVMOTER_SECURITY_BLOCKED";
+        throw error;
+      }
+    },
+    authenticateDevice: async () => ({ id: "device-1" }),
+    claimOperation: () => true
+  });
+  const res = responseRecorder();
+  await api.handle(
+    request("POST", JSON.stringify({ spec: { parentSessionId: "parent", task: "t", context: { projectId: "project-1" } } })),
+    res,
+    new URL("http://localhost/api/agent-runs")
+  );
+  assert.equal(res.status, 403);
+  assert.equal(JSON.parse(res.body).code, "DEVMOTER_SECURITY_BLOCKED");
+});

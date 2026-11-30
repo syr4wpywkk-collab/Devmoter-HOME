@@ -22,6 +22,10 @@ export function createOperationRegistry({ ttlMs = 10 * 60 * 1000, maxEntries = 1
       prune(now);
       return true;
     },
+    /** Forgets a claim whose request was refused before acting, so the same operation can be retried. */
+    release(scope, id) {
+      if (id) entries.delete(`${scope}:${id}`);
+    },
     size() {
       return entries.size;
     }

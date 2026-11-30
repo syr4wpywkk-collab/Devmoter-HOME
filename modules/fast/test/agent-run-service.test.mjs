@@ -310,3 +310,58 @@ test("runs are bounded in wall-clock time and output size, and stay terminal", a
   assert.equal((await service.getRun(run.id)).state, "failed");
   assert.deepEqual(codex.approvals, [{ id: 9, decision: "decline" }]);
 });
+
+test("Security Agent countermeasures stop Codex runs and approvals before they reach Codex", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-agent-defense-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const codex = new FakeCodex();
+  let blocked = true;
+  const checkDefense = async () => {
+    if (!blocked) return;
+    const error = new Error("The DevMoter Security Agent blocked this operation: stop_agent is active");
+    error.code = "DEVMOTER_SECURITY_BLOCKED";
+    throw error;
+  };
+  const service = createAgentRunService({ filePath: join(dir, "agent-runs.json"), codex, resolveProject, checkDefense });
+  t.after(() => service.dispose());
+  const spec = {
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "Blocked run",
+    context: { projectId: "project-1" },
+    capabilityPolicy: { allow: ["read"], deny: ["files", "commands", "network"] }
+  };
+  await assert.rejects(service.spawn(spec), error => error.code === "DEVMOTER_SECURITY_BLOCKED");
+  assert.equal(codex.calls.some(call => call.method === "thread/start"), false);
+
+  blocked = false;
+  const run = await service.spawn({ ...spec, task: "Allowed run" });
+  assert.equal(run.state, "running");
+  assert.equal(codex.calls.filter(call => call.method === "thread/start").length, 1);
+});
+
+test("a run cancelled while the Security Agent decides never reaches Codex", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-agent-defense-cancel-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const codex = new FakeCodex();
+  let release;
+  let pending;
+  const checked = new Promise(resolve => { pending = resolve; });
+  const checkDefense = () => new Promise(resolve => { release = resolve; pending(); });
+  const service = createAgentRunService({ filePath: join(dir, "agent-runs.json"), codex, resolveProject, checkDefense });
+  t.after(() => service.dispose());
+  const spawned = service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "Cancelled during the check",
+    context: { projectId: "project-1" },
+    capabilityPolicy: { allow: ["read"], deny: ["files", "commands", "network"] }
+  });
+  await checked;
+  const { runs } = await service.list();
+  await service.cancel(runs[0].id);
+  release();
+  await spawned.catch(() => {});
+  assert.equal(codex.calls.some(call => call.method === "thread/start"), false);
+  assert.equal((await service.getRun(runs[0].id)).state, "cancelled");
+});

@@ -82,6 +82,7 @@ import { createKnowledgeApi } from "./server/knowledge-api.mjs";
 import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
+import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
 import { executeInstallPlan, previewInstallPlan, SetupPlanError } from "./server/setup/plan.mjs";
@@ -214,11 +215,17 @@ const browserAgentLauncher = createBrowserAgentLauncher({
   enabled: () => process.env.DEVMOTER_BROWSER_AUTOMATION === "1",
   isDeviceActive: deviceId => systemFeatures.isDeviceActive(deviceId)
 });
+const securityAgentGate = await defenseGateFromEnv(process.env);
+// Child processes (Codex, terminals) inherit process.env; the agent credential stays with FAST.
+delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN;
+delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
+if (securityAgentGate) console.log("Codex subagent runs are checked against DevMoter Security Agent countermeasures");
 const agentRunService = createAgentRunService({
   filePath: join(PROJECT_CONFIG_DIR, "agent-runs.json"),
   codex,
   resolveProject: id => getProjectById(id),
   assertExecutionAllowed: () => assertExternalBackendExecutionAllowed("codex"),
+  checkDefense: () => assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution"),
   browserAgent: browserAgentLauncher
 });
 void agentRunService.ready().catch(error => {
@@ -2761,11 +2768,21 @@ async function codexApproval(req, res) {
       json(res, 409, { error: sandboxPolicy.reason, sandbox: sandboxPolicy });
       return;
     }
+    if (decision === "accept" || decision === "acceptForSession") {
+      try {
+        await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+      } catch (error) {
+        // Nothing reached Codex: let the same approval be retried once the measure is released.
+        operationRegistry.release(`${req.method}:/api/codex/approval`, operationId(req));
+        throw error;
+      }
+    }
     codex.respondApproval(payload?.id, payload?.decision);
     json(res, 200, { ok: true });
   } catch (error) {
     json(res, Number(error?.statusCode || 400), {
-      error: errorMessage(error)
+      error: errorMessage(error),
+      ...(error?.code === "DEVMOTER_SECURITY_BLOCKED" ? { code: error.code } : {})
     });
   }
 }

@@ -30,3 +30,11 @@ test("operation registry expires entries and keeps a bounded insertion order", (
   assert.equal(registry.claim("scope", "third", 3), false);
   assert.equal(registry.claim("scope", "second", 201), true);
 });
+
+test("a released claim can be claimed again", () => {
+  const registry = createOperationRegistry();
+  assert.equal(registry.claim("POST:/api/codex/approval", "op-1"), true);
+  assert.equal(registry.claim("POST:/api/codex/approval", "op-1"), false);
+  registry.release("POST:/api/codex/approval", "op-1");
+  assert.equal(registry.claim("POST:/api/codex/approval", "op-1"), true);
+});
