@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useState } from "react";
-import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity } from "@devmoter/contracts";
+import type { HomeAuthSession, HomeAuthStatus, HomeLoginActivity, HomeTrustedDevice } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { listActivity, listSessions, logout, revokeOtherSessions, revokeSession } from "../../services/auth-api.ts";
+import { listActivity, listDevices, listSessions, logout, removeDevice, revokeOtherSessions, revokeSession } from "../../services/auth-api.ts";
 
 const EVENTS: Record<string, MessageKey> = {
   login: "auth.event.login",
@@ -10,7 +10,8 @@ const EVENTS: Record<string, MessageKey> = {
   login_blocked: "auth.event.blocked",
   session_revoked: "auth.event.revoked",
   password_init: "auth.event.passwordInit",
-  password_passwd: "auth.event.passwordChanged"
+  password_passwd: "auth.event.passwordChanged",
+  recovery_reset: "auth.event.recoveryReset"
 };
 
 /** Authentication Center: who is signed in, from where, and what happened recently. */
@@ -22,15 +23,17 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
   };
   const [sessions, setSessions] = useState<HomeAuthSession[] | null>(null);
   const [activity, setActivity] = useState<HomeLoginActivity[] | null>(null);
+  const [devices, setDevices] = useState<HomeTrustedDevice[]>([]);
   const [failed, setFailed] = useState(false);
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "medium", timeStyle: "short" });
   const when = (iso: string) => (iso ? date.format(new Date(iso)) : "-");
 
   const load = useCallback(() => {
-    Promise.all([listSessions(), listActivity()])
-      .then(([s, a]) => {
+    Promise.all([listSessions(), listActivity(), listDevices().catch((): HomeTrustedDevice[] => [])])
+      .then(([s, a, d]) => {
         setSessions(s);
         setActivity(a);
+        setDevices(d);
         setFailed(false);
       })
       .catch(() => setFailed(true));
@@ -84,6 +87,22 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
       )}
       {others.length > 0 ? (
         <button type="button" className="dm-button dm-auth__danger" onClick={act(revokeOtherSessions)}>{t("auth.revokeOthers", { count: others.length })}</button>
+      ) : null}
+      {devices.length > 0 ? (
+        <>
+          <h3>{t("auth.devices")}</h3>
+          <ul className="dm-auth__list">
+            {devices.map((d) => (
+              <li key={d.id}>
+                <span>
+                  <strong>{t(d.thisBrowser ? "auth.deviceThis" : "auth.deviceOther")}</strong>
+                  <span className="dm-muted">{t("auth.deviceUntil", { time: when(d.expiresAt) })}</span>
+                </span>
+                <button type="button" className="dm-button" onClick={act(() => removeDevice(d.id))}>{t("auth.deviceRemove")}</button>
+              </li>
+            ))}
+          </ul>
+        </>
       ) : null}
       <h3>{t("auth.activity")}</h3>
       {activity && activity.length > 0 ? (

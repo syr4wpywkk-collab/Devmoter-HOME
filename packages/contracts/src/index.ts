@@ -192,6 +192,14 @@ export interface HomeAuthStatus {
   failedLogins24h: number | null;
 }
 
+/** A browser that may skip the second factor (it still needs the password). */
+export interface HomeTrustedDevice {
+  id: string;
+  thisBrowser: boolean;
+  addedAt: string;
+  expiresAt: string;
+}
+
 export interface HomeLoginActivity {
   at: string;
   method: string;
