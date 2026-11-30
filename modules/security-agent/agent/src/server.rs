@@ -151,11 +151,23 @@ pub fn route_forward(
         content_type: "application/json; charset=utf-8".into(),
         body: format!(r#"{{"error":"{e}"}}"#).into_bytes(),
     };
+    match forward_caller(host, headers) {
+        Ok((paths, caller)) => crate::broker::forward(paths, &caller, method, rest, headers, body, now, sender),
+        Err((status, e)) => err(status, e),
+    }
+}
+
+/// Host and service-token checks for `/v1/broker/forward/*`, done before the body is read so
+/// a caller without a token cannot hold a forward-sized buffer.
+pub fn forward_caller(
+    host: Option<&str>,
+    headers: &[(String, String)],
+) -> Result<(&'static crate::broker::BrokerPaths, dsa_core::Principal), (u16, &'static str)> {
     if !host.is_some_and(host_header_ok) {
-        return err(421, "misdirected-request");
+        return Err((421, "misdirected-request"));
     }
     let Some(paths) = crate::broker::configured() else {
-        return err(503, "broker-unavailable");
+        return Err((503, "broker-unavailable"));
     };
     let header = |k: &str| headers.iter().find(|(n, _)| n.eq_ignore_ascii_case(k)).map(|(_, v)| v.trim());
     let token = header("authorization")
@@ -164,9 +176,9 @@ pub fn route_forward(
         .or_else(|| header("x-goog-api-key"))
         .map(str::trim);
     let Some(caller) = token.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t)) else {
-        return err(401, "unauthorized");
+        return Err((401, "unauthorized"));
     };
-    crate::broker::forward(paths, &caller, method, rest, headers, body, now, sender)
+    Ok((paths, caller))
 }
 
 pub type AuthFn = Arc<dyn Fn(&crate::identity::AuthRequest) -> Response + Send + Sync>;
@@ -209,6 +221,7 @@ fn reason(status: u16) -> &'static str {
         423 => "Locked",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        411 => "Length Required",
         413 => "Payload Too Large",
         421 => "Misdirected Request",
         429 => "Too Many Requests",
@@ -240,6 +253,7 @@ fn handle(
     let mut passive = false;
     let mut device = None;
     let mut length: Option<usize> = None;
+    let mut chunked = false;
     let mut headers: Vec<(String, String)> = Vec::new();
     let mut head = request_line.len();
     loop {
@@ -265,24 +279,32 @@ fn handle(
                 passive = v.trim() == "1";
             } else if k.eq_ignore_ascii_case("content-length") {
                 length = Some(v.trim().parse().unwrap_or(usize::MAX));
+            } else if k.eq_ignore_ascii_case("transfer-encoding") {
+                chunked = true;
             }
         }
     }
     if let Some(rest) = path.strip_prefix("/v1/broker/forward/") {
+        let refuse = |status: u16, e: &str| crate::broker::Forwarded {
+            status,
+            content_type: "application/json; charset=utf-8".into(),
+            body: format!(r#"{{"error":"{e}"}}"#).into_bytes(),
+        };
+        let (paths, caller) = match forward_caller(host.as_deref(), &headers) {
+            Ok(c) => c,
+            Err((status, e)) => return write_forwarded(stream, &refuse(status, e)),
+        };
+        if chunked {
+            return write_forwarded(stream, &refuse(411, "length-required"));
+        }
         let n = length.unwrap_or(0);
         if n > crate::broker::MAX_FORWARD_BODY {
-            return write_forwarded(
-                stream,
-                &crate::broker::Forwarded {
-                    status: 413,
-                    content_type: "application/json; charset=utf-8".into(),
-                    body: br#"{"error":"payload-too-large"}"#.to_vec(),
-                },
-            );
+            return write_forwarded(stream, &refuse(413, "payload-too-large"));
         }
         let mut buf = vec![0u8; n];
         reader.read_exact(&mut buf)?;
-        let r = route_forward(host.as_deref(), &headers, &method, rest, &buf, dsa_core::crypto::now_ms(), &crate::broker::send);
+        let now = dsa_core::crypto::now_ms();
+        let r = crate::broker::forward(paths, &caller, &method, rest, &headers, &buf, now, &crate::broker::send);
         return write_forwarded(stream, &r);
     }
     let r = if path.starts_with("/v1/auth/")
