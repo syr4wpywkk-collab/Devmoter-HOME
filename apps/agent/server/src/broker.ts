@@ -1,0 +1,93 @@
+/**
+ * Secret Broker for the Hermes engine. Hermes keeps provider keys in its own `.env`; with a
+ * Broker lease per provider it is started with that provider's base URL pointing at the
+ * Security Agent's forward proxy and the Hermes service token as its "key". The Agent drops
+ * the token, adds the leased value, and sends only to the lease's destination, so Hermes never
+ * holds the provider key.
+ */
+import { readFileSync } from 'node:fs';
+
+export interface HermesProvider {
+  baseUrlVar: string;
+  keyVars: string[];
+  upstream: string;
+}
+
+/** Hermes provider slug → the variables Hermes reads for it (hermes_cli/auth.py). */
+export const HERMES_PROVIDERS: Record<string, HermesProvider> = {
+  'openai-api': { baseUrlVar: 'OPENAI_BASE_URL', keyVars: ['OPENAI_API_KEY'], upstream: 'https://api.openai.com/v1' },
+  anthropic: {
+    baseUrlVar: 'ANTHROPIC_BASE_URL',
+    keyVars: ['ANTHROPIC_API_KEY', 'ANTHROPIC_TOKEN', 'CLAUDE_CODE_OAUTH_TOKEN'],
+    upstream: 'https://api.anthropic.com',
+  },
+  openrouter: { baseUrlVar: 'OPENROUTER_BASE_URL', keyVars: ['OPENROUTER_API_KEY'], upstream: 'https://openrouter.ai/api/v1' },
+  deepseek: { baseUrlVar: 'DEEPSEEK_BASE_URL', keyVars: ['DEEPSEEK_API_KEY'], upstream: 'https://api.deepseek.com/v1' },
+  xai: { baseUrlVar: 'XAI_BASE_URL', keyVars: ['XAI_API_KEY'], upstream: 'https://api.x.ai/v1' },
+};
+
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const LEASE = /^lease_[A-Za-z0-9]{1,128}$/;
+
+export type BrokerEnv = { ok: true; env: Record<string, string> } | { ok: false; error: string };
+
+/** `"anthropic=lease_a,openai-api=lease_b"` → `{ anthropic: 'lease_a', ... }`. */
+export function parseLeases(spec: string): Record<string, string> {
+  const leases: Record<string, string> = {};
+  for (const part of spec.split(',').map((p) => p.trim()).filter(Boolean)) {
+    const at = part.indexOf('=');
+    leases[at < 0 ? part : part.slice(0, at).trim()] = at < 0 ? '' : part.slice(at + 1).trim();
+  }
+  return leases;
+}
+
+/** Names in a dotenv text that hold a non-empty value. */
+export function dotenvKeys(text: string): Set<string> {
+  const keys = new Set<string>();
+  for (const line of text.split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$/.exec(line);
+    if (m && m[2].replace(/^["']|["']$/g, '').trim()) keys.add(m[1]);
+  }
+  return keys;
+}
+
+/**
+ * The environment Hermes runs with. Refuses (never falls back to a plaintext key) when the
+ * Agent URL is not loopback http, the token or a lease id is missing or malformed, a provider
+ * is unknown, or Hermes's own `.env` still holds a key for a brokered provider.
+ */
+export function hermesBrokerEnv(
+  base: NodeJS.ProcessEnv,
+  opts: { securityAgentUrl: string; token: string; leases: Record<string, string>; hermesDotenv?: string },
+): BrokerEnv {
+  let agent: URL;
+  try {
+    agent = new URL(opts.securityAgentUrl);
+  } catch {
+    return { ok: false, error: 'invalid security agent url' };
+  }
+  if (agent.protocol !== 'http:' || !LOOPBACK.has(agent.hostname)) return { ok: false, error: 'the security agent url must be loopback http' };
+  if (!opts.token) return { ok: false, error: 'no service token' };
+  const entries = Object.entries(opts.leases);
+  if (!entries.length) return { ok: false, error: 'no leases' };
+  const stored = dotenvKeys(opts.hermesDotenv ?? '');
+  const env: Record<string, string> = {};
+  for (const [k, v] of Object.entries(base)) if (v !== undefined) env[k] = v;
+  for (const [slug, lease] of entries) {
+    const p = HERMES_PROVIDERS[slug];
+    if (!p) return { ok: false, error: `unknown provider ${slug}` };
+    if (!LEASE.test(lease)) return { ok: false, error: `invalid lease id for ${slug}` };
+    const kept = p.keyVars.find((k) => stored.has(k));
+    if (kept) return { ok: false, error: `${kept} is still set in the Hermes .env; remove it to use the Secret Broker` };
+    for (const k of p.keyVars) delete env[k];
+    env[p.baseUrlVar] = `${agent.origin}/v1/broker/forward/${lease}${new URL(p.upstream).pathname.replace(/\/+$/, '')}`;
+    env[p.keyVars[0]] = opts.token;
+  }
+  return { ok: true, env };
+}
+
+export function readToken(env: NodeJS.ProcessEnv): string {
+  if (env.DEVMOTER_SECURITY_AGENT_TOKEN) return env.DEVMOTER_SECURITY_AGENT_TOKEN.trim();
+  if (env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) return readFileSync(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, 'utf8').trim();
+  return '';
+}

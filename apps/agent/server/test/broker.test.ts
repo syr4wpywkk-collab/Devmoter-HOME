@@ -1,0 +1,39 @@
+import { describe, expect, it } from 'vitest';
+import { dotenvKeys, hermesBrokerEnv, parseLeases } from '../src/broker.ts';
+
+const opts = { securityAgentUrl: 'http://127.0.0.1:8790', token: 'svc-token', leases: { anthropic: 'lease_abc', 'openai-api': 'lease_def' } };
+
+describe('Hermes Secret Broker env', () => {
+  it('points each brokered provider at the forward proxy and drops its plaintext keys', () => {
+    const r = hermesBrokerEnv({ ANTHROPIC_API_KEY: 'sk-ant-real', ANTHROPIC_TOKEN: 'tok', OPENAI_API_KEY: 'sk-real', PATH: '/bin' }, opts);
+    expect(r.ok).toBe(true);
+    if (!r.ok) return;
+    expect(r.env.ANTHROPIC_BASE_URL).toBe('http://127.0.0.1:8790/v1/broker/forward/lease_abc');
+    expect(r.env.OPENAI_BASE_URL).toBe('http://127.0.0.1:8790/v1/broker/forward/lease_def/v1');
+    expect(r.env.ANTHROPIC_API_KEY).toBe('svc-token');
+    expect(r.env.OPENAI_API_KEY).toBe('svc-token');
+    expect(r.env.ANTHROPIC_TOKEN).toBeUndefined();
+    expect(r.env.PATH).toBe('/bin');
+    expect(JSON.stringify(r.env)).not.toMatch(/sk-ant-real|sk-real|"tok"/);
+  });
+
+  it('refuses rather than falling back to a plaintext key', () => {
+    const bad: Parameters<typeof hermesBrokerEnv>[1][] = [
+      { ...opts, securityAgentUrl: 'https://agent.example.com' },
+      { ...opts, securityAgentUrl: 'http://10.0.0.2:8790' },
+      { ...opts, token: '' },
+      { ...opts, leases: {} },
+      { ...opts, leases: { anthropic: 'nope' } },
+      { ...opts, leases: { unknown: 'lease_abc' } },
+      { ...opts, hermesDotenv: 'FOO=1\nexport ANTHROPIC_API_KEY="sk-ant-real"\n' },
+    ];
+    for (const o of bad) expect(hermesBrokerEnv({}, o).ok).toBe(false);
+    expect(hermesBrokerEnv({}, { ...opts, hermesDotenv: 'ANTHROPIC_API_KEY=\n# OPENAI_API_KEY=x\n' }).ok).toBe(true);
+    expect(hermesBrokerEnv({}, { ...opts, securityAgentUrl: 'http://[::1]:8790' }).ok).toBe(true);
+  });
+
+  it('parses lease specs and dotenv files', () => {
+    expect(parseLeases(' anthropic=lease_a , openai-api=lease_b,')).toEqual({ anthropic: 'lease_a', 'openai-api': 'lease_b' });
+    expect([...dotenvKeys('A=1\nB=\nC=""\nexport D=x\n')]).toEqual(['A', 'D']);
+  });
+});
