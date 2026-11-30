@@ -29,7 +29,7 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
   const when = (iso: string) => (iso ? date.format(new Date(iso)) : "-");
 
   const load = useCallback(() => {
-    Promise.all([listSessions(), listActivity(), listDevices()])
+    Promise.all([listSessions(), listActivity(), listDevices().catch((): HomeTrustedDevice[] => [])])
       .then(([s, a, d]) => {
         setSessions(s);
         setActivity(a);
