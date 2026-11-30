@@ -104,12 +104,7 @@ fn audit(dir: Option<&Path>, actor: &Principal, operation: &str, resource: &str,
 fn redact_values(text: &str, values: &[&str]) -> String {
     let mut covered = vec![false; text.len()];
     for v in values.iter().filter(|v| !v.is_empty()) {
-        let mut from = 0;
-        while let Some(i) = text[from..].find(v) {
-            let at = from + i;
-            covered[at..at + v.len()].iter_mut().for_each(|c| *c = true);
-            from = at + text[at..].chars().next().map_or(1, char::len_utf8);
-        }
+        mark_occurrences(text.as_bytes(), v.as_bytes(), &mut covered);
     }
     let mut out = String::with_capacity(text.len());
     let mut in_run = false;
@@ -125,6 +120,37 @@ fn redact_values(text: &str, values: &[&str]) -> String {
         }
     }
     out
+}
+
+/// Knuth-Morris-Pratt: every occurrence, overlapping ones included, in O(text + pattern);
+/// bytes are marked once (high-water mark), so a repetitive value cannot make it quadratic.
+fn mark_occurrences(text: &[u8], pat: &[u8], covered: &mut [bool]) {
+    let mut fail = vec![0usize; pat.len()];
+    let mut k = 0;
+    for i in 1..pat.len() {
+        while k > 0 && pat[i] != pat[k] {
+            k = fail[k - 1];
+        }
+        if pat[i] == pat[k] {
+            k += 1;
+        }
+        fail[i] = k;
+    }
+    let (mut k, mut marked) = (0, 0);
+    for (i, &b) in text.iter().enumerate() {
+        while k > 0 && b != pat[k] {
+            k = fail[k - 1];
+        }
+        if b == pat[k] {
+            k += 1;
+        }
+        if k == pat.len() {
+            let start = i + 1 - k;
+            covered[start.max(marked)..=i].iter_mut().for_each(|c| *c = true);
+            marked = i + 1;
+            k = fail[k - 1];
+        }
+    }
 }
 
 fn state(l: &BrokerLease, now: u64) -> &'static str {
@@ -390,6 +416,11 @@ mod tests {
         assert_eq!(redact_values("-abcXYZ-", &["abcX", "cXYZ"]), "-[REDACTED]-");
         assert_eq!(redact_values("aaa", &["aa"]), "[REDACTED]");
         assert_eq!(redact_values("pw x pw", &["pw"]), "[REDACTED] x [REDACTED]");
+        assert_eq!(redact_values("abab_aba", &["aba"]), "[REDACTED]b_[REDACTED]");
+        let long = "a".repeat(256 * 1024);
+        let started = std::time::Instant::now();
+        assert_eq!(redact_values(&long, &[&"a".repeat(1000)]), "[REDACTED]");
+        assert!(started.elapsed() < std::time::Duration::from_secs(1), "linear in the text");
         assert_eq!(redact_values("日本pw日本", &["pw"]), "日本[REDACTED]日本");
         assert_eq!(redact_values("keep", &[""]), "keep");
     }
