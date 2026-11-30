@@ -38,6 +38,10 @@ pub struct IdentityStore {
     pub users: BTreeMap<String, UserRecord>,
     #[serde(default)]
     pub registry: SessionRegistry,
+    /// Recent failed-login times per user name, kept apart from the capped activity log
+    /// so other accounts' activity cannot push them out.
+    #[serde(default)]
+    pub failures: BTreeMap<String, Vec<u64>>,
 }
 
 pub fn valid_user(name: &str) -> bool {
@@ -65,8 +69,26 @@ impl IdentityStore {
 
     pub fn save(&mut self, path: &Path, now: u64) -> Result<(), String> {
         self.registry.prune(now, KEEP_ENDED_MS, MAX_ACTIVITY);
+        self.failures.retain(|_, v| {
+            v.retain(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS);
+            !v.is_empty()
+        });
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         write_durable(path, &bytes, 0o600).map_err(|e| format!("identity store write failed: {e}"))
+    }
+
+    fn note_failure(&mut self, user: &str, now: u64) {
+        let v = self.failures.entry(user.into()).or_default();
+        v.push(now);
+        v.retain(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS);
+        let extra = v.len().saturating_sub(LOCKOUT_FAILURES);
+        v.drain(..extra);
+    }
+
+    /// When the account unlocks, if it is locked now.
+    pub fn locked_until(&self, user: &str, now: u64) -> Option<u64> {
+        let recent: Vec<u64> = self.failures.get(user)?.iter().copied().filter(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS).collect();
+        (recent.len() >= LOCKOUT_FAILURES).then(|| recent[recent.len() - LOCKOUT_FAILURES] + LOCKOUT_WINDOW_MS)
     }
 
     pub fn set_password(&mut self, user: &str, password: &str, now: u64) -> Result<(), String> {
@@ -266,14 +288,15 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         return err(400, "invalid-request");
     }
     let who = user_principal(user);
-    if store.registry.recent_failures(&who, now, LOCKOUT_WINDOW_MS) >= LOCKOUT_FAILURES {
+    if let Some(until) = store.locked_until(user, now) {
         audit(paths, &who, "login", "session", Outcome::Deny, "locked");
-        return respond(429, json!({ "error": "locked", "retry_after_ms": LOCKOUT_WINDOW_MS }));
+        return respond(429, json!({ "error": "locked", "retry_after_ms": until.saturating_sub(now) }));
     }
     let phc = store.users.get(user).map_or(dummy_phc(), |u| u.password.as_str());
     let ok = password_verify(password.as_bytes(), phc) && store.users.contains_key(user);
     if !ok {
         store.registry.record_failure(who.clone(), AuthMethod::Password, now);
+        store.note_failure(user, now);
         let _ = store.save(paths.store, now);
         audit(paths, &who, "login", "session", Outcome::Deny, "invalid_credentials");
         return err(401, "invalid-credentials");
