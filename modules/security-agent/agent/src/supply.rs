@@ -12,6 +12,8 @@ use std::path::{Path, PathBuf};
 
 const SKIP_DIRS: &[&str] = &["node_modules", "target", ".git", "dist", "build"];
 const MAX_LOCKFILES: usize = 200;
+/// `SOURCES.tsv` pins vendored upstream repositories to a commit (`modules/SOURCES.tsv`).
+const LOCKFILES: &[&str] = &["package-lock.json", "Cargo.lock", "SOURCES.tsv"];
 const MAX_LOCKFILE_BYTES: u64 = 64 * 1024 * 1024;
 
 /// Licenses that put obligations on running the software as a network service.
@@ -52,6 +54,9 @@ impl Component {
             Some(scoped) => format!("%40{scoped}"),
             None => self.name.clone(),
         };
+        if self.ecosystem == "upstream" {
+            return format!("pkg:generic/{name}@{}", self.version);
+        }
         format!("pkg:{}/{name}@{}", self.ecosystem, self.version)
     }
 }
@@ -80,7 +85,7 @@ pub fn discover(root: &Path) -> (Vec<PathBuf>, Vec<(String, String)>) {
                 if !SKIP_DIRS.contains(&name.as_str()) {
                     stack.push(e.path());
                 }
-            } else if kind.is_file() && (name == "package-lock.json" || name == "Cargo.lock") {
+            } else if kind.is_file() && LOCKFILES.contains(&name.as_str()) {
                 if out.len() >= MAX_LOCKFILES {
                     errors.push((format!("{}/", rel()), format!("more than {MAX_LOCKFILES} lockfiles; the rest were not read")));
                     out.sort();
@@ -209,6 +214,37 @@ pub fn parse_cargo_lock(lockfile: &str, text: &str) -> Result<Vec<Component>, St
     Ok(out)
 }
 
+/// Upstream pins: a header naming `commit` and `repository`/`url` columns, then one row per
+/// vendored repository. A row without a full 40-hex commit is an error, not a dependency.
+pub fn parse_sources(lockfile: &str, text: &str) -> Result<Vec<Component>, String> {
+    let mut lines = text.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
+    let header: Vec<&str> = lines.next().ok_or("empty")?.split('\t').collect();
+    let col = |names: &[&str]| header.iter().position(|h| names.contains(&h.trim()));
+    let commit = col(&["commit"]).ok_or("no commit column")?;
+    col(&["repository", "url"]).ok_or("no repository column")?;
+    let license = col(&["license"]);
+    let mut out = Vec::new();
+    for (i, line) in lines.enumerate() {
+        let cells: Vec<&str> = line.split('\t').map(str::trim).collect();
+        let name = cells.first().copied().unwrap_or("");
+        let sha = cells.get(commit).copied().unwrap_or("");
+        if name.is_empty() || sha.len() != 40 || !sha.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return Err(format!("row {}: {name:?} is not pinned to a full commit", i + 2));
+        }
+        out.push(Component {
+            ecosystem: "upstream".into(),
+            name: name.into(),
+            version: sha.to_ascii_lowercase(),
+            license: license.and_then(|l| cells.get(l)).filter(|l| !l.is_empty()).map(|l| l.to_string()),
+            integrity: None,
+            lockfile: lockfile.into(),
+            dev: false,
+        });
+    }
+    out.sort();
+    Ok(out)
+}
+
 pub struct Inventory {
     pub components: Vec<Component>,
     pub lockfiles: Vec<String>,
@@ -235,6 +271,8 @@ pub fn inventory(root: &Path) -> Inventory {
                 Err("unresolved merge conflict markers".to_string())
             } else if rel.ends_with("Cargo.lock") {
                 parse_cargo_lock(&rel, &t)
+            } else if rel.ends_with("SOURCES.tsv") {
+                parse_sources(&rel, &t)
             } else {
                 parse_npm_lock(&rel, &t)
             }

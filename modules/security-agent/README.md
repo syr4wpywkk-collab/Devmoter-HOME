@@ -220,7 +220,7 @@ passkeys off (503) without affecting passwords.
 
 ## Supply chain
 
-`scan` also reads every `package-lock.json` (v2/v3) and `Cargo.lock` under the root
+`scan` also reads every `package-lock.json` (v2/v3), `Cargo.lock` and `SOURCES.tsv` under the root
 (skipping `node_modules`, `target`, `.git`, `dist`, `build`) and reports two scans:
 
 - `supply.licenses`: npm packages whose license expression contains an id the policy denies
@@ -235,6 +235,14 @@ passkeys off (503) without affecting passwords.
   The Agent never downloads it: fetch e.g. `https://osv-vulnerabilities.storage.googleapis.com/npm/all.zip`
   and `crates.io/all.zip` yourself, extract them, and run `supply osv import DIR` (replaces the
   database, audited; put every ecosystem's records in the one `DIR`). `not_scanned` without a database, or when an ecosystem in the inventory has no records, `stale` once it is older than 30 days.
+
+- `supply.artifacts`: `supply artifacts record DIR` stores a SHA-256 manifest of a build output
+  (audited); each scan reports files changed (high), removed or added (medium) since then.
+  `forget DIR` drops a manifest, `verify` checks now.
+
+`SOURCES.tsv` files (vendored upstream repositories) count as lockfiles: each row is an
+`upstream:<name>@<commit>` dependency, so an upstream update shows in `supply diff` and is
+unapproved until `supply approve`; a row not pinned to a full 40-hex commit fails the scan.
 
 An unreadable lockfile, policy or OSV record makes the scan `failed`, never clean. `supply list` prints
 the inventory, `supply sbom [--out FILE]` writes a CycloneDX 1.5 SBOM (purl, SHA-512/SHA-256

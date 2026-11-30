@@ -9,7 +9,7 @@
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, dsa_rules, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
+use devmoter_security::{artifacts, defense_cli, dsa_rules, home_dir, identity, osv, recovery_dir, server, service_tokens, state_dir, supply, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -46,6 +46,7 @@ fn scan(root: &Path) -> Result<ScanReport, String> {
     scans.extend(adapters::devmoter_rules(&System, &root, &[home.as_str()], adapters::system_listeners()));
     scans.extend(supply::scan(&root, &state_dir(), now_ms()));
     scans.extend(dsa_rules::scan(&state_dir(), now_ms()));
+    scans.push(artifacts::scan(&state_dir()));
     let report = ScanReport {
         version: POSTURE_VERSION,
         agent_version: env!("CARGO_PKG_VERSION").into(),
@@ -109,9 +110,13 @@ fn save_audited(path: &std::path::Path, bytes: &[u8], resource: String, operatio
     Ok(())
 }
 
-const SUPPLY_USAGE: &str = "supply (list | sbom [--out FILE] | diff | approve) [--root DIR] | supply osv (import PATH | status)";
+const SUPPLY_USAGE: &str =
+    "supply (list | sbom [--out FILE] | diff | approve) [--root DIR] | supply osv (import PATH | status) | supply artifacts (record DIR | forget DIR | verify)";
 
 fn supply_cli(args: &[String]) -> Result<(), String> {
+    if args.get(1).map(String::as_str) == Some("artifacts") {
+        return artifacts_cli(args);
+    }
     if args.get(1).map(String::as_str) == Some("osv") {
         let state = state_dir();
         return match (args.get(2).map(String::as_str), args.get(3)) {
@@ -209,6 +214,51 @@ fn supply_cli(args: &[String]) -> Result<(), String> {
         }
         _ => Err(format!("usage: {SUPPLY_USAGE}")),
     }
+}
+
+fn artifacts_cli(args: &[String]) -> Result<(), String> {
+    let state = state_dir();
+    let mut m = artifacts::load(&state)?;
+    let canon = |d: &String| std::fs::canonicalize(d).map(|p| p.display().to_string()).map_err(|e| format!("{d}: {e}"));
+    let (op, result) = match (args.get(2).map(String::as_str), args.get(3)) {
+        (Some("record"), Some(dir)) => {
+            let dir = canon(dir)?;
+            let files = artifacts::hash_dir(std::path::Path::new(&dir))?;
+            let n = files.len();
+            m.dirs.insert(
+                dir.clone(),
+                artifacts::Manifest {
+                    recorded_at_ms: now_ms(),
+                    files,
+                },
+            );
+            ("supply_artifacts_record", (dir, format!("{n} files recorded")))
+        }
+        (Some("forget"), Some(dir)) => {
+            let key = canon(dir).unwrap_or_else(|_| dir.clone());
+            m.dirs.remove(&key).ok_or(format!("{key} has no manifest"))?;
+            ("supply_artifacts_forget", (key, "manifest removed".to_string()))
+        }
+        (Some("verify"), _) => {
+            let r = artifacts::scan(&state);
+            for f in &r.findings {
+                println!("{:?}\t{}", f.severity, f.message);
+            }
+            println!("{:?}{}", r.coverage, r.note.map(|n| format!(": {n}")).unwrap_or_default());
+            return Ok(());
+        }
+        _ => return Err(format!("usage: {SUPPLY_USAGE}")),
+    };
+    std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+    save_audited(
+        &artifacts::path(&state),
+        &serde_json::to_vec_pretty(&m).expect("manifests serialize"),
+        format!("artifacts:{}", result.0),
+        op,
+        result.1.clone(),
+    )?;
+    println!("{}: {}", result.0, result.1);
+    Ok(())
 }
 
 fn posture_json() -> String {
