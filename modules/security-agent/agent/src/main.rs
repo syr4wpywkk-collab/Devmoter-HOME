@@ -131,6 +131,9 @@ fn supply_cli(args: &[String]) -> Result<(), String> {
             Ok(())
         }
         Some("approve") => {
+            if let Some((f, e)) = inv.errors.first() {
+                return Err(format!("{f}: {e}; fix it before approving, or the approved set would miss its dependencies"));
+            }
             let state = state_dir();
             let previous = supply::load_baseline(&state)?;
             let components: std::collections::BTreeSet<String> = inv.components.iter().map(|c| c.key()).collect();
@@ -146,17 +149,18 @@ fn supply_cli(args: &[String]) -> Result<(), String> {
                 components,
             };
             std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
+            // Audited first: an approval that cannot be recorded does not take effect.
+            audit_append(
+                format!("supply:{}", root.display()),
+                "supply_approve",
+                format!("{} dependencies approved (+{added} -{removed})", b.components.len()),
+            )?;
             dsa_core::defense::write_durable(
                 &supply::baseline_path(&state),
                 &serde_json::to_vec_pretty(&b).expect("baseline serializes"),
                 0o600,
             )
             .map_err(|e| format!("supply-baseline.json: {e}"))?;
-            audit_append(
-                format!("supply:{}", root.display()),
-                "supply_approve",
-                format!("{} dependencies approved (+{added} -{removed})", b.components.len()),
-            )?;
             println!("approved {} dependencies (+{added} -{removed})", b.components.len());
             Ok(())
         }
