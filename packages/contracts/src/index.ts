@@ -165,3 +165,36 @@ export interface HomeOverview {
 }
 
 export const HOME_API_PREFIX = "/api/home/v1";
+
+/** "off" keeps HOME open to anyone on loopback (default); "required" needs a Security Agent login. */
+export type HomeAuthMode = "off" | "required";
+
+export interface HomeAuthSession {
+  id: string;
+  user: string;
+  method: string;
+  mfa: boolean;
+  /** This browser's device id was used to sign in. */
+  thisDevice: boolean;
+  issuedAt: string;
+  expiresAt: string;
+  lastSeen: string;
+  state: "active" | "expired" | "revoked";
+  current: boolean;
+}
+
+export interface HomeAuthStatus {
+  mode: HomeAuthMode;
+  agent: "not-connected" | "unreachable" | "connected";
+  /** At least one account exists on the Security Agent. */
+  configured: boolean;
+  session: HomeAuthSession | null;
+  failedLogins24h: number | null;
+}
+
+export interface HomeLoginActivity {
+  at: string;
+  method: string;
+  success: boolean;
+  event: string;
+}
