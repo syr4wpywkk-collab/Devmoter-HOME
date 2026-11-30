@@ -1,5 +1,6 @@
-//! Read-only posture API on loopback. GET/HEAD only, loopback Host headers
-//! only (DNS rebinding), no CORS, small request cap, no request bodies.
+//! Loopback API: read-only posture and countermeasure checks (GET/HEAD), plus
+//! the `/v1/auth/*` identity API, the only routes that accept a small JSON
+//! body. Loopback Host headers only (DNS rebinding), no CORS, small caps.
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{IpAddr, SocketAddr, TcpListener, TcpStream};
@@ -8,6 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const MAX_HEAD: u64 = 8 * 1024;
+const MAX_BODY: usize = 4 * 1024;
 
 pub fn is_loopback_host(host: &str) -> bool {
     let bare = host.strip_prefix('[').and_then(|h| h.strip_suffix(']')).unwrap_or(host);
@@ -76,6 +78,36 @@ pub fn route_with(
     }
 }
 
+pub type AuthFn = Arc<dyn Fn(&crate::identity::AuthRequest) -> Response + Send + Sync>;
+
+/// `/v1/auth/*`: same Host and API-token checks as the rest of the API, then
+/// GET or POST to the identity handler.
+pub fn route_auth(
+    host: Option<&str>,
+    authorization: Option<&str>,
+    token: &str,
+    req: &crate::identity::AuthRequest,
+    auth: &dyn Fn(&crate::identity::AuthRequest) -> Response,
+) -> Response {
+    let json = |status, body: &str| Response {
+        status,
+        body: body.to_string(),
+    };
+    if !host.is_some_and(host_header_ok) {
+        return json(421, r#"{"error":"misdirected-request"}"#);
+    }
+    if !bearer_ok(authorization, token) {
+        return json(401, r#"{"error":"unauthorized"}"#);
+    }
+    if req.method != "GET" && req.method != "POST" {
+        return json(405, r#"{"error":"method-not-allowed"}"#);
+    }
+    auth(&crate::identity::AuthRequest {
+        path: req.path.split('?').next().unwrap_or(""),
+        ..*req
+    })
+}
+
 fn reason(status: u16) -> &'static str {
     match status {
         200 => "OK",
@@ -83,35 +115,76 @@ fn reason(status: u16) -> &'static str {
         403 => "Forbidden",
         404 => "Not Found",
         405 => "Method Not Allowed",
+        413 => "Payload Too Large",
         421 => "Misdirected Request",
+        429 => "Too Many Requests",
+        503 => "Service Unavailable",
         _ => "Bad Request",
     }
 }
 
-fn handle(stream: TcpStream, token: &str, posture: &dyn Fn() -> String, check: &dyn Fn(&str) -> Response) -> std::io::Result<()> {
+fn handle(
+    stream: TcpStream,
+    token: &str,
+    posture: &dyn Fn() -> String,
+    check: &dyn Fn(&str) -> Response,
+    auth: &dyn Fn(&crate::identity::AuthRequest) -> Response,
+) -> std::io::Result<()> {
     stream.set_read_timeout(Some(Duration::from_secs(2)))?;
     stream.set_write_timeout(Some(Duration::from_secs(2)))?;
-    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD));
+    let mut reader = BufReader::new(stream.try_clone()?.take(MAX_HEAD + MAX_BODY as u64));
     let mut request_line = String::new();
     reader.read_line(&mut request_line)?;
     let mut parts = request_line.split_whitespace();
     let (method, path) = (parts.next().unwrap_or("").to_string(), parts.next().unwrap_or("").to_string());
     let mut host = None;
     let mut authorization = None;
+    let mut session = None;
+    let mut length: Option<usize> = None;
+    let mut head = request_line.len();
     loop {
         let mut line = String::new();
         if reader.read_line(&mut line)? == 0 || line == "\r\n" || line == "\n" {
             break;
+        }
+        head += line.len();
+        if head as u64 > MAX_HEAD {
+            return Err(std::io::Error::other("request head too large"));
         }
         if let Some((k, v)) = line.split_once(':') {
             if k.eq_ignore_ascii_case("host") {
                 host = Some(v.trim().to_string());
             } else if k.eq_ignore_ascii_case("authorization") {
                 authorization = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("x-devmoter-session") {
+                session = Some(v.trim().to_string());
+            } else if k.eq_ignore_ascii_case("content-length") {
+                length = Some(v.trim().parse().unwrap_or(usize::MAX));
             }
         }
     }
-    let r = route_with(&method, &path, host.as_deref(), authorization.as_deref(), token, posture, check);
+    let r = if path.starts_with("/v1/auth/") {
+        match length.unwrap_or(0) {
+            n if n > MAX_BODY => Response {
+                status: 413,
+                body: r#"{"error":"payload-too-large"}"#.into(),
+            },
+            n => {
+                let mut buf = vec![0u8; n];
+                reader.read_exact(&mut buf)?;
+                let body = String::from_utf8(buf).unwrap_or_default();
+                let req = crate::identity::AuthRequest {
+                    method: &method,
+                    path: &path,
+                    session: session.as_deref(),
+                    body: &body,
+                };
+                route_auth(host.as_deref(), authorization.as_deref(), token, &req, auth)
+            }
+        }
+    } else {
+        route_with(&method, &path, host.as_deref(), authorization.as_deref(), token, posture, check)
+    };
     let body = if method == "HEAD" { "" } else { r.body.as_str() };
     let mut stream = stream;
     write!(
@@ -153,6 +226,19 @@ pub fn serve(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String
 pub type CheckFn = Arc<dyn Fn(&str) -> Response + Send + Sync>;
 
 pub fn serve_api(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String + Send + Sync>, check: CheckFn) {
+    serve_full(
+        listener,
+        token,
+        posture,
+        check,
+        Arc::new(|_: &crate::identity::AuthRequest| Response {
+            status: 404,
+            body: r#"{"error":"not-found"}"#.into(),
+        }),
+    )
+}
+
+pub fn serve_full(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> String + Send + Sync>, check: CheckFn, auth: AuthFn) {
     let token: Arc<str> = Arc::from(token);
     let active = Arc::new(AtomicUsize::new(0));
     for stream in listener.incoming().flatten() {
@@ -161,9 +247,9 @@ pub fn serve_api(listener: TcpListener, token: &str, posture: Arc<dyn Fn() -> St
             drop(stream);
             continue;
         }
-        let (token, posture, check, slot) = (token.clone(), posture.clone(), check.clone(), active.clone());
+        let (token, posture, check, auth, slot) = (token.clone(), posture.clone(), check.clone(), auth.clone(), active.clone());
         let spawned = std::thread::Builder::new().name("posture-conn".into()).spawn(move || {
-            let _ = handle(stream, &token, posture.as_ref(), check.as_ref());
+            let _ = handle(stream, &token, posture.as_ref(), check.as_ref(), auth.as_ref());
             slot.fetch_sub(1, Ordering::SeqCst);
         });
         if spawned.is_err() {

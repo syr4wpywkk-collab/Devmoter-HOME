@@ -61,10 +61,14 @@ pub struct LoginActivity {
     pub session_id: Option<String>,
 }
 
-#[derive(Debug, Default)]
+/// Serializable so a host can persist it; only token digests are stored.
+#[derive(Debug, Default, Serialize, Deserialize)]
 pub struct SessionRegistry {
+    #[serde(default)]
     sessions: BTreeMap<String, Session>,
+    #[serde(default)]
     by_digest: BTreeMap<String, String>,
+    #[serde(default)]
     activity: Vec<LoginActivity>,
 }
 
@@ -161,7 +165,8 @@ impl SessionRegistry {
         Ok((s, t))
     }
 
-    fn peek(&self, token: &str) -> Option<&Session> {
+    /// The session a token belongs to, without validating or touching it.
+    pub fn peek(&self, token: &str) -> Option<&Session> {
         self.by_digest.get(&crypto::sha256_hex(token.as_bytes())).and_then(|id| self.sessions.get(id))
     }
 
@@ -217,5 +222,39 @@ impl SessionRegistry {
             .iter()
             .filter(|a| !a.success && a.principal == *principal && now.saturating_sub(a.at) <= window_ms)
             .count()
+    }
+
+    /// Records a non-login event (logout, password change) in the activity log.
+    pub fn record(&mut self, principal: Principal, method: AuthMethod, event: &str, session_id: Option<String>, now: u64) {
+        self.activity.push(LoginActivity {
+            at: now,
+            principal,
+            method,
+            success: true,
+            event: event.into(),
+            session_id,
+        });
+    }
+
+    /// Forgets sessions that ended more than `keep_ms` ago and keeps the
+    /// newest `max_activity` activity entries, so a persisted registry stays small.
+    pub fn prune(&mut self, now: u64, keep_ms: u64, max_activity: usize) {
+        let dead: Vec<(String, String)> = self
+            .sessions
+            .values()
+            .filter(|s| {
+                let ended = s.revoked_at.unwrap_or(s.expires_at.min(s.last_seen.saturating_add(s.idle_timeout_ms)));
+                now.saturating_sub(ended) > keep_ms && (s.revoked_at.is_some() || ended <= now)
+            })
+            .map(|s| (s.id.clone(), s.token_digest.clone()))
+            .collect();
+        for (id, digest) in dead {
+            self.sessions.remove(&id);
+            self.by_digest.remove(&digest);
+        }
+        if self.activity.len() > max_activity {
+            let excess = self.activity.len() - max_activity;
+            self.activity.drain(..excess);
+        }
     }
 }

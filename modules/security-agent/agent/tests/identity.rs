@@ -1,0 +1,250 @@
+use devmoter_security::identity::{self, AuthPaths, AuthRequest, IdentityStore};
+use devmoter_security::server::{self, Response};
+use dsa_core::countermeasures::Countermeasure;
+use dsa_core::defense::{ActiveMeasure, DefenseState};
+use dsa_core::model::{Principal, PrincipalKind};
+use serde_json::Value;
+use std::path::PathBuf;
+
+const PW: &str = "correct horse battery";
+
+struct Env {
+    dir: PathBuf,
+    store: PathBuf,
+    defense: PathBuf,
+}
+
+impl Env {
+    fn new(name: &str) -> Self {
+        let dir = std::env::temp_dir().join(format!("dsa-id-{name}-{}", dsa_core::crypto::random_id("t").unwrap()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = dir.join("identity.json");
+        let mut s = IdentityStore::default();
+        s.set_password("owner", PW, 1).unwrap();
+        s.save(&store, 1).unwrap();
+        Env {
+            defense: dir.join("defense.json"),
+            store,
+            dir,
+        }
+    }
+
+    fn call(&self, method: &str, path: &str, session: Option<&str>, body: &str, now: u64) -> (u16, Value) {
+        let paths = AuthPaths {
+            store: &self.store,
+            defense: &self.defense,
+            audit: None,
+        };
+        let r: Response = identity::handle(&paths, &AuthRequest { method, path, session, body }, now);
+        (r.status, serde_json::from_str(&r.body).unwrap())
+    }
+
+    fn login(&self, password: &str, now: u64) -> (u16, Value) {
+        self.call(
+            "POST",
+            "/v1/auth/login",
+            None,
+            &serde_json::json!({ "user": "owner", "password": password, "device": "dev-abcdef12" }).to_string(),
+            now,
+        )
+    }
+}
+
+impl Drop for Env {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.dir);
+    }
+}
+
+#[test]
+fn login_session_logout_and_no_secrets_on_disk() {
+    let e = Env::new("flow");
+    assert_eq!(e.call("GET", "/v1/auth/status", None, "", 2).1["configured"], true);
+    let (status, body) = e.login(PW, 10);
+    assert_eq!(status, 200, "{body}");
+    let token = body["token"].as_str().unwrap().to_string();
+    let (s, me) = e.call("GET", "/v1/auth/session", Some(&token), "", 20);
+    assert_eq!(s, 200);
+    assert_eq!(me["session"]["user"], "owner");
+    assert_eq!(me["session"]["current"], true);
+    let disk = std::fs::read_to_string(&e.store).unwrap();
+    assert!(!disk.contains(&token), "token stored in clear");
+    assert!(!disk.contains(PW), "password stored in clear");
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        assert_eq!(std::fs::metadata(&e.store).unwrap().permissions().mode() & 0o777, 0o600);
+    }
+    let (_, act) = e.call("GET", "/v1/auth/activity", Some(&token), "", 30);
+    assert!(!act.to_string().contains(PW) && !act.to_string().contains(&token));
+    assert_eq!(e.call("POST", "/v1/auth/logout", Some(&token), "", 40).0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 50).0, 401);
+    assert_eq!(e.call("GET", "/v1/auth/session", None, "", 50).0, 401);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some("dsasess_bogus"), "", 50).0, 401);
+}
+
+#[test]
+fn wrong_passwords_lock_the_account_and_unknown_users_look_the_same() {
+    let e = Env::new("lock");
+    assert_eq!(e.login("wrong password!!", 10).0, 401);
+    let unknown = e.call("POST", "/v1/auth/login", None, r#"{"user":"nobody","password":"whatever-123"}"#, 10);
+    assert_eq!(unknown.0, 401);
+    assert_eq!(unknown.1["error"], "invalid-credentials");
+    for i in 0..4 {
+        assert_eq!(e.login("wrong password!!", 20 + i).0, 401);
+    }
+    let locked = e.login(PW, 30);
+    assert_eq!(locked.0, 429, "the right password is refused while locked");
+    assert_eq!(locked.1["retry_after_ms"], 10 + identity::LOCKOUT_WINDOW_MS - 30);
+    assert_eq!(e.login(PW, 30 + identity::LOCKOUT_WINDOW_MS + 1000).0, 200);
+    assert_eq!(e.call("POST", "/v1/auth/login", None, "{bad", 40).0, 400);
+    assert_eq!(e.call("POST", "/v1/auth/login", None, r#"{"user":"../x","password":"p"}"#, 40).0, 400);
+    assert_eq!(e.call("GET", "/v1/auth/login", None, "", 40).0, 405);
+}
+
+#[test]
+fn lockout_survives_other_accounts_activity_and_idle_time_is_saved() {
+    let e = Env::new("evict");
+    for i in 0..5 {
+        assert_eq!(e.login("wrong password!!", 10 + i).0, 401);
+    }
+    let mut s = IdentityStore::load(&e.store).unwrap();
+    for i in 0..1500 {
+        s.registry.record(
+            Principal::new(PrincipalKind::User, format!("u{i}")),
+            dsa_core::identity::AuthMethod::Password,
+            "login_failed",
+            None,
+            20,
+        );
+    }
+    s.save(&e.store, 20).unwrap();
+    assert_eq!(e.login(PW, 30).0, 429);
+
+    let e = Env::new("idle");
+    let token = e.login(PW, 0).1["token"].as_str().unwrap().to_string();
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000).0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&token), "", 59_000 + 29 * 60_000).0, 200);
+}
+
+#[test]
+fn sessions_are_listed_and_revoked_per_user() {
+    let e = Env::new("revoke");
+    let a = e.login(PW, 10).1["token"].as_str().unwrap().to_string();
+    let b = e.login(PW, 11).1["token"].as_str().unwrap().to_string();
+    let (_, list) = e.call("GET", "/v1/auth/sessions", Some(&a), "", 12);
+    let sessions = list["sessions"].as_array().unwrap();
+    assert_eq!(sessions.len(), 2);
+    let other = sessions.iter().find(|s| s["current"] == false).unwrap()["id"].as_str().unwrap().to_string();
+    assert_eq!(
+        e.call("POST", "/v1/auth/revoke", Some(&a), &format!(r#"{{"id":"{other}"}}"#), 13).1["revoked"],
+        1
+    );
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&b), "", 14).0, 401);
+    assert_eq!(e.call("POST", "/v1/auth/revoke", Some(&a), r#"{"id":"ses_unknown"}"#, 15).0, 404);
+    let c = e.login(PW, 16).1["token"].as_str().unwrap().to_string();
+    assert_eq!(
+        e.call("POST", "/v1/auth/revoke", Some(&a), r#"{"all":true,"keep_current":true}"#, 17).1["revoked"],
+        1
+    );
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&c), "", 18).0, 401);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&a), "", 18).0, 200);
+    assert_eq!(e.call("POST", "/v1/auth/revoke", Some(&a), r#"{"all":true}"#, 19).1["revoked"], 1);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&a), "", 20).0, 401);
+}
+
+#[test]
+fn countermeasures_and_corrupt_state_fail_closed() {
+    let e = Env::new("defense");
+    let token = e.login(PW, 10).1["token"].as_str().unwrap().to_string();
+    let mut st = DefenseState::default();
+    st.active.push(ActiveMeasure {
+        id: "cm-1".into(),
+        measure: Countermeasure::RevokeSession,
+        target: Some(Principal::new(PrincipalKind::User, "owner")),
+        incident_id: "inc-1".into(),
+        requested_by: Principal::new(PrincipalKind::User, "admin"),
+        approved_by: None,
+        emergency: false,
+        applied_at: 1,
+        reason: "test".into(),
+    });
+    std::fs::write(&e.defense, serde_json::to_vec(&st).unwrap()).unwrap();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&token), "", 20).0,
+        401,
+        "an active measure ends the session"
+    );
+    assert_eq!(e.login(PW, 21).0, 403);
+    std::fs::remove_file(&e.defense).unwrap();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&token), "", 22).0,
+        401,
+        "lifting the measure does not revive the token"
+    );
+    let fresh = e.login(PW, 22).1["token"].as_str().unwrap().to_string();
+    std::fs::write(&e.defense, b"{corrupt").unwrap();
+    assert_eq!(e.login(PW, 23).0, 503, "unreadable defense state refuses logins");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&fresh), "", 23).0, 503);
+    std::fs::remove_file(&e.defense).unwrap();
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&fresh), "", 24).0,
+        200,
+        "a repaired file restores the session"
+    );
+    std::fs::write(&e.store, b"{corrupt").unwrap();
+    assert_eq!(e.login(PW, 25).0, 503);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&fresh), "", 25).0, 503);
+}
+
+#[test]
+fn auth_api_needs_the_api_token_and_accepts_bodies_over_tcp() {
+    use std::io::{Read, Write};
+    let e = Env::new("tcp");
+    let l = server::bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let addr = l.local_addr().unwrap();
+    let api = "a".repeat(32);
+    let (store, defense) = (e.store.clone(), e.defense.clone());
+    let t = api.clone();
+    std::thread::spawn(move || {
+        server::serve_full(
+            l,
+            &t,
+            std::sync::Arc::new(|| "{}".to_string()),
+            std::sync::Arc::new(|_: &str| Response {
+                status: 404,
+                body: "{}".into(),
+            }),
+            std::sync::Arc::new(move |r: &AuthRequest| {
+                let paths = AuthPaths {
+                    store: &store,
+                    defense: &defense,
+                    audit: None,
+                };
+                identity::handle(&paths, r, dsa_core::crypto::now_ms())
+            }),
+        )
+    });
+    let send = |auth: &str, body: &str| {
+        let mut s = std::net::TcpStream::connect(addr).unwrap();
+        write!(
+            s,
+            "POST /v1/auth/login HTTP/1.1\r\nHost: 127.0.0.1:{}\r\nAuthorization: Bearer {auth}\r\nContent-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            addr.port(),
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        out
+    };
+    let body = format!(r#"{{"user":"owner","password":"{PW}"}}"#);
+    assert!(send("wrong", &body).starts_with("HTTP/1.1 401"));
+    let ok = send(&api, &body);
+    assert!(ok.starts_with("HTTP/1.1 200"), "{ok}");
+    assert!(ok.contains("dsasess_"));
+    let big = "x".repeat(5000);
+    assert!(send(&api, &big).starts_with("HTTP/1.1 413"));
+    let posture = server::route("POST", "/v1/posture", Some("127.0.0.1"), Some(&format!("Bearer {api}")), &api, &|| "{}".into());
+    assert_eq!(posture.status, 405, "only /v1/auth accepts POST");
+}

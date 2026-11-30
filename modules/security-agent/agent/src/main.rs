@@ -1,13 +1,14 @@
 //! `devmoter-security`: Security Agent runtime.
 //!   scan [--root DIR]            run local scanners, store the posture report
-//!   serve [--host H] [--port N]  read-only posture API on loopback (default 127.0.0.1:8795)
+//!   serve [--host H] [--port N]  posture, check and auth API on loopback (default 127.0.0.1:8795)
 //!   status                       print the posture as JSON
 //!   vault ...                    local encrypted Vault (see `vault help`)
+//!   identity ...                 owner accounts, sessions and login activity
 //!   incident ... / counter ...   Incident Controller and countermeasures
 
 use devmoter_security::adapters::{self, System};
 use devmoter_security::posture::{self, ScanReport, POSTURE_VERSION};
-use devmoter_security::{defense_cli, home_dir, recovery_dir, server, state_dir, vault_cli};
+use devmoter_security::{defense_cli, home_dir, identity, recovery_dir, server, state_dir, vault_cli};
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
 use dsa_core::detection::Coverage;
@@ -98,15 +99,25 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let listener = server::bind(addr)?;
             let token = server::ensure_token(&state_dir()).map_err(|e| format!("api token: {e}"))?;
             eprintln!(
-                "Security Agent posture API on http://{addr} (read-only posture and /v1/check; token in {})",
+                "Security Agent posture API on http://{addr} (posture, /v1/check and /v1/auth; token in {})",
                 state_dir().join("api-token").display()
             );
             let defense = defense_cli::defense_path();
-            server::serve_api(
+            let auth_defense = defense.clone();
+            let (store, audit) = (identity::store_path(), state_dir().join("audit"));
+            server::serve_full(
                 listener,
                 &token,
                 std::sync::Arc::new(posture_json),
                 std::sync::Arc::new(move |q: &str| server::check_from(&defense, q)),
+                std::sync::Arc::new(move |r: &identity::AuthRequest| {
+                    let paths = identity::AuthPaths {
+                        store: &store,
+                        defense: &auth_defense,
+                        audit: Some(&audit),
+                    };
+                    identity::handle(&paths, r, dsa_core::crypto::now_ms())
+                }),
             );
             Ok(())
         }
@@ -115,11 +126,13 @@ fn run(args: Vec<String>) -> Result<(), String> {
             Ok(())
         }
         Some("vault") => vault_cli::run(&args),
+        Some("identity") => identity::cli(&args),
         Some("incident") => defense_cli::incident(&args),
         Some("counter") => defense_cli::counter(&args),
         _ => Err(format!(
-            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {}",
+            "usage: devmoter-security scan [--root DIR] | serve [--host 127.0.0.1] [--port 8795] | status | {} | {} | {}",
             vault_cli::USAGE,
+            identity::USAGE,
             defense_cli::USAGE
         )),
     }

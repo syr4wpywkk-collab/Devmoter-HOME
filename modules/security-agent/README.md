@@ -8,7 +8,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 | Path | What |
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
-| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture and `/v1/check` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter` |
+| `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (loopback posture, `/v1/check` and `/v1/auth` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter`, `identity` |
 | `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore`, `restore test` (restores into a fresh dir under the state dir and records the result for `doctor`) |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
@@ -82,8 +82,25 @@ on the `serve` port, with the same bearer token as `/v1/posture`, answers 200 (a
 with `counter apply` takes effect without a restart. Node callers use
 `@devmoter/security-contracts/defense-client`, which is opt-in (`DEVMOTER_SECURITY_AGENT_URL`,
 `DEVMOTER_SECURITY_AGENT_TOKEN` or `_TOKEN_FILE`) and, once configured, denies everything except
-reads when the agent cannot be reached. FAST and BASE are not wired to it yet.
+reads when the agent cannot be reached. BASE (`service:base`) and FAST (`agent:fast-codex`) ask it
+before running queries and Codex tools.
+
+## Login and sessions
+`devmoter-security identity init --user U` creates a local account (Argon2id hash, password read
+from the terminal or `DEVMOTER_IDENTITY_PASSWORD_FILE`); `passwd` changes it and ends that user's
+sessions; `users`, `sessions`, `revoke (--id ID | --user U --all)` and `activity` manage the rest.
+State is `identity.json` (mode 0600) and holds only password hashes and session-token digests.
+
+The `serve` port also answers `/v1/auth/*`, always behind the API bearer token:
+`POST login` (`{"user","password","device"?}`, returns the session token once), `GET status`,
+`GET session`, `POST logout`, `GET sessions`, `POST revoke` (`{"id"}` or `{"all":true,"keep_current"?}`)
+and `GET activity`. The session token goes in `X-DevMoter-Session`. Five wrong passwords within
+15 minutes lock the account (429); unknown users get the same answer and cost as wrong passwords;
+an active countermeasure on `user:U` refuses logins (403) and revokes its sessions for good; an
+unreadable `defense.json` refuses logins and sessions (503) until it is repaired; an unreadable
+`identity.json` refuses everything (503). Bodies are capped at 4 KiB. Login activity never records
+passwords or tokens.
 
 ## Not done yet (later phases)
-HOME login (Better Auth / SimpleWebAuthn), Secret Broker wiring into callers, sandbox executors, FAST/BASE/Devv-Agent wiring,
+HOME login UI, passkeys / WebAuthn and MFA, Secret Broker wiring into callers, sandbox executors, FAST/BASE/Devv-Agent wiring,
 BYOK AI Security Auditor.

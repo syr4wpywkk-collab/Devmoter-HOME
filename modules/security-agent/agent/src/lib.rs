@@ -4,6 +4,7 @@
 
 pub mod adapters;
 pub mod defense_cli;
+pub mod identity;
 pub mod posture;
 pub mod server;
 pub mod vault_cli;
