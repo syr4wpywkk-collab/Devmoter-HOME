@@ -483,7 +483,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
       const value = secretText(input.value, 3000);
       const category = typeof input.category === "string" && CATEGORIES.has(input.category) ? input.category : undefined;
       const expires = input.expiresAt === undefined || input.expiresAt === null ? null : typeof input.expiresAt === "number" && Number.isInteger(input.expiresAt) && input.expiresAt > 0 && input.expiresAt <= MAX_DATE_MS ? input.expiresAt : undefined;
-      if (!name || name.length > 100 || /\p{Cc}/u.test(name) || !value || !category || expires === undefined) return sendJson(res, 400, { error: "invalid-request" });
+      if (!name || [...name].length > 100 || /\p{Cc}/u.test(name) || !value || !category || expires === undefined) return sendJson(res, 400, { error: "invalid-request" });
       const body = JSON.stringify({ name, category, value, expires_at: expires });
       return relay(res, await agent("POST", "/v1/vault/secrets", token, body, false, device), (b) => ({ id: str(b.id, 80) }));
     }

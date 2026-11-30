@@ -294,7 +294,7 @@ pub fn handle(
             let Some(name) = body["name"]
                 .as_str()
                 .map(str::trim)
-                .filter(|n| !n.is_empty() && n.len() <= MAX_NAME && !n.chars().any(char::is_control))
+                .filter(|n| !n.is_empty() && n.chars().count() <= MAX_NAME && !n.chars().any(char::is_control))
             else {
                 return bad("name must be 1-100 characters");
             };
