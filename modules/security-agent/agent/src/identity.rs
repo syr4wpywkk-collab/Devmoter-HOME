@@ -7,156 +7,18 @@
 use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
-use dsa_core::defense::{write_durable, DefendedOp, DefenseState};
-use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry};
+use dsa_core::defense::{DefendedOp, DefenseState};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy};
 use dsa_core::{totp, Principal};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::{Mutex, OnceLock};
+use std::sync::OnceLock;
 
-pub const MIN_PASSWORD: usize = 12;
-pub const MAX_PASSWORD: usize = 1024;
-pub const LOCKOUT_FAILURES: usize = 5;
-pub const LOCKOUT_WINDOW_MS: u64 = 15 * 60 * 1000;
-const DAY_MS: u64 = 24 * 60 * 60 * 1000;
-const KEEP_ENDED_MS: u64 = 30 * DAY_MS;
-const MAX_ACTIVITY: usize = 1000;
-
-#[derive(Debug, Serialize, Deserialize)]
-pub struct UserRecord {
-    pub password: String,
-    pub created_at: u64,
-    pub password_changed_at: u64,
-    /// Confirmed second factor: sign-in then needs a code as well as the password.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub totp: Option<Totp>,
-    /// Enrolled with `identity mfa enroll` but not yet confirmed with a code.
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub totp_pending: Option<Totp>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct Totp {
-    /// Base32 RFC 6238 secret. `identity.json` is mode 0600, like the password hashes beside it.
-    pub secret: String,
-    pub enrolled_at: u64,
-    /// Last step a code was accepted for; codes at or before it are refused (no replay).
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub last_step: Option<u64>,
-}
-
-#[derive(Debug, Default, Serialize, Deserialize)]
-pub struct IdentityStore {
-    #[serde(default)]
-    pub users: BTreeMap<String, UserRecord>,
-    #[serde(default)]
-    pub registry: SessionRegistry,
-    /// Recent failed-login times per user name, kept apart from the capped activity log
-    /// so other accounts' activity cannot push them out.
-    #[serde(default)]
-    pub failures: BTreeMap<String, Vec<u64>>,
-}
-
-pub fn valid_user(name: &str) -> bool {
-    (1..=64).contains(&name.len()) && name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
-}
-
-fn valid_device(id: &str) -> bool {
-    (8..=64).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-".contains(&b))
-}
-
-pub fn user_principal(name: &str) -> Principal {
-    Principal::user(name)
-}
-
-impl IdentityStore {
-    /// A missing file is an empty store; an unreadable one is an error, so
-    /// callers refuse logins and treat every session as invalid.
-    pub fn load(path: &Path) -> Result<Self, String> {
-        match std::fs::read(path) {
-            Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("identity store is corrupt: {e}")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(Self::default()),
-            Err(e) => Err(format!("identity store unreadable: {e}")),
-        }
-    }
-
-    pub fn save(&mut self, path: &Path, now: u64) -> Result<(), String> {
-        self.registry.prune(now, KEEP_ENDED_MS, MAX_ACTIVITY);
-        self.failures.retain(|_, v| {
-            v.retain(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS);
-            !v.is_empty()
-        });
-        let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
-        write_durable(path, &bytes, 0o600).map_err(|e| format!("identity store write failed: {e}"))
-    }
-
-    fn note_failure(&mut self, user: &str, now: u64) {
-        let v = self.failures.entry(user.into()).or_default();
-        v.push(now);
-        v.retain(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS);
-        let extra = v.len().saturating_sub(LOCKOUT_FAILURES);
-        v.drain(..extra);
-    }
-
-    /// When the account unlocks, if it is locked now.
-    pub fn locked_until(&self, user: &str, now: u64) -> Option<u64> {
-        let recent: Vec<u64> = self
-            .failures
-            .get(user)?
-            .iter()
-            .copied()
-            .filter(|t| now.saturating_sub(*t) < LOCKOUT_WINDOW_MS)
-            .collect();
-        (recent.len() >= LOCKOUT_FAILURES).then(|| recent[recent.len() - LOCKOUT_FAILURES] + LOCKOUT_WINDOW_MS)
-    }
-
-    pub fn set_password(&mut self, user: &str, password: &str, now: u64) -> Result<(), String> {
-        if !valid_user(user) {
-            return Err("user names are 1-64 of A-Z a-z 0-9 . _ -".into());
-        }
-        let n = password.chars().count();
-        if n < MIN_PASSWORD || password.len() > MAX_PASSWORD {
-            return Err(format!("passwords are {MIN_PASSWORD} to {MAX_PASSWORD} characters"));
-        }
-        let phc = password_hash(password.as_bytes())?;
-        let u = self.users.entry(user.into()).or_insert_with(|| UserRecord {
-            password: String::new(),
-            created_at: now,
-            password_changed_at: now,
-            totp: None,
-            totp_pending: None,
-        });
-        u.password = phc;
-        u.password_changed_at = now;
-        Ok(())
-    }
-}
+pub use dsa_core::accounts::*;
 
 fn dummy_phc() -> &'static str {
     static PHC: OnceLock<String> = OnceLock::new();
     PHC.get_or_init(|| password_hash(b"devmoter-dummy-password").unwrap_or_default())
-}
-
-pub struct StoreLock {
-    _thread: std::sync::MutexGuard<'static, ()>,
-    _file: Option<std::fs::File>,
-}
-
-/// Serialises read-modify-write of the store between API threads and with
-/// the `identity` CLI in another process (`<store>.lock`, an OS file lock).
-fn lock(store: &Path) -> StoreLock {
-    static LOCK: Mutex<()> = Mutex::new(());
-    let thread = LOCK.lock().unwrap_or_else(|e| e.into_inner());
-    let file = store
-        .parent()
-        .filter(|d| d.is_dir())
-        .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(store.with_extension("lock")).ok());
-    if let Some(f) = &file {
-        let _ = f.lock();
-    }
-    StoreLock { _thread: thread, _file: file }
 }
 
 #[derive(Clone, Copy)]

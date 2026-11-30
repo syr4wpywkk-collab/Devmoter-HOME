@@ -4,6 +4,7 @@
 //! this crate calls an AI model or the network: decisions here must keep working
 //! when the Intelligence Layer, HOME, BASE or Docker are down.
 
+pub mod accounts;
 pub mod audit;
 pub mod authz;
 pub mod countermeasures;
