@@ -411,6 +411,8 @@ fn cli_enrolls_and_confirms_a_second_factor() {
     assert!(run(&["devices", "--user", "owner"]).0);
     let (ok, out) = run(&["devices", "remove", "--user", "owner", "--all"]);
     assert!(ok && out.contains("removed 0 trusted device(s)"), "{out}");
+    let (ok, out) = run(&["devices", "--user", "owner", "remove", "--all"]);
+    assert!(ok && out.contains("removed 0 trusted device(s)"), "flags first, as in the usage: {out}");
     assert!(!run(&["devices", "remove", "--user", "owner", "--id", "tdv_missing"]).0);
     assert!(run(&["mfa", "disable", "--user", "owner"]).0);
     assert!(run(&["users"]).1.contains("mfa off"));
@@ -474,6 +476,15 @@ fn trusted_devices_skip_the_code_until_removed_or_expired() {
         "mfa-required"
     );
 
+    let no_device = e.call(
+        "POST",
+        "/v1/auth/login",
+        None,
+        &serde_json::json!({ "user": "owner", "password": PW, "code": totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(at) + 1), "remember_device": true }).to_string(),
+        at + 30_000,
+    );
+    assert_eq!(no_device.0, 200);
+    assert!(no_device.1.get("device_token").is_none(), "a browser without a device id is not remembered");
     let (status, list) = e.call("GET", "/v1/auth/devices", Some(&session), "", at);
     assert_eq!(status, 200);
     let devices = list["devices"].as_array().unwrap();
@@ -494,10 +505,25 @@ fn trusted_devices_skip_the_code_until_removed_or_expired() {
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&session), "", at).0, 401);
     assert_eq!(login(serde_json::json!({ "device_token": dt }), PW, at).1["error"], "mfa-required");
 
+    std::fs::write(&e.defense, "not json").unwrap();
+    let code = totp::code(&totp::base32_decode(&secret).unwrap(), totp::step_at(at) + 2);
+    let refused = login(serde_json::json!({ "code": code, "remember_device": true }), PW, at + 60_000);
+    assert_eq!(refused.0, 503);
+    assert!(
+        IdentityStore::load(&e.store).unwrap().users["owner"].trusted_devices.is_empty(),
+        "a refused sign-in remembers nothing"
+    );
+    std::fs::remove_file(&e.defense).unwrap();
+
     let mut s = IdentityStore::load(&e.store).unwrap();
     s.users.get_mut("owner").unwrap().trust_device(None, at).unwrap();
     s.set_password("owner", "another long password", at).unwrap();
     assert!(s.users["owner"].trusted_devices.is_empty(), "a new password forgets remembered browsers");
+    let u = s.users.get_mut("owner").unwrap();
+    u.trust_device(Some("dev-abcdef12"), at).unwrap();
+    u.trust_device(Some("dev-abcdef12"), at + 1).unwrap();
+    u.trust_device(Some("dev-other999"), at + 2).unwrap();
+    assert_eq!(u.trusted_devices.len(), 2, "one entry per browser");
 }
 
 #[test]

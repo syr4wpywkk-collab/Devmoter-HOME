@@ -60,7 +60,9 @@ impl UserRecord {
             created_at: now,
             expires_at: now + TRUSTED_DEVICE_MS,
         };
-        self.trusted_devices.retain(|t| t.expires_at > now);
+        // One entry per browser, so removing it ends exactly the sessions it opened.
+        self.trusted_devices
+            .retain(|t| t.expires_at > now && (device_id.is_none() || t.device_id.as_deref() != device_id));
         self.trusted_devices.push(d.clone());
         let extra = self.trusted_devices.len().saturating_sub(MAX_TRUSTED_DEVICES);
         self.trusted_devices.drain(..extra);

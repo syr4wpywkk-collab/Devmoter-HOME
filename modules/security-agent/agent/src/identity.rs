@@ -197,13 +197,13 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
         return err(401, "invalid-credentials");
     }
     let mut method = AuthMethod::Password;
-    let mut device_token = None;
+    let mut remember = false;
     let mfa = match store.users.get(user).and_then(|u| u.totp.as_ref()) {
         None => false,
         Some(t) => {
-            let remembered = body["device_token"].as_str().and_then(|tok| {
+            let remembered = body["device_token"].as_str().zip(device).and_then(|(tok, dev)| {
                 let u = &store.users[user];
-                u.trusted(tok, now).filter(|d| d.device_id.is_none() || d.device_id.as_deref() == device)
+                u.trusted(tok, now).filter(|d| d.device_id.as_deref() == Some(dev))
             });
             let code = body["code"].as_str();
             if code.is_none() && remembered.is_some() {
@@ -211,7 +211,7 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
             }
             let Some(code) = code.filter(|_| method != AuthMethod::TrustedDevice) else {
                 if method == AuthMethod::TrustedDevice {
-                    return finish_login(paths, store, &who, method, true, device, None, now);
+                    return finish_login(paths, store, &who, method, true, device, false, now);
                 }
                 audit(paths, &who, "login", "session", Outcome::Deny, "mfa_required");
                 return err(401, "mfa-required");
@@ -223,20 +223,15 @@ fn login(paths: &AuthPaths, store: &mut IdentityStore, body: &Value, now: u64) -
                 audit(paths, &who, "login", "session", Outcome::Deny, "invalid_code");
                 return err(401, "invalid-code");
             };
-            let u = store.users.get_mut(user).expect("verified above");
-            if let Some(t) = u.totp.as_mut() {
+            if let Some(t) = store.users.get_mut(user).and_then(|u| u.totp.as_mut()) {
                 t.last_step = Some(step);
             }
-            if body["remember_device"].as_bool() == Some(true) {
-                match u.trust_device(device, now) {
-                    Ok((_, tok)) => device_token = Some(tok),
-                    Err(_) => return err(503, "identity-unavailable"),
-                }
-            }
+            // Only a browser with a device id can be remembered: the token is bound to it.
+            remember = device.is_some() && body["remember_device"].as_bool() == Some(true);
             true
         }
     };
-    finish_login(paths, store, &who, method, mfa, device, device_token, now)
+    finish_login(paths, store, &who, method, mfa, device, remember, now)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -247,7 +242,7 @@ fn finish_login(
     method: AuthMethod,
     mfa: bool,
     device: Option<&str>,
-    device_token: Option<String>,
+    remember: bool,
     now: u64,
 ) -> Response {
     let who = who.clone();
@@ -261,6 +256,13 @@ fn finish_login(
         let _ = store.save(paths.store, now);
         audit(paths, &who, "login", "session", Outcome::Deny, "blocked_by_countermeasure");
         return err(403, "blocked_by_security_agent");
+    }
+    let mut device_token = None;
+    if let (true, Some(u)) = (remember, store.users.get_mut(&who.id)) {
+        match u.trust_device(device, now) {
+            Ok((_, tok)) => device_token = Some(tok),
+            Err(_) => return err(503, "identity-unavailable"),
+        }
     }
     let (session, token) = match store
         .registry
@@ -390,7 +392,7 @@ fn revoke_trusted_sessions(store: &mut IdentityStore, who: &Principal, removed: 
         .registry
         .sessions()
         .filter(|s| &s.principal == who && s.method == AuthMethod::TrustedDevice && s.revoked_at.is_none())
-        .filter(|s| removed.iter().any(|d| d.device_id.is_none() || d.device_id == s.device_id))
+        .filter(|s| s.device_id.is_some() && removed.iter().any(|d| d.device_id == s.device_id))
         .map(|s| s.id.clone())
         .collect();
     ids.iter().filter(|id| store.registry.revoke(id, now)).count()
@@ -457,7 +459,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
     let mut guard = Some(lock(&path));
     let now = dsa_core::crypto::now_ms();
     let mut store = IdentityStore::load(&path)?;
-    let read_only = matches!(sub, Some("users" | "sessions" | "activity")) || (sub == Some("devices") && args.get(2).is_none_or(|a| a.starts_with("--")));
+    let read_only = matches!(sub, Some("users" | "sessions" | "activity")) || (sub == Some("devices") && !args.iter().any(|a| a == "remove"));
     if read_only {
         // Read-only: release before printing, so a stalled pager cannot hold up the API.
         guard.take();
@@ -542,7 +544,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             let user = user.ok_or("--user is required")?;
             let who = user_principal(&user);
             let u = store.users.get_mut(&user).ok_or(format!("no user {user}"))?;
-            if args.get(2).map(String::as_str) == Some("remove") {
+            if args.iter().any(|a| a == "remove") {
                 let removed = match (flag(args, "--id"), args.iter().any(|a| a == "--all")) {
                     (Some(id), _) => {
                         let i = u.trusted_devices.iter().position(|d| d.id == id).ok_or(format!("no trusted device {id}"))?;
@@ -602,7 +604,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     };
                     t.last_step = Some(step);
                     u.totp = Some(t);
-                    u.trusted_devices.clear();
+                    let removed = std::mem::take(&mut u.trusted_devices);
                     // Sessions signed in with the password alone end; the next sign-in needs a code.
                     let ids: Vec<String> = store
                         .registry
@@ -613,6 +615,7 @@ pub fn cli(args: &[String]) -> Result<(), String> {
                     for id in &ids {
                         store.registry.revoke(id, now);
                     }
+                    revoke_trusted_sessions(&mut store, &who, &removed, now);
                     store.registry.record(who.clone(), AuthMethod::Mfa, "mfa_enabled", None, now);
                     store.save(&path, now)?;
                     audit(&paths, &who, "mfa_confirm", "account", Outcome::Allow, &format!("revoked={}", ids.len()));
