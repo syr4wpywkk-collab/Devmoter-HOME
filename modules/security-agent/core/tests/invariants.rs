@@ -354,6 +354,8 @@ fn inv4_secret_broker_scopes_use() {
     let holder = Principal::agent("devv");
     let mut lease = BrokerLease {
         id: "lease1".into(),
+        delivery: Delivery::Proxy,
+        inject: Inject::Bearer,
         secret_id: "openai".into(),
         holder: holder.clone(),
         purpose: "chat".into(),

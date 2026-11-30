@@ -81,6 +81,13 @@ impl Destination {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BrokerLease {
     pub id: String,
+    /// How the holder gets to use the value. Leases written before this field existed read
+    /// as `Proxy`, so they lose plaintext delivery rather than gain it.
+    #[serde(default)]
+    pub delivery: Delivery,
+    /// Where the Agent puts the value on a proxied request.
+    #[serde(default)]
+    pub inject: Inject,
     pub secret_id: String,
     pub holder: Principal,
     pub purpose: String,
@@ -91,6 +98,48 @@ pub struct BrokerLease {
     pub uses: u32,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub revoked_at: Option<u64>,
+}
+
+/// `Proxy`: the Agent makes the request itself and the holder never sees the value.
+/// `Value`: the holder receives the plaintext (for a child process environment, say);
+/// a human has to ask for it explicitly when granting the lease.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Delivery {
+    #[default]
+    Proxy,
+    Value,
+}
+
+/// A fixed set of header shapes: the holder cannot steer the value into a header,
+/// query string or body of its choosing.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Inject {
+    /// `Authorization: Bearer <value>`
+    #[default]
+    Bearer,
+    /// `x-api-key: <value>` (Anthropic)
+    XApiKey,
+    /// `x-goog-api-key: <value>` (Gemini)
+    XGoogApiKey,
+}
+
+impl Inject {
+    pub fn header(self) -> &'static str {
+        match self {
+            Inject::Bearer => "authorization",
+            Inject::XApiKey => "x-api-key",
+            Inject::XGoogApiKey => "x-goog-api-key",
+        }
+    }
+
+    pub fn header_value(self, value: &str) -> String {
+        match self {
+            Inject::Bearer => format!("Bearer {value}"),
+            _ => value.to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
