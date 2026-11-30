@@ -337,3 +337,165 @@ fn account_reset_needs_the_recovery_key_and_ends_every_session() {
     assert!(log.contains("account.reset") && !log.contains("brand new") && !log.contains(&shown));
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = state();
+    let good = dir.join("good");
+    std::fs::write(&good, extract_key(&run(&dir, &["key", "init"], None))).unwrap();
+    let data = dir.join("data");
+    std::fs::create_dir_all(&data).unwrap();
+    let db = dir.join("app.db");
+    std::fs::write(&db, "sqlite").unwrap();
+    let stub = dir.join("bin");
+    std::fs::create_dir_all(&stub).unwrap();
+    let log = dir.join("rustic.log");
+    let stub_tool = |name: &str, body: &str| {
+        let p = stub.join(name);
+        std::fs::write(&p, format!("#!/bin/sh\nPATH=/usr/bin:/bin\n{body}\n")).unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    };
+    stub_tool(
+        "rustic",
+        &format!(
+            "echo \"$@\" >> '{0}'; for a; do [ -d \"$a\" ] && ls \"$a\" >> '{0}'; done; exit 0",
+            log.display()
+        ),
+    );
+    stub_tool("sqlite3", "out=$(echo \"$2\" | sed \"s/^.backup '//; s/'$//\"); echo dump > \"$out\"");
+    let xdg = dir.join("config");
+    let cli = |args: &[&str], key: Option<&Path>| {
+        let mut c = Command::new(bin());
+        c.args(args)
+            .env_clear()
+            .env("DEVMOTER_RECOVERY_DIR", &dir)
+            .env("DEVMOTER_DATA_DIR", &data)
+            .env("DEVMOTER_SECURITY_DIR", dir.join("no-sec"))
+            .env("XDG_CONFIG_HOME", &xdg)
+            .env("PATH", &stub);
+        if let Some(k) = key {
+            c.env("DEVMOTER_RECOVERY_KEY_FILE", k);
+        }
+        c.output().unwrap()
+    };
+    let logged = || std::fs::read_to_string(&log).unwrap_or_default();
+    let err = |o: &Output| String::from_utf8_lossy(&o.stderr).into_owned();
+    let db_s = db.to_str().unwrap();
+
+    assert!(!cli(&["backup", "create", "--repo", "/repo"], None).status.success());
+    assert!(logged().is_empty(), "no backup without the recovery key");
+
+    let ok = cli(&["backup", "create", "--repo", "/repo", "--sqlite", db_s], Some(&good));
+    assert!(ok.status.success(), "{}", err(&ok));
+    let l = logged();
+    assert!(l.contains("backup --tag devmoter --glob !restore-tests"), "{l}");
+    assert!(l.contains(data.to_str().unwrap()), "data dir is the default source: {l}");
+    assert!(l.contains("sqlite-0-app.db"), "database dump is in the snapshot: {l}");
+    assert!(!dir.join("staging").read_dir().unwrap().any(|_| true), "staged dumps are cleaned up");
+    let in_source = data.join("live.db");
+    std::fs::write(&in_source, "sqlite").unwrap();
+    assert!(
+        cli(&["backup", "create", "--repo", "/repo", "--sqlite", in_source.to_str().unwrap()], Some(&good))
+            .status
+            .success()
+    );
+    let real = std::fs::canonicalize(&in_source).unwrap();
+    assert!(
+        logged().contains(&format!("--glob !{} --glob !{}-wal", real.display(), real.display())),
+        "live file is excluded: {}",
+        logged()
+    );
+    let odd = data.join("app[1].db");
+    std::fs::write(&odd, "sqlite").unwrap();
+    assert!(cli(&["backup", "create", "--repo", "/repo", "--sqlite", odd.to_str().unwrap()], Some(&good))
+        .status
+        .success());
+    assert!(logged().contains("app[[]1[]].db --glob"), "glob characters in a path are literal: {}", logged());
+    let held = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("backup.lock"))
+        .unwrap();
+    held.lock().unwrap();
+    std::fs::create_dir_all(dir.join("staging").join("databases")).unwrap();
+    std::fs::write(dir.join("staging").join("databases").join("running.dump"), "x").unwrap();
+    assert!(err(&cli(&["backup", "create", "--repo", "/repo"], Some(&good))).contains("another backup is running"));
+    assert!(
+        dir.join("staging").join("databases").join("running.dump").exists(),
+        "a running backup's dumps are kept"
+    );
+    drop(held);
+    assert!(
+        cli(&["backup", "create", "--repo", "/repo"], Some(&good)).status.success(),
+        "the lock goes away with its holder"
+    );
+    let doc = stdout(&cli(&["doctor"], None));
+    assert!(doc.contains("last backup: ok") && doc.contains("backup schedule: none"), "{doc}");
+
+    stub_tool("sqlite3", "exit 1");
+    std::fs::remove_file(&log).unwrap();
+    let failed = cli(&["backup", "create", "--repo", "/repo", "--sqlite", db_s], Some(&good));
+    assert!(err(&failed).contains("backup FAILED"));
+    assert!(logged().is_empty(), "no partial snapshot when a dump fails");
+    assert!(stdout(&cli(&["doctor"], None)).contains("last backup: FAILED"));
+    assert!(err(&cli(&["backup", "create", "--repo", "/r", "--postgres", "-x"], Some(&good))).contains("invalid postgres"));
+
+    let preview = cli(&["backup", "forget", "--repo", "/repo", "--keep-daily", "3"], None);
+    assert!(preview.status.success(), "{}", err(&preview));
+    assert!(stdout(&preview).contains("preview only"));
+    assert!(
+        logged().contains("--keep-daily 3") && logged().contains("--group-by host,paths") && logged().contains("--dry-run") && !logged().contains("--prune")
+    );
+    assert!(!cli(&["backup", "forget", "--repo", "/repo", "--apply"], None).status.success());
+    assert!(!logged().contains("--prune"), "pruning needs the recovery key");
+    assert!(cli(&["backup", "forget", "--repo", "/repo", "--apply"], Some(&good)).status.success());
+    assert!(logged().contains("--prune"));
+
+    assert!(err(&cli(&["backup", "run-scheduled"], None)).contains("no backup schedule"));
+    assert!(!cli(&["backup", "schedule", "--repo", "/repo", "--every", "daily"], None).status.success());
+    assert!(err(&cli(&["backup", "schedule", "--repo", "/repo", "--every", "minutely"], Some(&good))).contains("--every must be"));
+    let mut rel = Command::new(bin());
+    rel.args(["backup", "schedule", "--repo", "/repo", "--every", "daily", "--sqlite", "app.db"])
+        .current_dir(&dir)
+        .env_clear()
+        .env("DEVMOTER_RECOVERY_DIR", &dir)
+        .env("DEVMOTER_RECOVERY_KEY_FILE", &good)
+        .env("XDG_CONFIG_HOME", &xdg);
+    assert!(rel.output().unwrap().status.success());
+    let saved = std::fs::read_to_string(dir.join("schedule.json")).unwrap();
+    assert!(saved.contains(db_s), "relative paths are saved absolute: {saved}");
+    let sched = cli(&["backup", "schedule", "--repo", "/repo", "--every", "daily"], Some(&good));
+    assert!(sched.status.success(), "{}", err(&sched));
+    let plan = dir.join("schedule.json");
+    assert_eq!(std::fs::metadata(&plan).unwrap().permissions().mode() & 0o777, 0o600);
+    let units = xdg.join("systemd/user");
+    let timer = std::fs::read_to_string(units.join("devmoter-backup.timer")).unwrap();
+    assert!(timer.contains("OnCalendar=daily"));
+    assert!(std::fs::read_to_string(units.join("devmoter-backup.service"))
+        .unwrap()
+        .contains("backup run-scheduled"));
+    assert!(stdout(&cli(&["doctor"], None)).contains("backup schedule: daily to /repo"));
+    let sch = cli(&["backup", "run-scheduled"], None);
+    assert!(sch.status.success(), "{}", err(&sch));
+    assert!(logged().contains("--tag scheduled"));
+    assert!(cli(&["backup", "schedule", "--off"], Some(&good)).status.success());
+    assert!(!plan.exists() && !units.join("devmoter-backup.timer").exists());
+
+    let p = cli(&["restore", "preview", "--repo", "/repo", "--snapshot", "abc", "--path", "/live"], None);
+    assert!(stdout(&p).contains("preview only"), "{}", err(&p));
+    assert!(logged().contains("diff abc:/live /live"));
+    assert!(cli(&["restore", "preview", "--repo", "/repo", "--snapshot", "abc", "--path", "projects"], None)
+        .status
+        .success());
+    let abs = std::env::current_dir().unwrap().join("projects");
+    assert!(
+        logged().contains(&format!("diff abc:{} {}", abs.display(), abs.display())),
+        "relative paths match the absolute source: {}",
+        logged()
+    );
+    assert!(cli(&["backup", "diff", "--repo", "/repo", "--from", "a", "--to", "b"], None).status.success());
+    assert!(logged().contains("diff a b"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

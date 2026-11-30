@@ -23,14 +23,20 @@ const GUIDE: &str = "DevMoter recovery guide (works offline, without HOME/FAST/B
   2. Make a new password locally:  devmoter-recovery password [--length N]
   3. Prove recovery authority:     keep your offline recovery key at hand;
                                    privileged commands prompt for it.
-  4. Verify backups:               devmoter-recovery backup verify --repo PATH
+  4. Back up DevMoter data:        devmoter-recovery backup create --repo PATH
+                                     [--source DIR]... [--sqlite DB]... [--postgres DBNAME]...
+     Back up on a schedule:        devmoter-recovery backup schedule --repo PATH --every hourly|daily|weekly
+     Compare two snapshots:        devmoter-recovery backup diff --repo PATH --from ID --to ID
+     Preview retention:            devmoter-recovery backup forget --repo PATH [--keep-daily N ...] [--apply]
+     Verify backups:               devmoter-recovery backup verify --repo PATH
      Prove a restore works:        devmoter-recovery restore test --repo PATH [--snapshot ID]
-  4. Locked out of sign-in (lost password or authenticator):
+  5. Locked out of sign-in (lost password or authenticator):
                                    devmoter-recovery account reset --user NAME [--clear-mfa] [--generate]
-  5. Preview a restore:            devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
+  6. Preview a restore:            devmoter-recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR
+                                   devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
 
-Privileged recovery (key rotation, account reset, restore) needs the recovery key.
-Nothing here deletes data; restores go to a new directory.
+Privileged recovery (key rotation, account reset, backup, retention, restore) needs the recovery key.
+Nothing here deletes data unless you pass --apply to `backup forget`; restores go to a new directory.
 ";
 
 fn state_dir() -> PathBuf {
@@ -48,6 +54,16 @@ fn security_dir() -> PathBuf {
     }
     let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
     home.join(".devmoter").join("security")
+}
+
+/// Everything DevMoter keeps locally (HOME settings, Security Agent state,
+/// agent settings, memory and skills, projects); the default backup source.
+fn data_dir() -> PathBuf {
+    if let Some(d) = std::env::var_os("DEVMOTER_DATA_DIR") {
+        return PathBuf::from(d);
+    }
+    let home = std::env::var_os("HOME").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+    home.join(".devmoter")
 }
 
 struct Ctx {
@@ -163,6 +179,10 @@ fn flag(args: &[String], name: &str) -> Option<String> {
     args.iter().position(|a| a == name).and_then(|i| args.get(i + 1).cloned())
 }
 
+fn flags(args: &[String], name: &str) -> Vec<String> {
+    args.windows(2).filter(|w| w[0] == name).map(|w| w[1].clone()).collect()
+}
+
 fn has(args: &[String], name: &str) -> bool {
     args.iter().any(|a| a == name)
 }
@@ -204,6 +224,27 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
             }
         }
         Err(e) => println!("sign-in accounts: {e} (sign-in is refused until repaired)"),
+    }
+    let schedule = read_json(&ctx.dir.join("schedule.json"));
+    match &schedule {
+        Some(s) => println!(
+            "backup schedule: {} to {}",
+            s["every"].as_str().unwrap_or("?"),
+            s["repo"].as_str().unwrap_or("?")
+        ),
+        None => println!("backup schedule: none"),
+    }
+    match read_json(&ctx.dir.join("backup-status.json")) {
+        Some(b) if b["error"].is_null() => {
+            let at = b["at"].as_u64().unwrap_or(0);
+            let overdue = schedule
+                .as_ref()
+                .and_then(|s| interval_ms(s["every"].as_str().unwrap_or("")))
+                .is_some_and(|i| now_ms().saturating_sub(at) > 2 * i);
+            println!("last backup: ok at {at}{}", if overdue { " (OVERDUE for its schedule)" } else { "" });
+        }
+        Some(b) => println!("last backup: FAILED at {} ({})", b["at"], b["error"].as_str().unwrap_or("?")),
+        None => println!("last backup: never"),
     }
     let rustic = Command::new("rustic").arg("--version").output().ok().filter(|o| o.status.success());
     match rustic {
@@ -302,6 +343,281 @@ fn count_files(p: &Path) -> usize {
             .sum(),
         Err(_) => 0,
     }
+}
+
+fn read_json(p: &Path) -> Option<serde_json::Value> {
+    std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
+}
+
+/// Written beside and renamed over with mode 0600, so a crash or full disk
+/// keeps the previous file.
+fn write_private(p: &Path, v: &serde_json::Value) -> Result<(), String> {
+    let tmp = p.with_extension(format!("{}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(v).expect("serializes")).map_err(|e| e.to_string())?;
+    set_mode(&tmp, 0o600);
+    std::fs::rename(&tmp, p).map_err(|e| e.to_string())
+}
+
+fn interval_ms(every: &str) -> Option<u64> {
+    match every {
+        "hourly" => Some(3_600_000),
+        "daily" => Some(86_400_000),
+        "weekly" => Some(604_800_000),
+        _ => None,
+    }
+}
+
+fn tool(name: &str, args: &[&str]) -> Result<(), String> {
+    let status = Command::new(name).args(args).status().map_err(|e| format!("{name} unavailable: {e}"))?;
+    status.success().then_some(()).ok_or_else(|| format!("{name} exited with {status}"))
+}
+
+/// Dumps live databases with their engines' own consistent-backup tools
+/// (`sqlite3 .backup`, `pg_dump`) instead of copying files that are being written.
+fn stage_databases(stage: &Path, sqlite: &[String], postgres: &[String]) -> Result<(), String> {
+    std::fs::create_dir_all(stage).map_err(|e| e.to_string())?;
+    set_mode(stage, 0o700);
+    for (i, db) in sqlite.iter().enumerate() {
+        if db.starts_with('-') || !Path::new(db).is_file() {
+            return Err(format!("sqlite database not found: {db}"));
+        }
+        let name = Path::new(db).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let out = stage.join(format!("sqlite-{i}-{name}"));
+        if out.to_string_lossy().contains('\'') {
+            return Err("staging path contains a quote".into());
+        }
+        tool("sqlite3", &[db, &format!(".backup '{}'", out.display())])?;
+    }
+    for db in postgres {
+        if db.is_empty() || !db.chars().all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-') || db.starts_with('-') {
+            return Err(format!("invalid postgres database name: {db}"));
+        }
+        let out = stage.join(format!("postgres-{db}.dump"));
+        tool("pg_dump", &["--format=custom", &format!("--file={}", out.display()), &format!("--dbname={db}")])?;
+    }
+    Ok(())
+}
+
+/// One backup at a time shares the staging directory. The OS lock goes away
+/// with the process, so a crashed run or a reused PID never blocks the next one.
+fn backup_lock(dir: &Path) -> Result<std::fs::File, String> {
+    std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let f = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(dir.join("backup.lock"))
+        .map_err(|e| e.to_string())?;
+    match f.try_lock() {
+        Ok(()) => Ok(f),
+        Err(std::fs::TryLockError::WouldBlock) => Err("another backup is running".into()),
+        Err(std::fs::TryLockError::Error(e)) => Err(e.to_string()),
+    }
+}
+
+/// Escapes glob metacharacters so a path matches only itself.
+fn glob_literal(path: &str) -> String {
+    path.chars()
+        .map(|c| match c {
+            '*' | '?' | '[' | ']' | '{' | '}' => format!("[{c}]"),
+            c => c.to_string(),
+        })
+        .collect()
+}
+
+/// Backs up the DevMoter data dir (or the given sources) plus consistent
+/// database dumps, and records the outcome for `doctor` and HOME.
+fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], postgres: &[String], scheduled: bool) -> Result<(), String> {
+    let at = now_ms();
+    let mut paths: Vec<String> = if sources.is_empty() {
+        [data_dir(), security_dir()]
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect()
+    } else {
+        // Absolute paths, so the absolute database exclusions below match.
+        sources
+            .iter()
+            .map(|s| std::path::absolute(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| s.clone()))
+            .collect()
+    };
+    paths.dedup();
+    // A fixed path keeps every snapshot's path set the same, so retention groups them together.
+    let stage = ctx.dir.join("staging").join("databases");
+    let _lock = backup_lock(&ctx.dir)?;
+    let _ = std::fs::remove_dir_all(&stage);
+    let outcome = (|| {
+        if !sqlite.is_empty() || !postgres.is_empty() {
+            stage_databases(&stage, sqlite, postgres)?;
+            paths.push(stage.to_string_lossy().into_owned());
+        }
+        if paths.is_empty() {
+            return Err("nothing to back up: no DevMoter data dir and no --source".to_string());
+        }
+        // A database that sits inside a source is backed up only as its consistent dump.
+        let raw_db: Vec<String> = sqlite
+            .iter()
+            .filter_map(|d| std::fs::canonicalize(d).ok())
+            .flat_map(|d| ["", "-wal", "-shm", "-journal"].map(|s| format!("!{}{s}", glob_literal(&d.to_string_lossy()))))
+            .collect();
+        let mut a = vec![
+            "backup",
+            "--tag",
+            "devmoter",
+            "--glob",
+            "!restore-tests",
+            "--glob",
+            "!*.lock",
+            "--glob",
+            "!*.tmp",
+        ];
+        for g in &raw_db {
+            a.extend(["--glob", g.as_str()]);
+        }
+        if scheduled {
+            a.extend(["--tag", "scheduled"]);
+        }
+        a.extend(paths.iter().map(String::as_str));
+        rustic(&a, repo)
+    })();
+    // The staged dumps are our own copies; the originals are untouched.
+    let _ = std::fs::remove_dir_all(&stage);
+    let record = serde_json::json!({
+        "at": at,
+        "repo": repo,
+        "sources": paths,
+        "databases": sqlite.len() + postgres.len(),
+        "scheduled": scheduled,
+        "error": outcome.as_ref().err(),
+    });
+    write_private(&ctx.dir.join("backup-status.json"), &record).map_err(|e| format!("could not record backup result: {e}"))?;
+    match outcome {
+        Ok(()) => {
+            ctx.audit("backup.create", Outcome::Allow, &format!("{repo} scheduled={scheduled}"));
+            Ok(())
+        }
+        Err(e) => {
+            ctx.audit("backup.create", Outcome::Deny, &format!("{repo}: {e}"));
+            Err(format!("backup FAILED: {e}"))
+        }
+    }
+}
+
+fn systemd_dir() -> PathBuf {
+    match std::env::var_os("XDG_CONFIG_HOME") {
+        Some(d) => PathBuf::from(d),
+        None => std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."))
+            .join(".config"),
+    }
+    .join("systemd")
+    .join("user")
+}
+
+/// Saves what to back up and how often (authorised once with the recovery key)
+/// and writes a systemd user timer that runs `backup run-scheduled`. Scheduled
+/// runs never prune: retention stays a manual `backup forget --apply`.
+fn backup_schedule(ctx: &Ctx, args: &[String]) -> Result<(), String> {
+    let units = systemd_dir();
+    if has(args, "--off") {
+        let _auth = ctx.require_recovery_auth("backup.schedule")?;
+        for f in ["devmoter-backup.timer", "devmoter-backup.service"] {
+            let _ = std::fs::remove_file(units.join(f));
+        }
+        let _ = std::fs::remove_file(ctx.dir.join("schedule.json"));
+        ctx.audit("backup.schedule", Outcome::Allow, "off");
+        println!("schedule removed; run `systemctl --user daemon-reload`");
+        return Ok(());
+    }
+    // The timer runs from another working directory, so local paths are saved absolute.
+    let abs = |v: String| -> String {
+        if v.contains(':') || Path::new(&v).is_absolute() {
+            v
+        } else {
+            std::path::absolute(&v).map(|p| p.to_string_lossy().into_owned()).unwrap_or(v)
+        }
+    };
+    let repo = abs(flag(args, "--repo").ok_or("--repo required")?);
+    let every = flag(args, "--every").ok_or("--every hourly|daily|weekly required")?;
+    interval_ms(&every).ok_or("--every must be hourly, daily or weekly")?;
+    let password_file = flag(args, "--password-file").map(abs);
+    let sources: Vec<String> = flags(args, "--source").into_iter().map(abs).collect();
+    let sqlite: Vec<String> = flags(args, "--sqlite").into_iter().map(abs).collect();
+    let line_safe = |v: &str| !v.contains(['\n', '\r', '"', '\\', '%']);
+    let mut all = vec![repo.clone()];
+    all.extend(password_file.clone());
+    all.extend(sources.clone());
+    all.extend(sqlite.clone());
+    if !all.iter().all(|v| line_safe(v)) {
+        return Err("paths for a schedule cannot contain newlines, quotes, backslashes or %".into());
+    }
+    let _auth = ctx.require_recovery_auth("backup.schedule")?;
+    let plan = serde_json::json!({
+        "repo": repo,
+        "every": every,
+        "sources": sources,
+        "sqlite": sqlite,
+        "postgres": flags(args, "--postgres"),
+        "created_at": now_ms(),
+    });
+    write_private(&ctx.dir.join("schedule.json"), &plan)?;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let mut env = format!(
+        "Environment=\"DEVMOTER_RECOVERY_DIR={}\"\nEnvironment=\"DEVMOTER_DATA_DIR={}\"\nEnvironment=\"DEVMOTER_SECURITY_DIR={}\"\n",
+        ctx.dir.display(),
+        data_dir().display(),
+        security_dir().display()
+    );
+    if let Some(p) = &password_file {
+        env.push_str(&format!("Environment=\"RUSTIC_PASSWORD_FILE={p}\"\n"));
+    }
+    std::fs::create_dir_all(&units).map_err(|e| e.to_string())?;
+    std::fs::write(
+        units.join("devmoter-backup.service"),
+        format!(
+            "[Unit]\nDescription=DevMoter scheduled backup\n\n[Service]\nType=oneshot\n{env}ExecStart=\"{}\" backup run-scheduled\n",
+            exe.display()
+        ),
+    )
+    .map_err(|e| e.to_string())?;
+    std::fs::write(
+        units.join("devmoter-backup.timer"),
+        format!("[Unit]\nDescription=DevMoter {every} backup\n\n[Timer]\nOnCalendar={every}\nPersistent=true\n\n[Install]\nWantedBy=timers.target\n"),
+    )
+    .map_err(|e| e.to_string())?;
+    ctx.audit("backup.schedule", Outcome::Allow, &format!("{every} -> {repo}"));
+    println!(
+        "{every} backups to {repo} saved; turn the timer on with:\n  systemctl --user daemon-reload && systemctl --user enable --now devmoter-backup.timer"
+    );
+    Ok(())
+}
+
+/// Retention: shows what a keep policy would remove; only `--apply` (with the
+/// recovery key) actually forgets and prunes snapshots.
+fn backup_forget(ctx: &Ctx, args: &[String]) -> Result<(), String> {
+    let repo = flag(args, "--repo").ok_or("--repo required")?;
+    let mut keep = Vec::new();
+    for (f, default) in [("--keep-daily", "7"), ("--keep-weekly", "4"), ("--keep-monthly", "12")] {
+        let v = flag(args, f).unwrap_or_else(|| default.into());
+        v.parse::<u32>().map_err(|_| format!("bad {f}"))?;
+        keep.push(f.to_string());
+        keep.push(v);
+    }
+    let mut a: Vec<&str> = vec!["forget", "--filter-tags", "devmoter", "--group-by", "host,paths"];
+    a.extend(keep.iter().map(String::as_str));
+    if !has(args, "--apply") {
+        a.push("--dry-run");
+        rustic(&a, &repo)?;
+        println!("(preview only; nothing was removed. Re-run with --apply to forget and prune.)");
+        return Ok(());
+    }
+    let _auth = ctx.require_recovery_auth("backup.forget")?;
+    a.push("--prune");
+    rustic(&a, &repo)?;
+    ctx.audit("backup.forget", Outcome::Allow, &format!("{repo} {}", keep.join(" ")));
+    Ok(())
 }
 
 /// Restores a snapshot into a fresh directory under the state dir and records
@@ -439,11 +755,40 @@ fn run(args: Vec<String>) -> Result<(), String> {
         ["backup", "list"] => rustic(&["snapshots"], &flag(&args, "--repo").ok_or("--repo required")?)?,
         ["backup", "create"] => {
             let repo = flag(&args, "--repo").ok_or("--repo required")?;
-            let src = flag(&args, "--source").ok_or("--source required")?;
-            ctx.require_recovery_auth("backup.create")?;
-            rustic(&["backup", &src], &repo)?;
+            let _auth = ctx.require_recovery_auth("backup.create")?;
+            backup_create(
+                &ctx,
+                &repo,
+                &flags(&args, "--source"),
+                &flags(&args, "--sqlite"),
+                &flags(&args, "--postgres"),
+                false,
+            )?;
+        }
+        ["backup", "run-scheduled"] => {
+            let plan = read_json(&ctx.dir.join("schedule.json")).ok_or("no backup schedule; run `backup schedule` first")?;
+            let list = |k: &str| -> Vec<String> { plan[k].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect() };
+            let repo = plan["repo"].as_str().ok_or("schedule has no repo")?.to_string();
+            backup_create(&ctx, &repo, &list("sources"), &list("sqlite"), &list("postgres"), true)?;
+        }
+        ["backup", "schedule"] => backup_schedule(&ctx, &args)?,
+        ["backup", "forget"] => backup_forget(&ctx, &args)?,
+        ["backup", "diff"] => {
+            let repo = flag(&args, "--repo").ok_or("--repo required")?;
+            let from = flag(&args, "--from").ok_or("--from required")?;
+            let to = flag(&args, "--to").ok_or("--to required")?;
+            rustic(&["diff", &from, &to], &repo)?;
         }
         ["restore", "test"] => restore_test(&ctx, &args)?,
+        ["restore", "preview"] => {
+            let repo = flag(&args, "--repo").ok_or("--repo required")?;
+            let snap = flag(&args, "--snapshot").ok_or("--snapshot required")?;
+            let live = flag(&args, "--path").ok_or("--path required (the live directory to compare against)")?;
+            // Backups store sources as absolute paths.
+            let live = std::path::absolute(&live).map(|p| p.to_string_lossy().into_owned()).unwrap_or(live);
+            rustic(&["diff", &format!("{snap}:{live}"), &live], &repo)?;
+            println!("(preview only; nothing was restored or changed)");
+        }
         ["restore", ..] => {
             let repo = flag(&args, "--repo").ok_or("--repo required")?;
             let snap = flag(&args, "--snapshot").ok_or("--snapshot required")?;
