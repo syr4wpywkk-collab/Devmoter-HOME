@@ -6,6 +6,8 @@ valid:
   - "map[key] = value"
   - "requestGateway(request.method, { session_id: id, ...request.params })"
 invalid:
+  - "new RegExp(request.params.q)"
+  - "Object.assign(config, request.url)"
   - "const p = { ...request.body }"
   - "new RegExp(req.query.pattern)"
   - "Object.assign(user, req.body)"

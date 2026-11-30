@@ -4,6 +4,7 @@ valid:
   - "fs.chmodSync(file, 0o600)"
   - "fs.writeFileSync(target, req.body.text)"
 invalid:
+  - "fs.readFileSync(request.params.name)"
   - "fs.readFileSync(path.join(root, req.query.file))"
   - "res.sendFile(req.params.name)"
   - "await rm(req.body.dir, { recursive: true })"
