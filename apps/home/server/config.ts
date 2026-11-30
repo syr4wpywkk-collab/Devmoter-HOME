@@ -1,3 +1,4 @@
+import { isIP } from "node:net";
 import { isLoopbackHost } from "./loopback.ts";
 
 export const DEFAULT_HOST = "127.0.0.1";
@@ -26,4 +27,25 @@ export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
     throw new ConfigError(`DEVMOTER_HOME_PORT=${rawPort} is not a valid TCP port.`);
   }
   return { host, port };
+}
+
+export const ALLOWED_HOSTS_ENV = "DEVMOTER_HOME_ALLOWED_HOSTS";
+const DNS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
+
+/**
+ * Extra Host header names a private reverse proxy on 127.0.0.1 forwards
+ * (Tailscale Serve keeps the tailnet name, e.g. `pc.tailnet.ts.net`).
+ * Exact DNS names only: no wildcards, ports or IP addresses.
+ */
+export function readAllowedHosts(env: NodeJS.ProcessEnv): ReadonlySet<string> {
+  const hosts = new Set<string>();
+  for (const entry of (env[ALLOWED_HOSTS_ENV] ?? "").split(",")) {
+    const host = entry.trim().toLowerCase().replace(/\.$/, "");
+    if (!host) continue;
+    if (!DNS_NAME.test(host) || isIP(host) !== 0) {
+      throw new ConfigError(`${ALLOWED_HOSTS_ENV} entry "${entry.trim()}" is not a DNS name.`);
+    }
+    hosts.add(host);
+  }
+  return hosts;
 }

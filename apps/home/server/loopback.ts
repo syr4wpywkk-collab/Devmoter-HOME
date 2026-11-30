@@ -23,8 +23,10 @@ export function parseLoopbackUrl(value: string | undefined): URL | null {
   return url;
 }
 
-/** Host header check against DNS rebinding: only loopback names are served. */
-export function isAllowedHostHeader(header: string | undefined): boolean {
+const NO_EXTRA_HOSTS: ReadonlySet<string> = new Set();
+
+/** Host header check against DNS rebinding: only loopback names and explicitly configured proxy names are served. */
+export function isAllowedHostHeader(header: string | undefined, allowedHosts: ReadonlySet<string> = NO_EXTRA_HOSTS): boolean {
   if (!header) return false;
   let hostname: string;
   try {
@@ -32,5 +34,5 @@ export function isAllowedHostHeader(header: string | undefined): boolean {
   } catch {
     return false;
   }
-  return isLoopbackHost(hostname);
+  return isLoopbackHost(hostname) || allowedHosts.has(hostname.replace(/\.$/, ""));
 }

@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { isAllowedHostHeader, isLoopbackHost, parseLoopbackUrl } from "../server/loopback.ts";
-import { ConfigError, DEFAULT_HOST, DEFAULT_PORT, readServerConfig } from "../server/config.ts";
+import { ConfigError, DEFAULT_HOST, DEFAULT_PORT, readAllowedHosts, readServerConfig } from "../server/config.ts";
 
 test("loopback hosts", () => {
   for (const host of ["127.0.0.1", "127.0.0.2", "::1", "[::1]", "localhost"]) assert.ok(isLoopbackHost(host), host);
@@ -32,4 +32,19 @@ test("server config defaults to loopback and refuses public binds", () => {
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_HOST: "0.0.0.0" }), ConfigError);
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_PORT: "70000" }), ConfigError);
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_PORT: "abc" }), ConfigError);
+});
+
+test("configured proxy names pass the Host header guard, nothing else does", () => {
+  const allowed = readAllowedHosts({ DEVMOTER_HOME_ALLOWED_HOSTS: " Mari-PC.tail1234.ts.net. , other.example " });
+  assert.deepEqual([...allowed], ["mari-pc.tail1234.ts.net", "other.example"]);
+  assert.ok(isAllowedHostHeader("mari-pc.tail1234.ts.net", allowed));
+  assert.ok(isAllowedHostHeader("MARI-PC.tail1234.ts.net:443", allowed));
+  assert.ok(isAllowedHostHeader("127.0.0.1:8788", allowed));
+  assert.ok(!isAllowedHostHeader("evil.ts.net", allowed));
+  assert.ok(!isAllowedHostHeader("mari-pc.tail1234.ts.net.evil.example", allowed));
+  assert.ok(!isAllowedHostHeader("mari-pc.tail1234.ts.net"));
+  assert.equal(readAllowedHosts({}).size, 0);
+  for (const bad of ["*.ts.net", "10.0.0.1", "host:443", "http://a.example", "single"]) {
+    assert.throws(() => readAllowedHosts({ DEVMOTER_HOME_ALLOWED_HOSTS: bad }), ConfigError, bad);
+  }
 });

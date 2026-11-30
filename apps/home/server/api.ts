@@ -17,6 +17,8 @@ export interface HomeApiOptions {
   registry: ModuleRegistry;
   env: NodeJS.ProcessEnv;
   bind: { host: string; port: number | null };
+  /** Proxy Host names accepted besides loopback (see readAllowedHosts). */
+  allowedHosts?: ReadonlySet<string>;
   fetch?: Fetcher;
   authFetch?: AuthFetcher;
   statusTtlMs?: number;
@@ -92,7 +94,7 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
     if (pathname !== HOME_API_PREFIX && !pathname.startsWith(`${HOME_API_PREFIX}/`)) return false;
     applySecurityHeaders(res, { csp: false });
-    if (rejectForeignHost(req, res)) return true;
+    if (rejectForeignHost(req, res, options.allowedHosts)) return true;
     if (pathname.startsWith(`${HOME_API_PREFIX}/auth/`)) {
       if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "POST") {
         res.setHeader("Allow", "GET, HEAD, POST");
