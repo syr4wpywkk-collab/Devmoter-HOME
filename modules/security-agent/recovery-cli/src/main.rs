@@ -3,7 +3,7 @@
 //!
 //! Unauthenticated: guide, doctor, password, passphrase.
 //! Recovery-authenticated (recovery key prompt): key add/rotate/revoke,
-//! backup, restore. `key init` only works while no key exists.
+//! backup, restore, restore test. `key init` only works while no key exists.
 
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::now_ms;
@@ -22,6 +22,7 @@ const GUIDE: &str = "DevMoter recovery guide (works offline, without HOME/FAST/B
   3. Prove recovery authority:     keep your offline recovery key at hand;
                                    privileged commands prompt for it.
   4. Verify backups:               devmoter-recovery backup verify --repo PATH
+     Prove a restore works:        devmoter-recovery restore test --repo PATH [--snapshot ID]
   5. Preview a restore:            devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
 
 Privileged recovery (key rotation, restore) needs the recovery key.
@@ -170,6 +171,14 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
     } else {
         println!("audit chain: not created yet");
     }
+    match std::fs::read(ctx.dir.join("restore-test.json"))
+        .ok()
+        .and_then(|b| serde_json::from_slice::<serde_json::Value>(&b).ok())
+    {
+        Some(r) if r["error"].is_null() => println!("last restore test: ok at {} ({} files)", r["at"], r["files"]),
+        Some(r) => println!("last restore test: FAILED at {} ({})", r["at"], r["error"].as_str().unwrap_or("?")),
+        None => println!("last restore test: never (run `restore test`; untested backups are not counted as recoverable)"),
+    }
     let rustic = Command::new("rustic").arg("--version").output().ok().filter(|o| o.status.success());
     match rustic {
         Some(o) => println!("backup engine: {}", String::from_utf8_lossy(&o.stdout).trim()),
@@ -186,6 +195,59 @@ fn rustic(args: &[&str], repo: &str) -> Result<(), String> {
         .status()
         .map_err(|e| format!("rustic unavailable: {e}"))?;
     status.success().then_some(()).ok_or_else(|| format!("rustic exited with {status}"))
+}
+
+fn count_files(p: &Path) -> usize {
+    match std::fs::read_dir(p) {
+        // file_type() does not follow symlinks, so link cycles cannot loop.
+        Ok(d) => d
+            .flatten()
+            .map(|e| if e.file_type().is_ok_and(|t| t.is_dir()) { count_files(&e.path()) } else { 1 })
+            .sum(),
+        Err(_) => 0,
+    }
+}
+
+/// Restores a snapshot into a fresh directory under the state dir and records
+/// the result, so `doctor` can say when restore last actually worked. The
+/// restored copy is kept for inspection; nothing is deleted.
+fn restore_test(ctx: &Ctx, args: &[String]) -> Result<(), String> {
+    let repo = flag(args, "--repo").ok_or("--repo required")?;
+    let snap = match flag(args, "--snapshot") {
+        Some(s) if !s.starts_with("--") => s,
+        None if !has(args, "--snapshot") => "latest".into(),
+        _ => return Err("--snapshot needs a snapshot id".into()),
+    };
+    ctx.require_recovery_auth("restore.test")?;
+    let at = now_ms();
+    let target = ctx.dir.join("restore-tests").join(at.to_string());
+    let outcome = rustic(&["restore", &snap, &target.to_string_lossy()], &repo).and_then(|()| match count_files(&target) {
+        0 => Err("restore produced no files".to_string()),
+        n => Ok(n),
+    });
+    let record = serde_json::json!({
+        "at": at,
+        "snapshot": snap,
+        "target": target,
+        "files": outcome.as_ref().ok(),
+        "error": outcome.as_ref().err(),
+    });
+    // Written beside and renamed over, so a full disk keeps the previous record.
+    let tmp = ctx.dir.join(format!(".restore-test.{}.{at}.tmp", std::process::id()));
+    std::fs::write(&tmp, serde_json::to_vec_pretty(&record).expect("serializes"))
+        .and_then(|()| std::fs::rename(&tmp, ctx.dir.join("restore-test.json")))
+        .map_err(|e| format!("could not record restore test result: {e}"))?;
+    match outcome {
+        Ok(n) => {
+            ctx.audit("restore.test", Outcome::Allow, &format!("{snap}: {n} files restored"));
+            println!("restore test ok: {n} files from {snap} in {}", target.display());
+            Ok(())
+        }
+        Err(e) => {
+            ctx.audit("restore.test", Outcome::Deny, &format!("{snap}: {e}"));
+            Err(format!("restore test FAILED: {e}"))
+        }
+    }
 }
 
 fn run(args: Vec<String>) -> Result<(), String> {
@@ -284,6 +346,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             ctx.require_recovery_auth("backup.create")?;
             rustic(&["backup", &src], &repo)?;
         }
+        ["restore", "test"] => restore_test(&ctx, &args)?,
         ["restore", ..] => {
             let repo = flag(&args, "--repo").ok_or("--repo required")?;
             let snap = flag(&args, "--snapshot").ok_or("--snapshot required")?;

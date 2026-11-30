@@ -9,7 +9,7 @@ independent recovery CLI. Local-first, no telemetry, no network.
 |---|---|
 | `core/` (`dsa-core`) | Rust Security Core: `permissions`, `authz`, `audit`, `identity`, `secrets`, `vault`, `recovery`, `incident`, `countermeasures`, `detection`, `isolation` |
 | `agent/` (`devmoter-security`) | Runtime: `scan` (Betterleaks, ast-grep, CrowdSec adapters + DevMoter git/listener rules), `serve` (read-only loopback posture and `/v1/check` API, default `127.0.0.1:8795`), `status`, `vault`, `incident`, `counter` |
-| `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore` |
+| `recovery-cli/` (`devmoter-recovery`) | Offline recovery: `guide`, `doctor`, `password`, `passphrase`, `key init/test/add/rotate/revoke`, `audit verify`, `backup`, `restore`, `restore test` (restores into a fresh dir under the state dir and records the result for `doctor`) |
 | `../../packages/security-contracts/` | JSON contracts shared with HOME/FAST/BASE and the CASL adapter |
 | `docs/` | OSS survey, threat model, invariants |
 | `upstream/SOURCES.tsv` | Pinned upstream OSS |
