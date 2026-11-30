@@ -1,0 +1,20 @@
+[Unit]
+Description=DevMoter HOME
+# devmoter stops the old FAST service only when it uses the same port (see scripts/devmoter-up.sh).
+After=network-online.target devmoter-fast.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@
+Environment=NODE_ENV=production
+Environment=DEVMOTER_HOME_HOST=127.0.0.1
+Environment=DEVMOTER_HOME_PORT=@PORT@
+EnvironmentFile=-@ENVFILE@
+ExecStart=@NODE@ @WORKDIR@/apps/home/server/main.ts
+Restart=on-failure
+RestartSec=3
+NoNewPrivileges=yes
+
+[Install]
+WantedBy=default.target

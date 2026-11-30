@@ -32,8 +32,8 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
 }
 
 /** Rejects requests whose Host header is not a loopback name (DNS rebinding guard). */
-export function rejectForeignHost(req: IncomingMessage, res: ServerResponse): boolean {
-  if (isAllowedHostHeader(req.headers.host)) return false;
+export function rejectForeignHost(req: IncomingMessage, res: ServerResponse, allowedHosts?: ReadonlySet<string>): boolean {
+  if (isAllowedHostHeader(req.headers.host, allowedHosts)) return false;
   sendJson(res, 421, { error: "misdirected-request" });
   return true;
 }

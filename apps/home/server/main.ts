@@ -4,7 +4,7 @@ import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { builtinModules, createModuleRegistry } from "@devmoter/module-registry";
 import { createHomeApi } from "./api.ts";
-import { ConfigError, readServerConfig } from "./config.ts";
+import { ConfigError, readAllowedHosts, readServerConfig } from "./config.ts";
 import { createStaticHandler } from "./static.ts";
 
 const appDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
@@ -13,8 +13,10 @@ const distDir = path.join(appDir, "dist");
 const { version } = JSON.parse(readFileSync(path.join(appDir, "package.json"), "utf8")) as { version: string };
 
 let config;
+let allowedHosts;
 try {
   config = readServerConfig(process.env);
+  allowedHosts = readAllowedHosts(process.env);
 } catch (error) {
   if (error instanceof ConfigError) {
     console.error(`devmoter-home: ${error.message}`);
@@ -28,9 +30,10 @@ const api = createHomeApi({
   version,
   registry: createModuleRegistry(builtinModules),
   env: process.env,
-  bind: config
+  bind: config,
+  allowedHosts
 });
-const serveStatic = createStaticHandler(distDir);
+const serveStatic = createStaticHandler(distDir, { allowedHosts });
 
 const server = createServer((req, res) => {
   api

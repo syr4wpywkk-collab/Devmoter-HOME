@@ -18,11 +18,11 @@ const TYPES: Record<string, string> = {
 };
 
 /** Serves the built UI from distDir only; unknown extensions and paths outside distDir are refused. */
-export function createStaticHandler(distDir: string) {
+export function createStaticHandler(distDir: string, options: { allowedHosts?: ReadonlySet<string> } = {}) {
   const root = path.resolve(distDir);
   return async function serveStatic(req: IncomingMessage, res: ServerResponse): Promise<void> {
     applySecurityHeaders(res, { csp: true });
-    if (rejectForeignHost(req, res)) return;
+    if (rejectForeignHost(req, res, options.allowedHosts)) return;
     if (req.method !== "GET" && req.method !== "HEAD") {
       res.setHeader("Allow", "GET, HEAD");
       sendJson(res, 405, { error: "method-not-allowed" });
