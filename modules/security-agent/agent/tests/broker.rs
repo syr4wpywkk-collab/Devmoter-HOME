@@ -34,6 +34,7 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
             session,
             body,
             passive: false,
+            device: None,
         };
         let r = identity::handle(&paths, &req, now);
         (r.status, serde_json::from_str(&r.body).unwrap())
