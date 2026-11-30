@@ -196,6 +196,30 @@ test("not-integrated capabilities are explicit and cannot advertise endpoints", 
   const bad = structuredClone(report) as any;
   bad.capabilities[0].endpoints = [{ path: "/api/control", methods: ["GET"], auth: { scheme: "owner-session" } }];
   assert.ok(validateCapabilityDiscoveryReport(bad).some((i) => i.code === "uncallable_endpoint"));
+  const unavailable = structuredClone(report) as any;
+  unavailable.capabilities[0].status = "unavailable";
+  unavailable.capabilities[0].endpoints = bad.capabilities[0].endpoints;
+  assert.ok(validateCapabilityDiscoveryReport(unavailable).some((i) => i.code === "uncallable_endpoint"));
+});
+
+test("same-report capability requirements cannot be cyclic or self-referential", () => {
+  const report = {
+    schemaVersion: 1,
+    module: { id: "fast", version: "0.2.0" },
+    generatedAt: "2026-11-30T00:00:00Z",
+    capabilities: [
+      { id: "one", status: "available", requiresCapabilities: ["two"] },
+      { id: "two", status: "available", requiresCapabilities: ["one"] },
+      { id: "self", status: "available", requiresCapabilities: ["self"] }
+    ]
+  };
+  const issues = validateCapabilityDiscoveryReport(report);
+  assert.ok(issues.some((i) => i.code === "cyclic_dependency"));
+  assert.ok(issues.some((i) => i.code === "self_dependency"));
+  const acyclic = structuredClone(report) as any;
+  acyclic.capabilities[1].requiresCapabilities = [];
+  acyclic.capabilities[2].requiresCapabilities = ["one"];
+  assert.deepEqual(validateCapabilityDiscoveryReport(acyclic), []);
 });
 
 test("core events must describe their source module", () => {
@@ -246,6 +270,9 @@ test("operational summaries standardize state, capabilities, notices and timesta
   assert.deepEqual(validateModuleOperationalSummary(summary), []);
   assert.equal(isModuleOperationalSummary(summary), true);
   assert.ok(validateModuleOperationalSummary({ ...summary, generatedAt: "1767225600000" }).some((i) => i.code === "invalid_time"));
+  assert.ok(validateModuleOperationalSummary({ ...summary, tokenDebug: { enabled: false } }).some((i) => i.code === "secret_field"));
+  assert.ok(validateModuleOperationalSummary({ ...summary, extension: { nested: { apiKey: "x" } } }).some((i) => i.code === "secret_field"));
+  assert.ok(validateModuleOperationalSummary({ ...summary, notJson: undefined }).some((i) => i.code === "invalid_json"));
   const duplicate = structuredClone(summary);
   duplicate.capabilities.push(duplicate.capabilities[0]!);
   assert.ok(validateModuleOperationalSummary(duplicate).some((i) => i.code === "duplicate_id"));

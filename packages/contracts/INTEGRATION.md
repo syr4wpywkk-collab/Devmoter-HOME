@@ -100,7 +100,7 @@ A capability discovery report is:
 }
 ```
 
-Runtime statuses are `available`, `degraded`, `unavailable`, `not-integrated` and `planned`. `degraded` means implemented but partially usable; `unavailable` means implemented but currently blocked by configuration, a dependency or runtime state; `not-integrated` means present in the owning product but not connected across the module boundary; `planned` means not implemented. Only `available`/`degraded` capabilities may advertise callable endpoints. `requiresCapabilities` refers to capabilities in the same report; cross-module requirements use manifest `dependencies` and/or `requiresModules`. Endpoint metadata declares its authentication requirement but never credentials.
+Runtime statuses are `available`, `degraded`, `unavailable`, `not-integrated` and `planned`. `degraded` means implemented but partially usable; `unavailable` means implemented but currently blocked by configuration, a dependency or runtime state; `not-integrated` means present in the owning product but not connected across the module boundary; `planned` means not implemented. Only `available`/`degraded` capabilities may advertise callable endpoints. `requiresCapabilities` refers to capabilities in the same report, cannot self-reference and must be acyclic; cross-module requirements use manifest `dependencies` and/or `requiresModules`. Endpoint metadata declares its authentication requirement but never credentials.
 
 
 ## Operational module summaries

@@ -1,4 +1,4 @@
-import { INTEGRATION_CONTRACT_VERSION, isCapabilityId, isIsoDateTime, isModuleId, isObject, isSafeText, issue, validateDetails, validateEnum, type ContractIssue, type SafeDetails } from "./common.ts";
+import { INTEGRATION_CONTRACT_VERSION, hasSecretLikeKey, SECRET_FIELD_PATTERN, isCapabilityId, isIsoDateTime, isJsonValue, isModuleId, isObject, isSafeText, issue, validateDetails, validateEnum, type ContractIssue, type SafeDetails } from "./common.ts";
 import { RUNTIME_CAPABILITY_STATUSES, type RuntimeCapabilityStatus } from "./capabilities.ts";
 import { isSemVer } from "./version.ts";
 
@@ -81,6 +81,14 @@ export function validateModuleOperationalSummary(value: unknown): ContractIssue[
     else value.notices.forEach((notice, index) => validateModuleOperationalNotice(notice, `notices[${index}]`, issues));
   }
   if (value.details !== undefined) validateDetails(value.details, "details", issues);
+  const canonicalKeys = new Set(["schemaVersion", "module", "version", "state", "generatedAt", "capabilities", "notices", "details"]);
+  for (const [key, extension] of Object.entries(value)) {
+    if (canonicalKeys.has(key)) continue;
+    if (!isSafeText(key, 80)) issues.push(issue(key, "invalid_key", "extension keys must be safe text up to 80 characters"));
+    if (SECRET_FIELD_PATTERN.test(key)) issues.push(issue(key, "secret_field", "extension keys must not look secret-bearing"));
+    if (!isJsonValue(extension)) issues.push(issue(key, "invalid_json", "module-specific extensions must be JSON data at most 12 levels deep"));
+    else if (hasSecretLikeKey(extension)) issues.push(issue(key, "secret_field", "module-specific extensions must not contain secret-looking field names"));
+  }
   return issues;
 }
 

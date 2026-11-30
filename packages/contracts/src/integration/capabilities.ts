@@ -73,8 +73,8 @@ export function validateRuntimeCapability(value: unknown, path: string, issues: 
     if (!Array.isArray(value.endpoints) || value.endpoints.length > 10) issues.push(issue(`${path}.endpoints`, "invalid_endpoints", "must be an array of at most 10 endpoints"));
     else value.endpoints.forEach((endpoint, index) => validateCapabilityEndpoint(endpoint, `${path}.endpoints[${index}]`, issues));
   }
-  if ((value.status === "planned" || value.status === "not-integrated") && Array.isArray(value.endpoints) && value.endpoints.length > 0) {
-    issues.push(issue(`${path}.endpoints`, "uncallable_endpoint", "a planned or not-integrated capability must not advertise callable endpoints"));
+  if ((value.status === "planned" || value.status === "not-integrated" || value.status === "unavailable") && Array.isArray(value.endpoints) && value.endpoints.length > 0) {
+    issues.push(issue(`${path}.endpoints`, "uncallable_endpoint", "an unavailable, planned or not-integrated capability must not advertise callable endpoints"));
   }
   if (value.detail !== undefined && !isSafeText(value.detail, 200)) issues.push(issue(`${path}.detail`, "invalid_detail", "safe text up to 200 characters"));
   for (const key of ["requiresCapabilities", "requiresModules"] as const) {
@@ -111,14 +111,40 @@ export function validateCapabilityDiscoveryReport(value: unknown): ContractIssue
       ids.add(capability.id);
     }
   });
+  const internalRequirements = new Map<string, string[]>();
+  const capabilityIndex = new Map<string, number>();
+  value.capabilities.forEach((capability, index) => {
+    if (isObject(capability) && typeof capability.id === "string") capabilityIndex.set(capability.id, index);
+  });
   for (const [index, capability] of value.capabilities.entries()) {
-    if (!isObject(capability) || !Array.isArray(capability.requiresCapabilities)) continue;
+    if (!isObject(capability) || typeof capability.id !== "string" || !Array.isArray(capability.requiresCapabilities)) continue;
     for (const required of capability.requiresCapabilities) {
-      if (typeof required === "string" && !ids.has(required)) {
+      if (typeof required !== "string") continue;
+      if (required === capability.id) {
+        issues.push(issue(`capabilities[${index}].requiresCapabilities`, "self_dependency", "a capability cannot require itself"));
+      } else if (!ids.has(required)) {
         issues.push(issue(`capabilities[${index}].requiresCapabilities`, "unknown_capability", `required capability ${required} is not present in this report`));
+      } else {
+        const list = internalRequirements.get(capability.id) ?? [];
+        list.push(required);
+        internalRequirements.set(capability.id, list);
       }
     }
   }
+  const completed = new Set<string>();
+  const visit = (id: string, chain: readonly string[]) => {
+    if (completed.has(id)) return;
+    const cycleAt = chain.indexOf(id);
+    if (cycleAt !== -1) {
+      const cycle = [...chain.slice(cycleAt), id].join(" -> ");
+      const index = capabilityIndex.get(id) ?? 0;
+      issues.push(issue(`capabilities[${index}].requiresCapabilities`, "cyclic_dependency", `capability requirements must be acyclic (${cycle})`));
+      return;
+    }
+    for (const required of internalRequirements.get(id) ?? []) visit(required, [...chain, id]);
+    completed.add(id);
+  };
+  for (const id of internalRequirements.keys()) visit(id, []);
   return issues;
 }
 
