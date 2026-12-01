@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parseFastChatRequest, parseFastExecution, isObject } from "@devmoter/contracts";
+import { parseFastChatRequest, parseFastInterruptRequest, parseFastExecution, isObject } from "@devmoter/contracts";
 import type { HomeAuth, AuthFetcher } from "./home-auth.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readHomeServiceToken } from "./service-token.ts";
@@ -122,4 +122,47 @@ export async function handleFastChatSend(req: IncomingMessage, res: ServerRespon
     }
     sendJson(res, 200, { version: 1, backend: "codex", accepted: true, turnId: result.turnId, requestId: input.requestId });
   } catch { fail(503, forwarded ? "send-outcome-unknown" : "send-unavailable", forwarded ? "unknown" : "not-dispatched"); }
+}
+
+/** Interrupt is separately enabled and bound to the exact turn. No automatic retry. */
+export async function handleFastChatInterrupt(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
+  fetcher: AuthFetcher = (url, init) => fetch(url, init)): Promise<void> {
+  const fail = (status: number, error: string, outcome = "not-dispatched") => sendJson(res, status, { error, outcome });
+  if (env.DEVMOTER_HOME_FAST_CHAT !== "1" || env.DEVMOTER_HOME_FAST_INTERRUPT !== "1") { fail(404, "not-found"); return; }
+  if (req.method !== "POST") { res.setHeader("Allow", "POST"); fail(405, "method-not-allowed"); return; }
+  if (auth.mode !== "required") { fail(401, "login-required"); return; }
+  if (!originMatches(req) || req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") { fail(403, "interrupt-denied"); return; }
+  let input;
+  try { input = parseFastInterruptRequest(await body(req)); }
+  catch { fail(400, "invalid-request"); return; }
+  if (!input) { fail(400, "invalid-request"); return; }
+  const base = parseLoopbackUrl(env.DEVMOTER_HOME_FAST_URL);
+  const credential = await readHomeServiceToken(env);
+  if (!base || !credential) { fail(503, "interrupt-unavailable"); return; }
+  let forwarded = false;
+  try {
+    const minted = await auth.mintFastInterrupt(req, input.threadId, input.turnId);
+    if ("status" in minted) { fail(minted.status, "interrupt-denied"); return; }
+    forwarded = true;
+    const response = await fetcher(new URL("/v1/home/chat/interrupt", base), {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ ...input, ticket: minted.ticket })
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      fail(503, "interrupt-outcome-unknown", "unknown"); return;
+    }
+    const raw = await readCapped(response, 4096);
+    const result: unknown = raw ? JSON.parse(raw) : null;
+    if (!isObject(result) || result.version !== 1 || result.backend !== "codex" || result.accepted !== true ||
+        result.threadId !== input.threadId || result.turnId !== input.turnId) {
+      fail(503, "interrupt-outcome-unknown", "unknown"); return;
+    }
+    const session = await auth.check(req);
+    if (session === "none" || session === "unavailable") {
+      fail(session === "none" ? 401 : 503, "interrupt-outcome-unknown", "unknown"); return;
+    }
+    sendJson(res, 200, { version: 1, backend: "codex", accepted: true, threadId: input.threadId, turnId: input.turnId });
+  } catch { fail(503, "interrupt-unavailable", forwarded ? "unknown" : "not-dispatched"); }
 }
