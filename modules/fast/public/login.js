@@ -1,3 +1,13 @@
+    try {
+      const draftPrefix = "devmoter-chat-draft:v1:";
+      const draftKeys = [];
+      for (let index = 0; index < sessionStorage.length; index += 1) {
+        const key = sessionStorage.key(index);
+        if (key && key.startsWith(draftPrefix)) draftKeys.push(key);
+      }
+      for (const key of draftKeys) sessionStorage.removeItem(key);
+    } catch {}
+
     const STORAGE_KEY = "devmoter-language";
     const I18N = {
       en: {

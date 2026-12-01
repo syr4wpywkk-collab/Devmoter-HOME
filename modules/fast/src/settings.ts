@@ -11,6 +11,7 @@ const CONNECTION_NAMES: Record<string, string> = { opencode: "OpenCode", codex: 
 import { boundedPushWait, inspectPushReadiness, type PushReadiness } from "./push-readiness.js";
 import { formatDateTime, formatNumber, getLanguage, setLanguage, t, translateServerMessage } from "./i18n";
 import { fetchReadWithTimeout } from "./fetch-with-timeout.mjs";
+import { markChatDraftsLoggedOut } from "./chat-draft.mjs";
 
 type Json = Record<string, any>;
 type SettingsPage = "root" | "appearance" | "language" | "account" | "devices" | "vault" | "notifications" | "diagnostics" | "guide";
@@ -1473,6 +1474,7 @@ export function mountSettingsPanel() {
           return;
         }
         if (action === "logout") {
+          markChatDraftsLoggedOut(window.sessionStorage, window.localStorage);
           try {
             await request("/api/auth/logout", { method: "POST", body: "{}" });
             location.replace("/login.html");

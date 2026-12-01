@@ -44,6 +44,7 @@ import { reconnectAfterSync } from "./reconnect-after-sync.mjs";
 import { normalizeCodexThreadList } from "./codex-thread-list.mjs";
 import { normalizeCodexThreadHistory } from "./codex-thread-history.mjs";
 import { createChatDraftBinding } from "./chat-draft.mjs";
+import { discardBackendUpload } from "./backend-uploads.mjs";
 import { createHistoryRetryNotice, latestAssistantText } from "./chat-transcript-actions.mjs";
 import { recoverAfterEventOpen } from "./event-recovery.mjs";
 import { fetchWithTimeout } from "./fetch-with-timeout.mjs";
@@ -1867,6 +1868,7 @@ export function mountCodexRemote(
       remove.textContent = "×";
       remove.addEventListener("click", () => {
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
+        if (attachment.uploadId) discardBackendUpload(attachment.uploadId);
         renderAttachments();
       });
       chip.appendChild(remove);

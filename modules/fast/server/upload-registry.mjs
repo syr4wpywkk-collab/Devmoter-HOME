@@ -1,6 +1,9 @@
 import { randomUUID } from "node:crypto";
 
-export function createUploadRegistry({ ttlMs = 60 * 60 * 1000, maxEntries = 500 } = {}) {
+export const UPLOAD_REGISTRY_TTL_MS = 60 * 60 * 1000;
+export const UPLOAD_REGISTRY_MAX_ENTRIES = 500;
+
+export function createUploadRegistry({ ttlMs = UPLOAD_REGISTRY_TTL_MS, maxEntries = UPLOAD_REGISTRY_MAX_ENTRIES } = {}) {
   const entries = new Map();
 
   function sweep(now = Date.now()) {

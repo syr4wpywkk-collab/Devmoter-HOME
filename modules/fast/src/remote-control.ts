@@ -3,6 +3,7 @@ import { RUN_RESULT_FILTERS, filterRunsByResult, formatLocalRunTime, scheduleNex
 import { formatNumber, getLanguage, localeTag, t, translateServerMessage } from "./i18n";
 import { fetchReadWithTimeout } from "./fetch-with-timeout.mjs";
 import { createSheetHeader } from "./sheet-header.mjs";
+import { markChatDraftsLoggedOut } from "./chat-draft.mjs";
 
 const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -769,6 +770,7 @@ export function mountRemoteControlCenter() {
     if (status.authenticated) {
       const logout = button(t("remote.passkeys.signOut"), "dm-mini");
       logout.addEventListener("click", async () => {
+        markChatDraftsLoggedOut(window.sessionStorage, window.localStorage);
         await api("/api/auth/passkey/logout", { method: "POST" });
         location.replace("/login.html");
       });
