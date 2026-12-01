@@ -338,6 +338,8 @@ test("event parsing validates source, secrets and UTF-8 encoded size", () => {
   const valid = parseSseEvents(`data: ${JSON.stringify(event)}\n\n`, "fast");
   assert.equal(valid.events.length, 1);
   assert.equal(valid.invalid, 0);
+  assert.equal(parseSseEvents(`: heartbeat\ndata: ${JSON.stringify(event)}\n\n`, "fast").events.length, 1);
+  assert.equal(parseSseEvents(`data: ${JSON.stringify({...event, token: "opaque"})}\n\n`, "fast").invalid, 1);
   const wrongSource = parseSseEvents(`data: ${JSON.stringify({ ...event, source: "/modules/base" })}\n\n`, "fast");
   assert.equal(wrongSource.events.length, 0);
   assert.equal(wrongSource.invalid, 1);
