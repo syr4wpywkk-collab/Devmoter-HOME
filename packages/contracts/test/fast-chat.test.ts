@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES, parseFastExecution, isFastTurnFinished } from "../src/fast-chat.ts";
+import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES, parseFastExecution, isFastTurnFinished, parseFastInterruptRequest } from "../src/fast-chat.ts";
 
 const read = { version: 1, backend: "codex", action: "read-thread", threadId: "thread-1" };
 const send = { version: 1, backend: "codex", action: "send-message", threadId: "thread-1", requestId: "request-1", text: "Hello" };
@@ -44,4 +44,13 @@ test("a watch completes only for the exact accepted turn and terminal state", ()
   assert.equal(isFastTurnFinished(parseFastExecution({ state: "waiting_for_approval", turnId: "turn-1" }), "turn-1"), false);
   assert.equal(isFastTurnFinished(null, "turn-1"), false);
   assert.equal(parseFastExecution({ state: "unknown", turnId: "bad/path" }), null);
+});
+
+test("interrupt contract accepts only an exact thread and turn", () => {
+  const request = { version: 1, backend: "codex", action: "interrupt-turn", threadId: "thread-1", turnId: "turn-1" };
+  assert.deepEqual(parseFastInterruptRequest(request), request);
+  assert.equal(parseFastInterruptRequest({ ...request, turnId: "../other" }), null);
+  assert.equal(parseFastInterruptRequest({ ...request, method: "turn/start" }), null);
+  assert.equal(parseFastInterruptRequest({ ...request, backend: "devin" }), null);
+  assert.equal(parseFastChatRequest(request), null);
 });
