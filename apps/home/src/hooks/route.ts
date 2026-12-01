@@ -10,7 +10,8 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   "security",
   "projects",
   "activity",
-  "settings"
+  "settings",
+  "help"
 ];
 
 export function parseRoute(hash: string): NavSection {

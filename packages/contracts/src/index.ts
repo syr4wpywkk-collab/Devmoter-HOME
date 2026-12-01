@@ -29,7 +29,8 @@ export type NavSection =
   | "security"
   | "projects"
   | "activity"
-  | "settings";
+  | "settings"
+  | "help";
 
 export type ModuleId = string;
 
