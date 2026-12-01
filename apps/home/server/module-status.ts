@@ -18,6 +18,8 @@ export interface StatusContext {
   /** Whether something accepts TCP connections at the URL; used to tell a slow health check from a dead process. */
   reachable?: (url: URL) => Promise<boolean>;
   now?: () => Date;
+  /** Internal callback: version reported by the runtime, never the checkout fallback. */
+  onRuntimeVersion?: (version: string) => void;
 }
 
 export function isListening(url: URL, timeoutMs = 500): Promise<boolean> {
@@ -143,6 +145,7 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
         return report({ state: "error", reason: "bad-response", version: manifestVersion });
       }
     }
+    if (reported !== null) context.onRuntimeVersion?.(reported);
     return report({ state: "running", reason: "healthy", version: reported ?? manifestVersion, openUrl });
   } catch (error) {
     const code = errorCode(error);

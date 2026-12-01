@@ -133,12 +133,19 @@ function identityMatches(reportModule: unknown, id: string): boolean {
 // forward-compatible fields are otherwise preserved in canonical reports.
 const REPORT_SECRET_KEY_PATTERN = /pass(word)?|secret|token|api[_-]?key|cookie|private[_-]?key|recovery[_-]?key/i;
 
+function boundedReport(value: unknown, depth = 0): boolean {
+  if (value === null || typeof value !== "object") return true;
+  if (depth >= 12) return false;
+  return Object.values(value).every(child => boundedReport(child, depth + 1));
+}
+
 function secretFieldIssue(): ContractIssue {
   return contractIssue("", "secret_field", "response contains a secret-looking field name");
 }
 
 function contractValidator<T>(validate: (value: unknown) => boolean, moduleId: string, moduleValue: (value: T) => unknown): PayloadValidator<T> {
   return (value) => {
+    if (!boundedReport(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response nesting exceeds limit")] };
     if (!validate(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response does not match the canonical schema")] };
     if (!identityMatches(moduleValue(value as T), moduleId)) return { ok: false, issues: [contractIssue("module.id", "module_mismatch", "response module identity does not match the probed module")] };
     if (hasSecretLikeKey(value, REPORT_SECRET_KEY_PATTERN)) return { ok: false, issues: [secretFieldIssue()] };
@@ -147,6 +154,7 @@ function contractValidator<T>(validate: (value: unknown) => boolean, moduleId: s
 }
 
 const validateHealth = (moduleId: string): PayloadValidator<IntegrationHealthPayload> => (value) => {
+  if (!boundedReport(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response nesting exceeds limit")] };
   const normalized = normalizeModuleHealthReport(value);
   if (!normalized) return { ok: false, issues: [contractIssue("", "invalid_response", "health response is neither canonical nor a supported legacy shape")] };
   if (normalized.format === "current" && isModuleHealthReport(value) && value.module.id !== moduleId) {
@@ -216,12 +224,15 @@ interface ProbeContext {
   now: () => Date;
 }
 
-async function probeOne(loaded: LoadedModule, serviceToken: string | null, context: ProbeContext): Promise<HomeModuleIntegrationSnapshot> {
+type ProbedSnapshot = HomeModuleIntegrationSnapshot & { runtimeVersion?: string };
+
+async function probeOne(loaded: LoadedModule, serviceToken: string | null, context: ProbeContext): Promise<ProbedSnapshot> {
   const { definition } = loaded;
   const manifest = usableManifest(loaded);
   const effective = withDerivedHealth(definition, manifest);
   const fetcher = context.fetch ?? ((url, init) => fetch(url, init));
-  const statusPromise = resolveModuleStatus(effective, { root: context.root, env: context.env, fetch: context.fetch, now: context.now, timeoutMs: context.timeoutMs });
+  let runtimeVersion: string | undefined;
+  const statusPromise = resolveModuleStatus(effective, { root: context.root, env: context.env, fetch: context.fetch, now: context.now, timeoutMs: context.timeoutMs, onRuntimeVersion: version => { runtimeVersion = version; } });
 
   let health: IntegrationEndpointReport<IntegrationHealthPayload> = manifestBlockedEndpoint(loaded);
   let readiness: IntegrationEndpointReport<ModuleReadinessReport> = manifestBlockedEndpoint(loaded);
@@ -253,6 +264,7 @@ async function probeOne(loaded: LoadedModule, serviceToken: string | null, conte
   return {
     id: definition.id,
     status,
+    ...(runtimeVersion ? { runtimeVersion } : {}),
     manifest: loaded.manifestReport,
     capabilities: {
       registry: definition.capabilities.map((capability) => ({ id: capability.id, status: capability.status })),
@@ -263,20 +275,19 @@ async function probeOne(loaded: LoadedModule, serviceToken: string | null, conte
   };
 }
 
-function observedVersion(snapshot: HomeModuleIntegrationSnapshot, definition: ModuleDefinition): string | undefined {
+function observedVersion(snapshot: ProbedSnapshot): string | undefined {
   const healthVersion = snapshot.endpoints.health.report?.version;
   if (healthVersion) return healthVersion;
   const summaryVersion = snapshot.endpoints.summary.report?.version;
   if (summaryVersion) return summaryVersion;
-  if (definition.health?.versionField && snapshot.status.state === "running" && snapshot.status.reason === "healthy") return snapshot.status.version ?? undefined;
-  return undefined;
+  return snapshot.runtimeVersion;
 }
 
-function withCompatibility(snapshots: HomeModuleIntegrationSnapshot[], definitions: readonly ModuleDefinition[]): HomeModuleIntegrationSnapshot[] {
+function withCompatibility(snapshots: ProbedSnapshot[], definitions: readonly ModuleDefinition[]): HomeModuleIntegrationSnapshot[] {
   const versions: Record<string, string | undefined> = {};
   for (const snapshot of snapshots) {
     const definition = definitions.find((item) => item.id === snapshot.id);
-    if (definition) versions[snapshot.id] = observedVersion(snapshot, definition);
+    if (definition) versions[snapshot.id] = observedVersion(snapshot);
   }
   const issues = validateDependencyVersions(definitions, versions);
   return snapshots.map((snapshot) => {
@@ -303,7 +314,8 @@ function withCompatibility(snapshots: HomeModuleIntegrationSnapshot[], definitio
           : requiredReports.some((report) => report.apiSurface === "deprecated")
             ? "deprecated" as const
             : "compatible" as const;
-    return { ...snapshot, compatibility: { api, dependencies } };
+    const { runtimeVersion: _runtimeVersion, ...publicSnapshot } = snapshot;
+    return { ...publicSnapshot, compatibility: { api, dependencies } };
   });
 }
 

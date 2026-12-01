@@ -40,6 +40,9 @@ function validEvent(value: unknown, expectedModule: string): ModuleEvent | null 
   if (!value || typeof value !== "object") return null;
   if (jsonDepth(value) > 13) return null;
   const event = value as ModuleEvent;
+  // Only retain fields in the DevMoter event profile, never arbitrary envelope extensions.
+  const allowed = new Set(["specversion", "id", "source", "type", "time", "subject", "datacontenttype", "data"]);
+  if (Object.keys(value).some(key => !allowed.has(key))) return null;
   if (event.source !== moduleEventSource(expectedModule) && !event.source?.startsWith(`${moduleEventSource(expectedModule)}/`)) return null;
   const core = MODULE_EVENT_TYPES.includes(event.type as (typeof MODULE_EVENT_TYPES)[number]);
   if ((core ? validateCoreModuleEvent(value) : validateModuleEvent(value)).length !== 0) return null;
