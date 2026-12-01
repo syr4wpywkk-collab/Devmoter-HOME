@@ -38,12 +38,7 @@ impl ChatBinding {
     }
 
     pub fn send(thread_id: &str, request_id: &str, text: &str) -> Option<Self> {
-        if !valid_id(thread_id)
-            || !valid_id(request_id)
-            || text.trim().is_empty()
-            || text.contains('\0')
-            || text.len() > MAX_TEXT_BYTES
-        {
+        if !valid_id(thread_id) || !valid_id(request_id) || text.trim().is_empty() || text.contains('\0') || text.len() > MAX_TEXT_BYTES {
             return None;
         }
         Some(Self {
@@ -253,7 +248,14 @@ mod tests {
         fn new(method: AuthMethod, mfa: bool) -> Self {
             let mut registry = SessionRegistry::new();
             let (owner, _) = registry
-                .issue(Principal::user("owner"), method, mfa, Some("home-test-device".into()), NOW, SessionPolicy::default())
+                .issue(
+                    Principal::user("owner"),
+                    method,
+                    mfa,
+                    Some("home-test-device".into()),
+                    NOW,
+                    SessionPolicy::default(),
+                )
                 .unwrap();
             let mut permissions = PermissionEngine::new();
             permissions.bootstrap_owner(&owner.principal, NOW).unwrap();
