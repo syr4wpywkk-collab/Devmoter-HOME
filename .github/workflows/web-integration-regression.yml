@@ -1,0 +1,56 @@
+name: Web integration regression
+on:
+  pull_request:
+    paths:
+      - 'apps/home/**'
+      - 'apps/agent/**'
+      - 'modules/fast/**'
+      - 'modules/security-agent/**'
+      - 'runtime/**'
+      - 'scripts/**'
+      - 'packages/**'
+      - '.github/workflows/web-integration-regression.yml'
+permissions:
+  contents: read
+jobs:
+  fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: modules/fast
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: node --test test/project-index.test.mjs test/safe-file.test.mjs test/task-workflow.test.mjs test/terminal-sessions-security.test.mjs test/terminal-websocket.integration.test.mjs test/auth-server.integration.test.mjs test/prompt-template-store.test.mjs test/prompt-template-concurrency.test.mjs test/session-expiry.test.mjs test/hidden-ai-settings.test.mjs test/deepseek-backend.test.mjs test/api-chat-overlays.test.mjs test/mobile-visual-viewport.test.mjs test/settings-navigation.test.mjs test/diagnostics-format.test.mjs test/server-hardening-582.test.mjs test/chat-scroll-preservation.test.mjs test/workspace-history-state.test.mjs test/devin-ui-gate.test.mjs test/qwen-ui-gate.test.mjs test/unified-workspace-nav.test.mjs test/surface-navigation.test.mjs
+  agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash -n scripts/devmoter-up.sh scripts/install-systemd-user.sh scripts/probe-modules.sh
