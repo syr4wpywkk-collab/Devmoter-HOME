@@ -205,6 +205,6 @@ The integration CI workflow runs HOME/contract/QA checks on x86_64 and ARM64 run
 
 ## Not implemented yet
 
-Per-user authorization beyond the current owner sign-in model, project / AI-session / agent-task history, most quick actions (shown disabled as "Planned"), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from HOME. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
+Per-user authorization beyond the current owner sign-in model, project / AI-session / agent-task history, direct execution of most quick actions (shown as "Planned" guidance links to existing screens), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from HOME. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
 
 See `docs/integration-phase-0.md` for the source import process.
