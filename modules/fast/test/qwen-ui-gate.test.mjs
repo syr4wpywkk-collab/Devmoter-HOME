@@ -109,7 +109,7 @@ test("src/main.ts consults the shared gate to fall back without deleting stored 
   const mainSource = await readFile(new URL("./src/main.ts", REPO_ROOT), "utf8");
   assert.match(mainSource, /from "\.\/feature-flags\.mjs"/);
   assert.match(mainSource, /if \(isVisibleChatBackend\(deepLinkBackend\)\)/);
-  assert.match(mainSource, /const preserveHiddenQwen = !QWEN_UI_ENABLED && localStorage\.getItem\("opencode-pocket-backend"\) === "qwen"/);
+  assert.match(mainSource, /shouldPreserveHiddenBackendPreference\(localStorage\.getItem\("opencode-pocket-backend"\), resolved\)/);
   assert.match(mainSource, /qwenView\.classList\.toggle\("hidden", !QWEN_UI_ENABLED \|\| resolved !== "qwen"\)/);
   assert.match(mainSource, /if \(QWEN_UI_ENABLED && resolved === "qwen"\) await qwenRemote\.refresh\(\)/);
   assert.match(mainSource, /import\("\.\/qwen-chat"\)/);

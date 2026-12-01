@@ -40,6 +40,10 @@ test("validation rejects duplicate and invalid ports, unknown modules and unsafe
   assert.match(messages, /OPENCODE_PORT must be/);
   const hostRule = load("DEVMOTER_HOME_ALLOWED_HOSTS=pc.example\n");
   assert.match(validateRuntimeConfig(hostRule).map((issue) => issue.message).join("\n"), /requires DEVMOTER_HOME_AUTH=required/);
+  const authTypo = load("DEVMOTER_HOME_AUTH=require\n");
+  assert.match(validateRuntimeConfig(authTypo).map(issue => issue.message).join("\n"), /must be off or required/);
+  const spacedAuth = load("DEVMOTER_HOME_AUTH=\" required \"\n");
+  assert.equal(validateRuntimeConfig(spacedAuth).some(issue => issue.key === "DEVMOTER_HOME_AUTH"), false);
   const invalidBoot = load("DEVMOTER_BOOT_AUTOSTART=maybe\n");
   assert.match(validateRuntimeConfig(invalidBoot).map((issue) => issue.message).join("\n"), /DEVMOTER_BOOT_AUTOSTART must be on or off/);
   assert.equal(load("DEVMOTER_BOOT_AUTOSTART=off\n").boot.autostart.value, false);

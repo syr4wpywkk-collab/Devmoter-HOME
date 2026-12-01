@@ -53,6 +53,13 @@ test("module readiness probes accept FAST's 401 and never fail the update for an
   ]);
 });
 
+test("wrapper is included in validated loopback module probes", () => {
+  const f = fixture("200");
+  const result = run(["wrapper=http://127.0.0.1:8791/v1/integration/health"], f.env);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stdout, /wrapper: .*起動しました/);
+});
+
 test("module readiness probes report transport failure without a set -u failure", () => {
   const f = fixture("000");
   const result = run(["agent=http://127.0.0.1:8650/healthz"], f.env);

@@ -298,7 +298,8 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (!isLoopbackHost(config.home.host.value)) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_HOST", message: "DEVMOTER_HOME_HOST must be loopback (127.0.0.0/8, ::1 or localhost)" });
   }
-  if (!["off", "required"].includes(config.home.auth.value)) {
+  const authMode = config.home.auth.value.trim();
+  if (!["off", "required"].includes(authMode)) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH must be off or required" });
   }
   const securityRaw = rawPort(config, "DEVMOTER_SECURITY_AGENT").trim().toLowerCase();
@@ -309,10 +310,10 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (bootRaw !== "" && !["on", "off"].includes(bootRaw)) {
     issues.push({ severity: "error", key: "DEVMOTER_BOOT_AUTOSTART", message: "DEVMOTER_BOOT_AUTOSTART must be on or off" });
   }
-  if (config.home.allowedHosts.value.trim() !== "" && config.home.auth.value !== "required") {
+  if (config.home.allowedHosts.value.trim() !== "" && authMode !== "required") {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_ALLOWED_HOSTS", message: "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required" });
   }
-  if (config.home.auth.value === "required" && !config.security.enabled.value) {
+  if (authMode === "required" && !config.security.enabled.value) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH=required requires the Security Agent" });
   }
   const chatKeys = ["DEVMOTER_HOME_FAST_CHAT", "DEVMOTER_HOME_FAST_SEND", "DEVMOTER_HOME_FAST_INTERRUPT", "DEVMOTER_HOME_FAST_DECLINE", "DEVMOTER_HOME_FAST_ACCEPT"];
@@ -325,7 +326,7 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   const owner = rawPort(config, "DEVMOTER_SECURITY_CHAT_OWNER");
   const fastOwner = rawPort(config, "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER");
   if (mutations && !chat) issues.push({ severity: "error", key: "DEVMOTER_HOME_FAST_CHAT", message: "FAST chat mutations require DEVMOTER_HOME_FAST_CHAT=1" });
-  if (chat && (!config.modules.fast.enabled.value || !config.security.enabled.value || config.home.auth.value !== "required" ||
+  if (chat && (!config.modules.fast.enabled.value || !config.security.enabled.value || authMode !== "required" ||
       !/^[A-Za-z0-9._-]{1,64}$/.test(owner) || owner !== fastOwner)) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_FAST_CHAT", message: "FAST chat requires enabled FAST and Security Agent, HOME auth=required and identical explicit Security Agent chat and FAST owners" });
   }

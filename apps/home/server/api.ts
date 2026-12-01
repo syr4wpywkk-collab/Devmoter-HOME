@@ -4,6 +4,7 @@ import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devm
 import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
 import { EventLog } from "./events.ts";
+import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson, sendModuleError } from "./http.ts";
 import { isLoopbackHost } from "./loopback.ts";
@@ -39,6 +40,7 @@ export interface HomeApi {
 }
 
 export function createHomeApi(options: HomeApiOptions): HomeApi {
+  validateAuthStartupConfig(options.env);
   const now = options.now ?? (() => new Date());
   const runtime: HomeRuntime = {
     version: options.version,
