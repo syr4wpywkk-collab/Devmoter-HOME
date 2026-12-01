@@ -1,5 +1,5 @@
-import type { Metric } from "@devmoter/contracts";
-import { summarizeModules } from "@devmoter/module-registry";
+import type { Metric, ModuleStatusReport } from "@devmoter/contracts";
+import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, Meter, type IconName } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { OverviewState } from "../../hooks/useOverview.ts";
@@ -20,11 +20,14 @@ function Tile({ icon, label, value, detail, children }: { icon: IconName; label:
   );
 }
 
-export function SystemOverview({ overview, moduleTotal }: { overview: OverviewState; moduleTotal: number }) {
+export function SystemOverview({ overview, modules }: { overview: OverviewState; modules: readonly ModuleDefinition[] }) {
   const { t, formatBytes, formatTime } = useI18n();
   const { data, connection } = overview;
   const hostValue = connection === "connected" ? t("overview.connected") : connection === "connecting" ? t("overview.connecting") : t("overview.disconnected");
-  const summary = data ? summarizeModules(data.modules) : null;
+  const kindOf = (report: ModuleStatusReport) => modules.find((module) => module.id === report.id)?.kind;
+  const serviceReports = data?.modules.filter((report) => kindOf(report) === "service") ?? [];
+  const libraryCount = data?.modules.filter((report) => kindOf(report) === "library").length ?? 0;
+  const runningServices = serviceReports.filter((report) => report.state === "running").length;
 
   const metric = (icon: IconName, label: string, value: Metric | undefined) => {
     if (!value) return <Tile icon={icon} label={label} value={t("overview.disconnected")} />;
@@ -59,7 +62,8 @@ export function SystemOverview({ overview, moduleTotal }: { overview: OverviewSt
         <Tile
           icon="activity"
           label={t("overview.modules")}
-          value={summary ? t("overview.modulesValue", { running: summary.running, total: summary.total }) : t("overview.unavailable")}
+          value={data ? t("overview.modulesValue", { running: runningServices, total: serviceReports.length }) : t("overview.unavailable")}
+          detail={data ? t("overview.modulesDetail", { libraries: libraryCount }) : undefined}
         />
         <Tile icon="shield" label={t("overview.security")} value={t(OVERVIEW_SECURITY[securitySummary(data?.security)])} />
         {metric("cpu", t("overview.cpu"), data?.system.cpu)}

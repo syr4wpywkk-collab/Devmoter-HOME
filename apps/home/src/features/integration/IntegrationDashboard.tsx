@@ -50,6 +50,10 @@ function integrationBadge(report: ModuleStatusReport | undefined, fallback: stri
   const integration = readModuleIntegration(report);
   if (integration.invalid.length) return { tone: "warning", label: null };
   if (integration.summary) return { tone: operationalStateTone(integration.summary.state), label: t(`integration.state.${integration.summary.state}` as MessageKey) };
+  const summaryEndpoint = integration.endpointStates?.summary;
+  if (summaryEndpoint?.state === "not_declared") return { tone: "muted", label: t("integration.endpointBadge.notDeclared") };
+  if (summaryEndpoint?.state === "unauthorized") return { tone: "warning", label: t("integration.endpointBadge.authFailed") };
+  if (summaryEndpoint && summaryEndpoint.state !== "available") return { tone: "warning", label: t("integration.endpointBadge.fetchFailed") };
   if (integration.reported) return { tone: "neutral", label: t("integration.reportedShort") };
   return { tone: "muted", label: fallback };
 }
@@ -133,7 +137,7 @@ export function IntegrationDashboard({ modules, reports, connection, security }:
             <StatusBadge tone={coverageTone} label={t("integration.coverageBadge", { reported: coverage.reported, total: coverage.total })} />
           </div>
           <p className="dm-integration-coverage__value dm-num">{coverage.reported} / {coverage.total}</p>
-          <p className="dm-muted">{t("integration.coverageDetail", { unreported: coverage.unreported, invalid: coverage.invalid })}</p>
+          <p className="dm-muted">{t("integration.coverageDetail", { total: coverage.total, unreported: coverage.unreported, invalid: coverage.invalid, libraries: coverage.libraries })}</p>
           {coverage.reported < coverage.total ? <p className="dm-muted">{t("integration.homeApiPending")}</p> : null}
         </article>
         <article className="dm-card dm-integration-operations">
