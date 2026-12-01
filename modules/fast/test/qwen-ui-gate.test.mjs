@@ -51,7 +51,7 @@ test("shared QWEN_UI_ENABLED gate lives in src/feature-flags.mjs with owner docu
   assert.equal(flags.QWEN_UI_ENABLED, false);
   assert.match(source, /2026-11-15/);
   assert.match(source, /QWEN_UI_ENABLED/);
-  assert.deepEqual([...flags.VISIBLE_CHAT_BACKENDS], ["codex", "opencode", "api"]);
+  assert.deepEqual([...flags.VISIBLE_CHAT_BACKENDS], ["codex", "opencode", "api", "devin"]);
   assert.equal(flags.isVisibleChatBackend("qwen"), false);
   assert.equal(flags.isVisibleChatBackend("codex"), true);
   assert.equal(flags.normalizeVisibleBackend("qwen"), "opencode");
@@ -89,7 +89,7 @@ test("legacy app-shell fallback hides Qwen Code option and preserves persisted q
 
     const select = dom.window.document.querySelector("[data-fallback-backend]");
     assert.ok(select, "fallback AI picker renders when unifiedUI=0");
-    assert.deepEqual([...select.querySelectorAll("option")].map(o => o.value), ["codex", "opencode", "api"]);
+    assert.deepEqual([...select.querySelectorAll("option")].map(o => o.value), ["codex", "opencode", "api", "devin"]);
     assert.equal(select.value, "opencode");
 
     dom.window.dispatchEvent(new dom.window.CustomEvent("devmoter:launch-app", { detail: { id: "chat" } }));
@@ -111,7 +111,8 @@ test("src/main.ts consults the shared gate to fall back without deleting stored 
   assert.match(mainSource, /if \(isVisibleChatBackend\(deepLinkBackend\)\)/);
   assert.match(mainSource, /shouldPreserveHiddenBackendPreference\(localStorage\.getItem\("opencode-pocket-backend"\), resolved\)/);
   assert.match(mainSource, /qwenView\.classList\.toggle\("hidden", !QWEN_UI_ENABLED \|\| resolved !== "qwen"\)/);
-  assert.match(mainSource, /const qwenRemote = QWEN_UI_ENABLED\s*\?\s*mountQwenChat\(/);
+  assert.match(mainSource, /if \(QWEN_UI_ENABLED && resolved === "qwen"\) await qwenRemote\.refresh\(\)/);
+  assert.match(mainSource, /import\("\.\/qwen-chat"\)/);
 });
 
 test("all Qwen UI code and i18n dictionaries remain intact and flipping QWEN_UI_ENABLED restores Qwen UI", async () => {

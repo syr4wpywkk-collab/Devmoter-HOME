@@ -5,19 +5,27 @@ import { readHandle, withOpenFile } from "./safe-file.mjs";
 
 const DEFAULT_EXCLUDED_DIRS = new Set([
   ".git", "node_modules", "dist", "build", ".next", ".nuxt", ".cache",
-  ".venv", "venv", "vendor", "coverage", "target", "out"
+  ".venv", "venv", "vendor", "coverage", "target", "out",
+  ".ssh", ".aws", ".gnupg", ".docker", ".kube"
 ]);
 
 const DEFAULT_EXCLUDED_FILES = [
   /^\.env(?:\.|$)/i,
+  /^\.netrc$/i,
+  /^\.npmrc$/i,
+  /^\.pypirc$/i,
+  /^\.git-credentials$/i,
+  /^\.dockerconfigjson$/i,
   /(?:^|\.)pem$/i,
   /(?:^|\.)key$/i,
   /(?:^|\.)p12$/i,
   /(?:^|\.)pfx$/i,
+  /(?:^|\.)jks$/i,
+  /(?:^|\.)kdbx$/i,
   /credentials/i,
   /secrets?/i,
-  /id_rsa/i,
-  /id_ed25519/i
+  /^id_(?:rsa|dsa|ecdsa|ed25519)(?:[._-]|$)/i,
+  /(?:^|[._-])(?:api[-_]?key|tokens?|access[-_]?token|refresh[-_]?token|auth[-_]?token|passwords?|passwd|private[-_]?key)(?:[._-]|$)/i
 ];
 
 const TEXT_EXTENSIONS = new Set([
@@ -66,8 +74,9 @@ function userExcluded(path, patterns) {
 }
 
 function defaultSensitive(path) {
-  const base = basename(path);
-  return DEFAULT_EXCLUDED_FILES.some(pattern => pattern.test(base));
+  return slash(path)
+    .split("/")
+    .some(segment => DEFAULT_EXCLUDED_FILES.some(pattern => pattern.test(segment)));
 }
 
 function extractSymbols(lines, path) {
@@ -118,6 +127,7 @@ export function createProjectIndex(options = {}) {
   if (!stateDir || typeof resolveProject !== "function") {
     throw new Error("Project index requires stateDir and resolveProject.");
   }
+  const rebuildChains = new Map();
 
   function fileFor(projectId) {
     return join(stateDir, `${safeId(projectId)}.json`);
@@ -137,6 +147,17 @@ export function createProjectIndex(options = {}) {
     const temp = destination + "." + process.pid + "." + randomUUID() + ".tmp";
     await writeFile(temp, JSON.stringify(payload), { mode: 0o600 });
     await rename(temp, destination);
+  }
+
+  async function currentIndex(projectId) {
+    const project = await resolveProject(projectId);
+    const index = await readIndex(projectId);
+    if (!index) return { project, index: null, stale: false };
+    return {
+      project,
+      index,
+      stale: index.projectId !== project.id || index.projectPath !== project.path
+    };
   }
 
   async function walkProject(project, additionalExclude = []) {
@@ -180,6 +201,10 @@ export function createProjectIndex(options = {}) {
             skipped.push({ path: rel, reason: "vendor-or-build-directory" });
             continue;
           }
+          if (defaultSensitive(rel)) {
+            skipped.push({ path: rel, reason: "sensitive-directory-default" });
+            continue;
+          }
           await walk(full);
           continue;
         }
@@ -211,7 +236,13 @@ export function createProjectIndex(options = {}) {
             if (info.size > MAX_FILE_BYTES) return { kind: "skip", reason: "file-too-large" };
             if (indexedBytes + info.size > MAX_INDEXED_BYTES) return { kind: "skip", reason: "index-byte-budget" };
             const old = reusable.get(rel);
-            if (old && old.size === info.size && old.mtimeMs === info.mtimeMs && Array.isArray(old.lines)) {
+            if (
+              old &&
+              old.size === info.size &&
+              old.mtimeMs === info.mtimeMs &&
+              old.ctimeMs === info.ctimeMs &&
+              Array.isArray(old.lines)
+            ) {
               return { kind: "reuse", old };
             }
             try {
@@ -245,6 +276,7 @@ export function createProjectIndex(options = {}) {
           path: rel,
           size: info.size,
           mtimeMs: info.mtimeMs,
+          ctimeMs: info.ctimeMs,
           language: languageFor(rel),
           symbols: extractSymbols(lines, rel),
           lines
@@ -257,7 +289,7 @@ export function createProjectIndex(options = {}) {
     return { files, skipped: skipped.slice(0, 500), indexedBytes, reusedFiles };
   }
 
-  async function rebuild(projectId, buildOptions = {}) {
+  async function rebuildNow(projectId, buildOptions = {}) {
     const project = await resolveProject(projectId);
     const exclude = Array.isArray(buildOptions.exclude)
       ? buildOptions.exclude.map(String).slice(0, 100)
@@ -292,9 +324,25 @@ export function createProjectIndex(options = {}) {
     };
   }
 
+  function enqueue(projectId, operation) {
+    const key = String(projectId || "");
+    const prior = rebuildChains.get(key) || Promise.resolve();
+    const current = prior.then(operation, operation);
+    rebuildChains.set(key, current);
+    const cleanup = () => {
+      if (rebuildChains.get(key) === current) rebuildChains.delete(key);
+    };
+    current.then(cleanup, cleanup);
+    return current;
+  }
+
+  function rebuild(projectId, buildOptions = {}) {
+    return enqueue(projectId, () => rebuildNow(projectId, buildOptions));
+  }
+
   async function status(projectId) {
-    const index = await readIndex(projectId);
-    if (!index) return { ready: false, projectId };
+    const { index, stale } = await currentIndex(projectId);
+    if (!index || stale) return { ready: false, projectId, ...(stale ? { stale: true } : {}) };
     return {
       ready: true,
       projectId,
@@ -307,14 +355,17 @@ export function createProjectIndex(options = {}) {
     };
   }
 
-  async function remove(projectId) {
-    await rm(fileFor(projectId), { force: true });
-    return { ok: true, projectId };
+  function remove(projectId) {
+    return enqueue(projectId, async () => {
+      await rm(fileFor(projectId), { force: true });
+      return { ok: true, projectId };
+    });
   }
 
   async function search(projectId, query, limit = 30) {
-    const index = await readIndex(projectId);
+    const { index, stale } = await currentIndex(projectId);
     if (!index) throw new Error("Project index has not been built.");
+    if (stale) throw new Error("Project index does not match the current project registration; rebuild or delete it.");
     const terms = String(query || "")
       .toLowerCase()
       .split(/\s+/)
@@ -354,8 +405,9 @@ export function createProjectIndex(options = {}) {
   }
 
   async function repoMap(projectId) {
-    const index = await readIndex(projectId);
+    const { index, stale } = await currentIndex(projectId);
     if (!index) throw new Error("Project index has not been built.");
+    if (stale) throw new Error("Project index does not match the current project registration; rebuild or delete it.");
 
     const directories = new Map();
     const symbols = [];

@@ -12,11 +12,12 @@ export interface ServerConfig {
 export class ConfigError extends Error {}
 
 /**
- * HOME has no authentication yet, so it refuses to listen anywhere but loopback.
- * There is deliberately no override: remote access goes through a private
- * reverse proxy (e.g. Tailscale Serve) that terminates on 127.0.0.1.
+ * HOME refuses to listen anywhere but loopback. There is deliberately no
+ * override: remote access goes through a private reverse proxy (e.g.
+ * Tailscale Serve) that terminates on 127.0.0.1.
  */
 export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
+  validateAuthStartupConfig(env);
   const host = (env.DEVMOTER_HOME_HOST?.trim() || DEFAULT_HOST).replace(/^\[(.*)\]$/, "$1");
   if (!isLoopbackHost(host)) {
     throw new ConfigError(`DEVMOTER_HOME_HOST=${host} is not a loopback address; HOME only binds to loopback.`);
@@ -30,6 +31,21 @@ export function readServerConfig(env: NodeJS.ProcessEnv): ServerConfig {
 }
 
 export const ALLOWED_HOSTS_ENV = "DEVMOTER_HOME_ALLOWED_HOSTS";
+export const HOME_AUTH_ENV = "DEVMOTER_HOME_AUTH";
+
+/** Startup must fail rather than silently turning an auth typo into auth-off,
+ * or naming proxy hosts that would expose an unauthenticated HOME. */
+export function validateAuthStartupConfig(env: NodeJS.ProcessEnv): void {
+  const auth = (env[HOME_AUTH_ENV] ?? "").trim();
+  if (!["", "off", "required"].includes(auth)) {
+    throw new ConfigError(`${HOME_AUTH_ENV} must be off or required.`);
+  }
+  const hasAllowedHosts = (env[ALLOWED_HOSTS_ENV] ?? "").split(",").some((host) => host.trim() !== "");
+  if (hasAllowedHosts && auth !== "required") {
+    throw new ConfigError(`${ALLOWED_HOSTS_ENV} requires ${HOME_AUTH_ENV}=required.`);
+  }
+}
+
 const DNS_NAME = /^(?=.{1,253}$)[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+$/;
 
 /**

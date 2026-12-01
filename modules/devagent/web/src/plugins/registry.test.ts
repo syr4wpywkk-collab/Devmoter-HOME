@@ -9,7 +9,7 @@
  * Toast/useToast/useConfirmDelete on the plugin SDK". See issue #50547.
  */
 import { beforeEach, describe, expect, it } from "vitest";
-import { exposePluginSDK } from "./registry";
+import { exposePluginSDK } from "./sdk";
 
 describe("plugin SDK dialog/toast surface", () => {
   beforeEach(() => {

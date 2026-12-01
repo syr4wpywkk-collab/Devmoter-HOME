@@ -1,0 +1,22 @@
+[Unit]
+Description=DevMoter Wrapper (modules/wrapper)
+After=network-online.target @WRAPPER_AFTER@
+Wants=network-online.target @WRAPPER_WANTS@
+
+[Service]
+Type=simple
+WorkingDirectory=@WORKDIR@/modules/wrapper
+Environment=PATH=@NODEDIR@:/usr/local/bin:/usr/bin:/bin
+Environment=DEVMOTER_WRAPPER_HOST=127.0.0.1
+Environment=DEVMOTER_WRAPPER_PORT=@WRAPPER_PORT@
+Environment=DEVMOTER_WRAPPER_UI_DIST=@WORKDIR@/apps/wrapper/dist
+Environment=DEVMOTER_SECURITY_AGENT_URL=http://127.0.0.1:@SECURITY_PORT@
+EnvironmentFile=-@ENVFILE@
+ExecStart=@NODE@ @WORKDIR@/modules/wrapper/src/main.ts
+Restart=always
+RestartSec=5
+NoNewPrivileges=yes
+UMask=0077
+
+[Install]
+WantedBy=default.target

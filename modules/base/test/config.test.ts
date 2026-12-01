@@ -141,13 +141,46 @@ test('API key and audit log files are optional and resolved against the configur
     [{ auth: { keysFile: 'data/x' }, audit: { file: './data/../data/x' } }, /audit\.file: \/data\/x is also auth\.keysFile/],
     [{ databases: [{ name: 'app', engine: 'sqlite', file: 'app.db' }], audit: { file: 'app.db' } }, /audit\.file: \/app\.db is also databases\[0\]\.file/],
     [{ databases: [{ name: 'app', engine: 'duckdb', file: 'k' }], auth: { keysFile: 'k' } }, /auth\.keysFile: \/k is also databases\[0\]\.file/],
-    [{ databases: [{ name: 'a', engine: 'sqlite', file: 'x.db' }, { name: 'b', engine: 'sqlite', file: 'x.db' }] }, /databases\[1\]\.file: \/x\.db is also databases\[0\]\.file/],
   ];
   for (const [value, message] of cases) {
     assert.throws(() => parseConfig(value, '/'), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(value));
   }
   assert.throws(() => parseConfig({ audit: { file: 'dmb.json' } }, '/etc/dmb', '/etc/dmb/dmb.json'), /audit\.file: \/etc\/dmb\/dmb\.json is also the configuration file/);
   assert.throws(() => parseConfig({ auth: { keysFile: 'dmb.json' } }, '/etc/dmb', '/etc/dmb/dmb.json'), /auth\.keysFile: .* is also the configuration file/);
+});
+
+test('lets SQLite databases share a file, and nothing else', () => {
+  const config = parseConfig(
+    {
+      databases: [
+        { name: 'app', engine: 'sqlite', file: 'app.sqlite' },
+        { name: 'app-readonly', engine: 'sqlite', file: 'app.sqlite', readOnly: true },
+      ],
+    },
+    '/etc/dmb',
+  );
+  assert.deepEqual(config.databases.map((database) => 'file' in database && database.file), ['/etc/dmb/app.sqlite', '/etc/dmb/app.sqlite']);
+  assert.throws(
+    () => parseConfig({ databases: [{ name: 'a', engine: 'sqlite', file: 'x' }, { name: 'b', engine: 'duckdb', file: 'x' }] }, '/etc/dmb'),
+    /databases\[1\]\.file: .* is also databases\[0\]\.file/,
+  );
+  assert.throws(
+    () => parseConfig({ databases: [{ name: 'a', engine: 'sqlite', file: 'x' }], audit: { file: 'x' } }, '/etc/dmb'),
+    /audit\.file: .* is also databases\[0\]\.file/,
+  );
+  assert.throws(
+    () => parseConfig({ databases: [{ name: 'a', engine: 'sqlite', file: 'x' }], data: { file: 'x', backupDir: 'backups' } }, '/etc/dmb'),
+    /data\.file: .* is also databases\[0\]\.file/,
+  );
+});
+
+test('the example configuration loads', async () => {
+  const config = await loadConfig(path.join(import.meta.dirname, '..', 'devmoter-base.config.example.json'));
+  assert.deepEqual(config.databases.map((database) => database.name), ['app', 'app-readonly', 'analytics']);
+  assert.deepEqual(config.data, {
+    file: path.join(import.meta.dirname, '..', 'data/shared.sqlite'),
+    backupDir: path.join(import.meta.dirname, '..', 'data/backups'),
+  });
 });
 
 test('"localhost" is bound as 127.0.0.1, never through the resolver', () => {

@@ -147,7 +147,7 @@ test("same-surface Home navigation dismisses an active Review route without stal
 });
 
 test("hidden AI routes and persisted hidden selections fall back to a visible backend", () => {
-  for (const hiddenBackend of ["qwen", "deepseek", "devin"]) {
+  for (const hiddenBackend of ["qwen", "deepseek"]) {
     assert.equal(isMainSurface(hiddenBackend), false);
     assert.equal(initialMainSurface(`?surface=${hiddenBackend}`), "opencode");
     assert.equal(initialMainSurface(`?backend=${hiddenBackend}`), "opencode");

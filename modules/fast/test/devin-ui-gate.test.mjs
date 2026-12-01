@@ -18,7 +18,7 @@ import { initialMainSurface, isMainSurface } from "../src/surface-navigation.mjs
 
 const ROOT = new URL("../", import.meta.url);
 
-async function bundleWithDevinEnabled(relPath) {
+async function bundleEntry(relPath, disableDevin = false) {
   const flagsPath = fileURLToPath(new URL("./src/feature-flags.mjs", ROOT));
   const result = await build({
     entryPoints: [fileURLToPath(new URL(relPath, ROOT))],
@@ -29,30 +29,30 @@ async function bundleWithDevinEnabled(relPath) {
     outdir: "dist-test",
     loader: { ".css": "empty" },
     logLevel: "silent",
-    plugins: [{
-      name: "restore-devin-ui",
+    plugins: disableDevin ? [{
+      name: "hide-devin-ui-for-rollback-test",
       setup(api) {
         api.onLoad({ filter: /.*/ }, async args => {
           if (args.path !== flagsPath) return undefined;
           const raw = await readFile(args.path, "utf8");
-          assert.match(raw, /export const DEVIN_UI_ENABLED = false;/);
+          assert.match(raw, /export const DEVIN_UI_ENABLED = true;/);
           return { contents: raw.replace(
-            "export const DEVIN_UI_ENABLED = false;",
-            "export const DEVIN_UI_ENABLED = true;"
+            "export const DEVIN_UI_ENABLED = true;",
+            "export const DEVIN_UI_ENABLED = false;"
           ), loader: "js" };
         });
       }
-    }]
+    }] : []
   });
   const js = result.outputFiles.find(file => file.path.endsWith(".js")).text;
   return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
 }
 
-test("Devin and DeepSeek are absent from all shared backend choices", () => {
-  assert.equal(DEVIN_UI_ENABLED, false);
+test("Devin is restored while DeepSeek remains hidden in shared backend choices", () => {
+  assert.equal(DEVIN_UI_ENABLED, true);
   assert.equal(DEEPSEEK_UI_ENABLED, false);
-  assert.deepEqual([...VISIBLE_CHAT_BACKENDS], ["codex", "opencode", "api"]);
-  for (const backend of ["devin", "deepseek"]) {
+  assert.deepEqual([...VISIBLE_CHAT_BACKENDS], ["codex", "opencode", "api", "devin"]);
+  for (const backend of ["deepseek"]) {
     assert.equal(isVisibleChatBackend(backend), false);
     assert.equal(normalizeVisibleBackend(backend), "opencode");
     assert.equal(normalizeVisibleSurface(backend), "opencode");
@@ -61,35 +61,41 @@ test("Devin and DeepSeek are absent from all shared backend choices", () => {
     assert.equal(initialMainSurface("?backend=" + backend), "opencode");
     assert.equal(initialMainSurface("?session=old", { savedBackend: backend }), "opencode");
   }
-  assert.equal(isHiddenDevinTarget("devin"), true);
+  assert.equal(isHiddenDevinTarget("devin"), false);
+  assert.equal(isVisibleChatBackend("devin"), true);
+  assert.equal(normalizeVisibleBackend("devin"), "devin");
+  assert.equal(normalizeVisibleSurface("devin"), "devin");
+  assert.equal(isMainSurface("devin"), true);
+  assert.equal(initialMainSurface("?surface=devin"), "devin");
+  assert.equal(initialMainSurface("?backend=devin"), "devin");
+  assert.equal(initialMainSurface("?session=old", { savedBackend: "devin" }), "devin");
   assert.equal(isHiddenDeepseekTarget("deepseek"), true);
   assert.equal(normalizeVisibleSurface("home"), "home");
   assert.equal(normalizeVisibleSurface("integrations"), "integrations");
 });
 
-test("backend source remains intact, and enabling one flag restores only Devin", async () => {
-  const [main, flags, source, restoredNavigation] = await Promise.all([
+test("backend source remains intact, and the rollback flag still hides Devin", async () => {
+  const [main, flags, source, disabledNavigation] = await Promise.all([
     readFile(new URL("./src/main.ts", ROOT), "utf8"),
     readFile(new URL("./src/feature-flags.mjs", ROOT), "utf8"),
     readFile(new URL("./src/unified-workspace-nav.ts", ROOT), "utf8"),
-    bundleWithDevinEnabled("./src/surface-navigation.mjs")
+    bundleEntry("./src/surface-navigation.mjs", true)
   ]);
-  assert.match(flags, /Set DEVIN_UI_ENABLED to true/);
+  assert.match(flags, /Restored on 2026-12-01/);
   assert.match(main, /mountDevinChat/);
   assert.match(main, /shouldPreserveHiddenBackendPreference\(localStorage\.getItem\("opencode-pocket-backend"\), resolved\)/);
   assert.match(main, /devinView.classList.toggle\("hidden", !DEVIN_UI_ENABLED/);
   assert.match(source, /DEVIN_UI_ENABLED \? '<option value="devin">Devin<\/option>'/);
-  assert.equal(restoredNavigation.isMainSurface("devin"), true);
-  assert.equal(restoredNavigation.initialMainSurface("?surface=devin"), "devin");
-  assert.equal(restoredNavigation.initialMainSurface("?backend=devin"), "devin");
-  assert.equal(restoredNavigation.initialMainSurface("?session=old", { savedBackend: "devin" }), "devin");
-  assert.equal(restoredNavigation.isMainSurface("deepseek"), false);
+  assert.equal(disabledNavigation.isMainSurface("devin"), false);
+  assert.equal(disabledNavigation.initialMainSurface("?surface=devin"), "opencode");
+  assert.equal(disabledNavigation.initialMainSurface("?backend=devin"), "opencode");
+  assert.equal(disabledNavigation.isMainSurface("deepseek"), false);
 });
 
 test("re-enabled Devin appears in unified and legacy backend selectors", async () => {
   const [navModule, shellModule] = await Promise.all([
-    bundleWithDevinEnabled("./src/unified-workspace-nav.ts"),
-    bundleWithDevinEnabled("./src/app-shell.ts")
+    bundleEntry("./src/unified-workspace-nav.ts"),
+    bundleEntry("./src/app-shell.ts")
   ]);
   const dom = new JSDOM("<!doctype html><div id='app'></div>", { url: "https://devmoter.test/?unifiedUI=0" });
   const prior = {

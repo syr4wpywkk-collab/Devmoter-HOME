@@ -1,11 +1,11 @@
 import type { RuntimeConfig } from "./config.ts";
 
-export type ManagedServiceId = "home" | "security-agent" | "base" | "fast" | "hermes" | "devagent";
+export type ManagedServiceId = "home" | "security-agent" | "base" | "fast" | "hermes" | "devagent" | "wrapper";
 
 export interface ManagedService {
   id: ManagedServiceId;
   /** Product module in the shared registry. Hermes is an internal component of devagent; HOME is the host product. */
-  moduleId: "home" | "security-agent" | "base" | "fast" | "devagent";
+  moduleId: "home" | "security-agent" | "base" | "fast" | "devagent" | "wrapper";
   label: string;
   unit: string;
   healthPath: string;
@@ -58,6 +58,14 @@ export const MANAGED_SERVICES: readonly ManagedService[] = [
     port: (config) => config.modules.agent.port.value
   },
   {
+    id: "wrapper",
+    moduleId: "wrapper",
+    label: "Wrapper",
+    unit: "devmoter-home-wrapper.service",
+    healthPath: "/v1/integration/health",
+    port: (config) => config.modules.wrapper.port.value
+  },
+  {
     id: "home",
     moduleId: "home",
     label: "HOME",
@@ -68,7 +76,7 @@ export const MANAGED_SERVICES: readonly ManagedService[] = [
 ];
 
 /** Dependency-first order. Keep the test in runtime/test/model.test.ts pinned to dependencyOrder(catalogModules). */
-export const START_ORDER: readonly ManagedServiceId[] = ["security-agent", "base", "fast", "hermes", "devagent", "home"];
+export const START_ORDER: readonly ManagedServiceId[] = ["security-agent", "base", "fast", "hermes", "devagent", "wrapper", "home"];
 export const STOP_ORDER: readonly ManagedServiceId[] = [...START_ORDER].reverse();
 
 export function serviceById(id: string): ManagedService | undefined {
@@ -92,6 +100,8 @@ export function isServiceEnabled(service: ManagedService, config: RuntimeConfig)
     case "hermes":
     case "devagent":
       return config.modules.agent.enabled.value;
+    case "wrapper":
+      return config.modules.wrapper.enabled.value;
   }
 }
 
@@ -130,6 +140,8 @@ export function selectServices(selectors: readonly string[], config: RuntimeConf
       }
     } else if (selector === "hermes") {
       if (config.modules.agent.enabled.value) wanted.add("hermes");
+    } else if (selector === "wrapper") {
+      if (config.modules.wrapper.enabled.value) wanted.add("wrapper");
     } else {
       unknown.push(selector);
     }

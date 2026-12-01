@@ -63,7 +63,7 @@ test("deepseek is hidden from pickers and falls back while DEEPSEEK_UI_ENABLED i
   assert.equal(initialMainSurface("?backend=deepseek"), "opencode");
 });
 
-test("re-enabled DeepSeek restores routes and selectors without exposing Qwen or Devin", async () => {
+test("re-enabled DeepSeek restores routes and selectors while preserving Devin and hiding Qwen", async () => {
   const [restoredNavigation, navModule, shellModule] = await Promise.all([
     bundleWithDeepseekEnabled("./src/surface-navigation.mjs"),
     bundleWithDeepseekEnabled("./src/unified-workspace-nav.ts"),
@@ -74,7 +74,7 @@ test("re-enabled DeepSeek restores routes and selectors without exposing Qwen or
   assert.equal(restoredNavigation.initialMainSurface("?backend=deepseek"), "deepseek");
   assert.equal(restoredNavigation.initialMainSurface("?session=old", { savedBackend: "deepseek" }), "deepseek");
   assert.equal(restoredNavigation.isMainSurface("qwen"), false);
-  assert.equal(restoredNavigation.isMainSurface("devin"), false);
+  assert.equal(restoredNavigation.isMainSurface("devin"), true);
 
   const dom = new JSDOM("<!doctype html><div id='app'></div>", { url: "https://devmoter.test/?unifiedUI=0" });
   const prior = {
@@ -97,7 +97,7 @@ test("re-enabled DeepSeek restores routes and selectors without exposing Qwen or
     const selector = dom.window.document.querySelector("[data-workspace-backend]");
     assert.ok(selector.querySelector('option[value="deepseek"]'));
     assert.equal(selector.querySelector('option[value="qwen"]'), null);
-    assert.equal(selector.querySelector('option[value="devin"]'), null);
+    assert.ok(selector.querySelector('option[value="devin"]'));
     nav.destroy();
 
     shellModule.mountUnifiedFeatureShell({
@@ -106,7 +106,7 @@ test("re-enabled DeepSeek restores routes and selectors without exposing Qwen or
     const fallback = dom.window.document.querySelector("[data-fallback-backend]");
     assert.ok(fallback.querySelector('option[value="deepseek"]'));
     assert.equal(fallback.querySelector('option[value="qwen"]'), null);
-    assert.equal(fallback.querySelector('option[value="devin"]'), null);
+    assert.ok(fallback.querySelector('option[value="devin"]'));
   } finally {
     Object.assign(globalThis, prior);
     dom.window.close();

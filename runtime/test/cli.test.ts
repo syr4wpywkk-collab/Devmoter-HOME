@@ -60,6 +60,7 @@ test("config print is JSON and contains no secret-like unknown settings", async 
   assert.equal(code, 0);
   const printed = JSON.parse(b.output.join("\n"));
   assert.equal(printed.home.port, 9100);
+  assert.equal(printed.boot.autostart, true);
   assert.equal(JSON.stringify(printed).includes("do-not-print"), false);
 });
 
@@ -70,4 +71,67 @@ test("an invalid port configuration blocks start but not an explicit HOME stop",
   assert.equal(b.log(), "");
   assert.equal(await runCli(["stop", "home"], b.env, b.io), 0);
   assert.equal(b.log().trim(), "--user stop devmoter-home.service");
+});
+
+test("doctor verifies boot-time unit enablement and user lingering", async () => {
+  const b = box();
+  b.env.USER = "devmoter";
+  writeFileSync(path.join(b.home, "bin", "systemctl"), `#!/bin/sh
+if [ "$1" = "--user" ]; then shift; fi
+if [ "$1" = "show" ]; then
+  unit="$2"
+  printf '%s\n' "Id=$unit" "LoadState=loaded" "ActiveState=inactive" "SubState=dead" "UnitFileState=enabled" "Result=success" "ExecMainPID=0" "ExecMainStatus=0" "NRestarts=0"
+  exit 0
+fi
+exit 0
+`);
+  writeFileSync(path.join(b.home, "bin", "loginctl"), "#!/bin/sh\nprintf 'yes\\n'\n");
+  chmodSync(path.join(b.home, "bin", "systemctl"), 0o755);
+  chmodSync(path.join(b.home, "bin", "loginctl"), 0o755);
+  const code = await runCli(["doctor"], b.env, b.io);
+  assert.equal(code, 0, b.errors.join("\n"));
+  assert.match(b.output.join("\n"), /user lingering is enabled/);
+  assert.match(b.output.join("\n"), /all enabled services are enabled/);
+});
+
+test("doctor fails closed when boot-time lingering is disabled", async () => {
+  const b = box();
+  b.env.USER = "devmoter";
+  writeFileSync(path.join(b.home, "bin", "systemctl"), `#!/bin/sh
+if [ "$1" = "--user" ]; then shift; fi
+if [ "$1" = "show" ]; then
+  unit="$2"
+  printf '%s\n' "Id=$unit" "LoadState=loaded" "ActiveState=inactive" "SubState=dead" "UnitFileState=enabled" "Result=success" "ExecMainPID=0" "ExecMainStatus=0" "NRestarts=0"
+  exit 0
+fi
+exit 0
+`);
+  writeFileSync(path.join(b.home, "bin", "loginctl"), "#!/bin/sh\nprintf 'no\\n'\n");
+  chmodSync(path.join(b.home, "bin", "systemctl"), 0o755);
+  chmodSync(path.join(b.home, "bin", "loginctl"), 0o755);
+  const code = await runCli(["doctor"], b.env, b.io);
+  assert.equal(code, 1);
+  assert.match(b.errors.join("\n"), /user lingering is disabled/);
+});
+
+test("doctor treats the boot autostart opt-out as a warning and does not require lingering", async () => {
+  const b = box();
+  b.env.USER = "devmoter";
+  mkdirSync(path.join(b.env.XDG_CONFIG_HOME as string, "devmoter-home"), { recursive: true });
+  writeFileSync(path.join(b.env.XDG_CONFIG_HOME as string, "devmoter-home", "env"), "DEVMOTER_BOOT_AUTOSTART=off\n");
+  writeFileSync(path.join(b.home, "bin", "systemctl"), `#!/bin/sh
+if [ "$1" = "--user" ]; then shift; fi
+if [ "$1" = "show" ]; then
+  unit="$2"
+  printf '%s\n' "Id=$unit" "LoadState=loaded" "ActiveState=inactive" "SubState=dead" "UnitFileState=enabled" "Result=success" "ExecMainPID=0" "ExecMainStatus=0" "NRestarts=0"
+  exit 0
+fi
+exit 0
+`);
+  writeFileSync(path.join(b.home, "bin", "loginctl"), "#!/bin/sh\nprintf 'no\\n'\n");
+  chmodSync(path.join(b.home, "bin", "systemctl"), 0o755);
+  chmodSync(path.join(b.home, "bin", "loginctl"), 0o755);
+  const code = await runCli(["doctor"], b.env, b.io);
+  assert.equal(code, 0, b.errors.join("\n"));
+  assert.match(b.output.join("\n"), /existing lingering and unit enablement are not validated/);
 });

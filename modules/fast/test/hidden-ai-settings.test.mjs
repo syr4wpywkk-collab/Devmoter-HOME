@@ -6,12 +6,12 @@ import { shouldPreserveHiddenBackendPreference } from "../src/feature-flags.mjs"
 const ROOT = new URL("../", import.meta.url);
 
 test("hidden AI backend preferences are retained only when the resolved backend is the safe default", () => {
-  for (const hiddenBackend of ["qwen", "deepseek", "devin"]) {
+  for (const hiddenBackend of ["qwen", "deepseek"]) {
     assert.equal(shouldPreserveHiddenBackendPreference(hiddenBackend, "opencode"), true, `${hiddenBackend} survives the hidden-period fallback`);
     assert.equal(shouldPreserveHiddenBackendPreference(hiddenBackend, "codex"), false);
     assert.equal(shouldPreserveHiddenBackendPreference(hiddenBackend, "api"), false);
   }
-  for (const visibleBackend of ["opencode", "codex", "api", "integrations", "", null, undefined]) {
+  for (const visibleBackend of ["opencode", "codex", "api", "devin", "integrations", "", null, undefined]) {
     assert.equal(shouldPreserveHiddenBackendPreference(visibleBackend, "opencode"), false);
   }
 });
