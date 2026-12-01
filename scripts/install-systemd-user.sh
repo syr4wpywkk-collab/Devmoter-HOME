@@ -154,7 +154,7 @@ fi
 CHAT_OWNER="$(setting DEVMOTER_SECURITY_CHAT_OWNER "")"
 CHAT_ENV=""
 CHAT_ENABLED="$(setting DEVMOTER_HOME_FAST_CHAT 0)"
-for key in DEVMOTER_HOME_FAST_CHAT DEVMOTER_HOME_FAST_SEND DEVMOTER_HOME_FAST_INTERRUPT DEVMOTER_HOME_FAST_DECLINE; do
+for key in DEVMOTER_HOME_FAST_CHAT DEVMOTER_HOME_FAST_SEND DEVMOTER_HOME_FAST_INTERRUPT DEVMOTER_HOME_FAST_DECLINE DEVMOTER_HOME_FAST_ACCEPT; do
   value="$(setting "$key" 0)"
   case "$value" in 0|1) ;; *) echo "$key must be 0 or 1." >&2; exit 1 ;; esac
   if [ "$key" != DEVMOTER_HOME_FAST_CHAT ] && [ "$value" = 1 ] && [ "$CHAT_ENABLED" != 1 ]; then
@@ -162,6 +162,9 @@ for key in DEVMOTER_HOME_FAST_CHAT DEVMOTER_HOME_FAST_SEND DEVMOTER_HOME_FAST_IN
   fi
   CHAT_ENV+="Environment=$key=$value\n"
 done
+if [ "$(setting DEVMOTER_HOME_FAST_ACCEPT 0)" = 1 ] && [ "$(setting DEVMOTER_HOME_FAST_DECLINE 0)" != 1 ]; then
+  echo "FAST approval acceptance requires DEVMOTER_HOME_FAST_DECLINE=1." >&2; exit 1
+fi
 if [ "$CHAT_ENABLED" = 1 ]; then
   if [ "$SECURITY_AGENT_ENABLED" != 1 ] || [ "$(setting DEVMOTER_HOME_AUTH off)" != required ] ||
      ! has_module fast || [[ ! "$CHAT_OWNER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || [ "$CHAT_OWNER" != "$FAST_SIGN_IN_USER" ]; then
