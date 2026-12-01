@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES, parseFastExecution, isFastTurnFinished, parseFastInterruptRequest } from "../src/fast-chat.ts";
+import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES, parseFastExecution, isFastTurnFinished, parseFastInterruptRequest, parseFastApprovalPreviews } from "../src/fast-chat.ts";
 
 const read = { version: 1, backend: "codex", action: "read-thread", threadId: "thread-1" };
 const send = { version: 1, backend: "codex", action: "send-message", threadId: "thread-1", requestId: "request-1", text: "Hello" };
@@ -53,4 +53,12 @@ test("interrupt contract accepts only an exact thread and turn", () => {
   assert.equal(parseFastInterruptRequest({ ...request, method: "turn/start" }), null);
   assert.equal(parseFastInterruptRequest({ ...request, backend: "devin" }), null);
   assert.equal(parseFastChatRequest(request), null);
+});
+
+test("approval safety projection is advisory and rejects invented values", () => {
+  const preview = { approvalId: "a".repeat(64), turnId: "turn-1", kind: "command", description: "build" };
+  assert.equal(parseFastApprovalPreviews([preview], "turn-1")?.[0]?.safety, "unavailable");
+  assert.equal(parseFastApprovalPreviews([{ ...preview, safety: "high-risk" }], "turn-1")?.[0]?.safety, "high-risk");
+  assert.equal(parseFastApprovalPreviews([{ ...preview, safety: "approved" }], "turn-1"), null);
+  assert.equal(parseFastApprovalPreviews([preview], "turn-2"), null);
 });
