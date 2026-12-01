@@ -115,7 +115,11 @@ test("dependency rows distinguish satisfied, stopped, incompatible and unreporte
   const fast = moduleDef("fast");
   const securityRunning = statusReport("security-agent", { version: "0.2.0", state: "running" });
   const baseRunning = statusReport("base", { version: "0.1.0", state: "running" });
-  assert.equal(dependencyRows(fast, definitions, [securityRunning, baseRunning])[0]?.availability, "satisfied");
+  assert.equal(dependencyRows(fast, definitions, [securityRunning, baseRunning])[0]?.availability, "unknown");
+  const required = fast.dependencies?.[0]?.capabilities ?? [];
+  const withCapabilities = (status: "available" | "unavailable") => statusReport("security-agent", { integration: { capabilities: { ...capabilities("security-agent"), capabilities: required.map(id => ({ id, status })) } } });
+  assert.equal(dependencyRows(fast, definitions, [withCapabilities("available"), baseRunning])[0]?.availability, "satisfied");
+  assert.equal(dependencyRows(fast, definitions, [withCapabilities("unavailable"), baseRunning])[0]?.availability, "unavailable");
   assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, state: "stopped", reason: "connection-refused", openUrl: null }, baseRunning])[0]?.availability, "unavailable");
   assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, version: "0.1.0" }, baseRunning])[0]?.availability, "incompatible");
   assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, version: null }, baseRunning])[0]?.availability, "unknown");
@@ -214,4 +218,14 @@ test("loading and disconnected module states remain visually distinct", () => {
   assert.equal(reasonKey(undefined, "connecting"), "reason.checking");
   assert.equal(stateLabelKey(undefined, "disconnected"), "state.unknown");
   assert.equal(reasonKey(undefined, "disconnected"), "reason.unknown");
+});
+
+ test("activity reportedness and invalid date handling", () => {
+  const partial = fastOperations(summary("fast", "0.2.0", { aiSessions: { total: 4 } }));
+  assert.equal(partial?.sessionsReported, false);
+  assert.equal(partial?.projectsReported, false);
+  const empty = fastOperations(summary("fast", "0.2.0", { projects: { items: [] } }));
+  assert.equal(empty?.projectsReported, true);
+  const invalid = fastOperations(summary("fast", "0.2.0", { aiSessions: { items: [{ id: "s1", updatedAt: 1e20 }] } }));
+  assert.equal(invalid?.recentSessions[0]?.updatedAt, null);
 });
