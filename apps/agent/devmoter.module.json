@@ -1,6 +1,6 @@
 {
-  "$comment": "HOME Module Registry entry for DevMoter Agent. HOME reads this to link, embed status and show notices; it grants HOME no control over runs.",
-  "id": "agent",
+  "$comment": "Canonical integration contract v1. Owner-session UI and legacy registry metadata remain for compatibility.",
+  "id": "devagent",
   "name": {
     "ja": "DevMoter Agent",
     "en": "DevMoter Agent"
@@ -53,9 +53,17 @@
   },
   "boundary": {
     "process": "separate",
-    "auth": "own access token",
-    "network": "loopback only by default",
-    "telemetry": false
+    "inbound": "loopback",
+    "egress": "user-configured",
+    "authentication": [
+      "own-session",
+      "security-agent"
+    ],
+    "secrets": [
+      "module-owned",
+      "environment"
+    ],
+    "telemetry": "disabled"
   },
   "upstream": {
     "module": "modules/devagent",
@@ -106,5 +114,76 @@
         "status": "planned"
       }
     ]
-  }
+  },
+  "schemaVersion": 1,
+  "kind": "service",
+  "endpoints": {
+    "health": {
+      "path": "/v1/integration/health",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    },
+    "readiness": {
+      "path": "/v1/integration/readiness",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    },
+    "capabilities": {
+      "path": "/v1/integration/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    }
+  },
+  "api": [
+    {
+      "basePath": "/v1",
+      "major": 1,
+      "state": "current"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "agent-runs",
+      "status": "available"
+    },
+    {
+      "id": "sessions",
+      "status": "available"
+    },
+    {
+      "id": "approvals",
+      "status": "available"
+    },
+    {
+      "id": "automations",
+      "status": "planned"
+    }
+  ],
+  "dependencies": [
+    {
+      "module": "security-agent",
+      "version": "^0.2.0",
+      "optional": true,
+      "capabilities": [
+        "secrets",
+        "countermeasures"
+      ],
+      "reason": "optional fail-closed defense gate"
+    }
+  ]
 }

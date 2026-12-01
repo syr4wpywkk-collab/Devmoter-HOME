@@ -14,6 +14,8 @@ export interface AgentConfig {
   /** Hermes API_SERVER_KEY. Server-side only; never sent to the browser. */
   hermesKey: string;
   securityAgentUrl: string | null;
+  /** Service token for the Security Agent. Server-side only; never sent to the browser. */
+  securityAgentToken: string;
   staticDir: string | null;
   /** HOME dashboard URL for the back link; only ever a loopback/http(s) URL. */
   homeUrl: string;
@@ -45,10 +47,23 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     hermesUrl: (env.HERMES_API_URL ?? 'http://127.0.0.1:8642').replace(/\/+$/, ''),
     hermesKey: env.HERMES_API_KEY ?? env.API_SERVER_KEY ?? '',
     securityAgentUrl: env.DEVMOTER_SECURITY_AGENT_URL ? env.DEVMOTER_SECURITY_AGENT_URL.replace(/\/+$/, '') : null,
+    securityAgentToken: loadSecurityToken(env),
     staticDir: env.DEVMOTER_AGENT_STATIC_DIR ?? null,
     homeUrl: /^https?:\/\//.test(env.DEVMOTER_HOME_URL ?? '') ? env.DEVMOTER_HOME_URL! : 'http://127.0.0.1:5178/',
     allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, ...extraHosts],
   };
+}
+
+function loadSecurityToken(env: NodeJS.ProcessEnv): string {
+  const direct = env.DEVMOTER_SECURITY_AGENT_TOKEN?.trim();
+  if (direct) return direct;
+  const file = env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
+  if (!file) return '';
+  try {
+    return readFileSync(file, 'utf8').trim();
+  } catch {
+    return '';
+  }
 }
 
 function loadOrCreateToken(dataDir: string): string {

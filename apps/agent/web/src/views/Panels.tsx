@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, type AuditEntry, type Mode, type ModelInventory, type NamedItem, type Status, type ToolsResponse } from '../lib/api';
+import { api, type AuditEntry, type Mode, type ModelInventory, type RunView, type NamedItem, type Status, type ToolsResponse } from '../lib/api';
 import { useI18n, type TKey } from '../lib/i18n';
 import { applyTheme, loadTheme, type ThemePref } from '../lib/theme';
 
@@ -48,6 +48,76 @@ function ItemList({ items }: { items: NamedItem[] }) {
         </li>
       ))}
     </ul>
+  );
+}
+
+
+export function TasksView() {
+  const { t } = useI18n();
+  const [runs, setRuns] = useState<RunView[] | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  const [tick, setTick] = useState(0);
+  const [stopping, setStopping] = useState<string | null>(null);
+
+  useEffect(() => {
+    const timer = setInterval(() => setTick((n) => n + 1), 3000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
+    let live = true;
+    api.runs().then((d) => {
+      if (!live) return;
+      setRuns(d);
+      setError(null);
+    }).catch((e: Error) => live && setError(e.message));
+    return () => {
+      live = false;
+    };
+  }, [tick]);
+
+  const stop = async (runId: string) => {
+    setStopping(runId);
+    try {
+      await api.stop(runId);
+      setTick((n) => n + 1);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setStopping(null);
+    }
+  };
+
+  if (error) return <div className="panel"><div className="banner error" role="alert">{error} <button className="link" onClick={() => setTick((n) => n + 1)}>{t('common.retry')}</button></div></div>;
+  if (!runs) return <div className="panel"><p className="muted pad">{t('common.loading')}</p></div>;
+  const sorted = [...runs].sort((a, b) => b.startedAt - a.startedAt);
+  return (
+    <div className="panel">
+      {sorted.length === 0 ? <p className="muted pad">{t('tasks.empty')}</p> : (
+        <div className="table-wrap">
+          <table>
+            <thead><tr><th>{t('tasks.run')}</th><th>{t('tasks.mode')}</th><th>{t('tasks.status')}</th><th>{t('tasks.started')}</th><th>{t('tasks.tokens')}</th><th>{t('tasks.pending')}</th><th></th></tr></thead>
+            <tbody>
+              {sorted.map((run) => {
+                const active = ['running', 'waiting_for_approval', 'stopping'].includes(run.status);
+                const statusKey = run.status === 'waiting_for_approval' ? 'run.waiting' : run.status === 'completed' ? 'run.completed' : run.status === 'cancelled' ? 'run.cancelled' : run.status === 'failed' ? 'run.failed' : run.status === 'stopping' ? 'run.stopping' : 'run.running';
+                return (
+                  <tr key={run.runId}>
+                    <td><code>{run.runId.slice(0, 12)}</code></td>
+                    <td>{t(`mode.${run.mode}` as TKey)}</td>
+                    <td><span className={`pill ${run.status === 'failed' ? 'danger' : active ? 'warn' : 'ok'}`}>{t(statusKey as TKey)}</span></td>
+                    <td>{new Date(run.startedAt).toLocaleString()}</td>
+                    <td className="num">{(run.inputTokens + run.outputTokens).toLocaleString()}</td>
+                    <td className="num">{run.pendingApprovals + run.pendingClarifications}</td>
+                    <td>{active && run.status !== 'stopping' && <button className="btn danger" disabled={stopping === run.runId} onClick={() => void stop(run.runId)}>{t('chat.stop')}</button>}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </div>
   );
 }
 

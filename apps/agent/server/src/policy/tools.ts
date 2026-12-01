@@ -34,7 +34,7 @@ const KNOWN_TOOLS: Record<string, Spec> = {
   skill_view: read,
   skills_list: read,
   todo: pure,
-  clarify: { ...pure, unsupported: 'clarification prompts have no answer path in DevMoter Agent yet' },
+  clarify: pure,
   web_search: net,
   web_extract: net,
   vision_analyze: net,
@@ -73,7 +73,7 @@ export function classifyTool(name: string): ToolPolicy {
 /** DevMoter product adapters (Phase 4). Declared so UI and policy can see them; none is connected yet. */
 export interface ProductAdapter {
   id: string;
-  product: 'fast' | 'base' | 'office' | 'math' | 'security';
+  product: 'fast' | 'base' | 'office' | 'math' | 'security' | 'wrapper';
   status: 'not_connected';
   risk: Risk;
 }
@@ -84,4 +84,5 @@ export const PRODUCT_ADAPTERS: ProductAdapter[] = [
   { id: 'office.documents', product: 'office', status: 'not_connected', risk: 'high' },
   { id: 'math.engine', product: 'math', status: 'not_connected', risk: 'low' },
   { id: 'security.agent', product: 'security', status: 'not_connected', risk: 'critical' },
+  { id: 'wrapper.execution', product: 'wrapper', status: 'not_connected', risk: 'critical' },
 ];

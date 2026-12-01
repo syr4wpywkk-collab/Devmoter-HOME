@@ -1,7 +1,11 @@
 /**
- * Security Agent boundary. Privileged actions need an explicit allow from the Security Agent;
- * when it is not configured, unreachable, slow or answers anything else, the answer is deny.
- * The request/response shape is provisional until the Security Agent spec lands.
+ * Security Agent boundary. Privileged actions need an explicit allow from the
+ * Security Agent's `/v1/check` countermeasure gate; when it is not configured,
+ * unreachable, slow or answers anything else, the answer is deny.
+ *
+ * `/v1/check` is deliberately small: it answers whether active countermeasures
+ * allow a principal to perform a defended operation. Fine-grained permission
+ * grants are a separate integration contract still pending in packages/contracts.
  */
 export interface SecurityRequest {
   action: 'tool.execute' | 'approval.widen' | 'approval.grant';
@@ -37,40 +41,70 @@ export class UnconfiguredSecurityAgent implements SecurityAuthorizer {
   }
 }
 
+const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+export const DEVAGENT_SECURITY_PRINCIPAL = 'service:devagent';
+
 export class HttpSecurityAgent implements SecurityAuthorizer {
   private readonly url: string;
+  private readonly token: string;
+  private readonly principal: string;
   private readonly fetchImpl: typeof fetch;
   private readonly timeoutMs: number;
+  private readonly configError: string | null;
 
-  constructor(url: string, fetchImpl: typeof fetch = fetch, timeoutMs = 3000) {
-    this.url = url;
+  constructor(url: string, token = '', fetchImpl: typeof fetch = fetch, timeoutMs = 3000, principal = DEVAGENT_SECURITY_PRINCIPAL) {
+    this.url = url.replace(/\/+$/, '');
+    this.token = token;
+    this.principal = principal;
     this.fetchImpl = fetchImpl;
     this.timeoutMs = timeoutMs;
+    this.configError = validateAgentUrl(this.url) ?? (this.token ? null : 'security_agent_token_missing');
   }
 
   async status(): Promise<SecurityStatus> {
+    if (this.configError) return { configured: true, available: false, detail: this.configError };
     try {
-      const res = await this.fetchImpl(`${this.url}/health`, { signal: AbortSignal.timeout(this.timeoutMs) });
+      const res = await this.fetchImpl(`${this.url}/v1/health`, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
       return { configured: true, available: res.ok, detail: res.ok ? null : `HTTP ${res.status}` };
     } catch {
       return { configured: true, available: false, detail: 'security_agent_unreachable' };
     }
   }
 
-  async authorize(req: SecurityRequest): Promise<SecurityDecision> {
+  async authorize(_req: SecurityRequest): Promise<SecurityDecision> {
+    if (this.configError) return { allow: false, reason: this.configError, source: 'fail-closed' };
+    const target = new URL('/v1/check', `${this.url}/`);
+    target.searchParams.set('principal', this.principal);
+    target.searchParams.set('op', 'tool_execution');
     try {
-      const res = await this.fetchImpl(`${this.url}/v1/authorize`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(req),
+      const res = await this.fetchImpl(target, {
+        headers: { authorization: `Bearer ${this.token}` },
+        redirect: 'error',
         signal: AbortSignal.timeout(this.timeoutMs),
       });
-      if (!res.ok) return { allow: false, reason: `security_agent_http_${res.status}`, source: 'fail-closed' };
-      const body = (await res.json()) as { allow?: unknown; reason?: unknown };
-      if (body.allow === true) return { allow: true, reason: String(body.reason ?? 'allowed'), source: 'security-agent' };
-      return { allow: false, reason: String(body.reason ?? 'denied'), source: 'security-agent' };
+      if (res.status !== 200 && res.status !== 403) return { allow: false, reason: `security_agent_http_${res.status}`, source: 'fail-closed' };
+      const body = (await res.json()) as { allowed?: unknown; reason?: unknown; policy?: unknown };
+      if (typeof body.allowed !== 'boolean' || body.allowed !== (res.status === 200)) {
+        return { allow: false, reason: 'security_agent_malformed_decision', source: 'fail-closed' };
+      }
+      return {
+        allow: body.allowed,
+        reason: String(body.reason ?? body.policy ?? (body.allowed ? 'no_countermeasure' : 'denied')),
+        source: 'security-agent',
+      };
     } catch {
       return { allow: false, reason: 'security_agent_unavailable', source: 'fail-closed' };
     }
   }
+}
+
+function validateAgentUrl(value: string): string | null {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return 'security_agent_url_invalid';
+  }
+  if (url.protocol !== 'http:' || !LOOPBACK.has(url.hostname)) return 'security_agent_url_not_loopback_http';
+  return null;
 }

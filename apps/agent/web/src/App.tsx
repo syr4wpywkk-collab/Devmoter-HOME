@@ -3,7 +3,7 @@ import { api, UNAUTHORIZED_EVENT, type Status } from './lib/api';
 import { DICTS, I18nContext, detectLang, type Lang, type TKey } from './lib/i18n';
 import { ChatView } from './views/ChatView';
 import { Login } from './views/Login';
-import { ActivityView, ModelsView, NotConnected, SecurityView, SettingsView, SkillsView, ToolsView, AutomationsView } from './views/Panels';
+import { ActivityView, ModelsView, NotConnected, SecurityView, SettingsView, SkillsView, TasksView, ToolsView, AutomationsView } from './views/Panels';
 
 export type Route = 'chat' | 'agents' | 'tasks' | 'automations' | 'memory' | 'skills' | 'tools' | 'mcp' | 'projects' | 'models' | 'activity' | 'security' | 'settings';
 
@@ -11,7 +11,7 @@ export type Route = 'chat' | 'agents' | 'tasks' | 'automations' | 'memory' | 'sk
 const NAV: { id: Route; icon: string; connected: boolean }[] = [
   { id: 'chat', icon: 'M4 5h16v11H8l-4 4z', connected: true },
   { id: 'agents', icon: 'M12 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8zm-7 18a7 7 0 0 1 14 0', connected: false },
-  { id: 'tasks', icon: 'M5 6h14M5 12h14M5 18h9', connected: false },
+  { id: 'tasks', icon: 'M5 6h14M5 12h14M5 18h9', connected: true },
   { id: 'automations', icon: 'M12 3v4m0 10v4m9-9h-4M7 12H3m14.5-6.5-2.8 2.8M9.3 14.7l-2.8 2.8m0-11 2.8 2.8m5.4 5.4 2.8 2.8', connected: true },
   { id: 'memory', icon: 'M6 4h12v16H6zM9 8h6M9 12h6', connected: false },
   { id: 'skills', icon: 'M12 3l2.6 5.5 6 .8-4.4 4.1 1.1 6L12 16.6 6.7 19.4l1.1-6L3.4 9.3l6-.8z', connected: true },
@@ -104,7 +104,7 @@ export function App() {
     security: () => <SecurityView status={status} />,
     settings: () => <SettingsView status={status} onChange={refreshStatus} onSignOut={() => setAuthed(false)} />,
     agents: () => <NotConnected route="agents" />,
-    tasks: () => <NotConnected route="tasks" />,
+    tasks: () => <TasksView />,
     memory: () => <NotConnected route="memory" />,
     mcp: () => <NotConnected route="mcp" />,
     projects: () => <NotConnected route="projects" />,

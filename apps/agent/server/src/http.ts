@@ -70,8 +70,11 @@ const StartRun = z.object({
   model: z.string().max(200).optional(),
   provider: z.string().max(100).optional(),
   reasoningEffort: z.enum(['low', 'medium', 'high']).optional(),
+  idempotencyKey: z.string().regex(/^[!-~]{1,255}$/).optional(),
 }).strict().refine((v) => !v.provider || v.model, { message: 'provider requires model', path: ['model'] });
 const Approval = z.object({ requestId: z.string().min(1).max(256), choice: z.enum(['once', 'session', 'always', 'deny']) }).strict();
+const Clarification = z.object({ requestId: z.string().min(1).max(256), answer: z.string().min(1).max(16_384) }).strict();
+const Steer = z.object({ input: z.string().min(1).max(16_384) }).strict();
 const Login = z.object({ token: z.string().min(1).max(512) }).strict();
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
@@ -89,7 +92,7 @@ function safeEqual(a: string, b: string): boolean {
 function runView(r: RunRecord) {
   return {
     runId: r.runId, sessionId: r.sessionId, mode: r.mode.id, status: r.status, startedAt: r.startedAt, endedAt: r.endedAt,
-    inputTokens: r.inputTokens, outputTokens: r.outputTokens, pendingApprovals: r.pending.size,
+    inputTokens: r.inputTokens, outputTokens: r.outputTokens, pendingApprovals: r.pending.size, pendingClarifications: r.pendingClarifications.size,
   };
 }
 
@@ -116,7 +119,50 @@ export function createApp(deps: AppDeps): Server {
     }
   };
 
+  const moduleIdentity = { id: 'devagent', version: MODULE_VERSION };
+  // Coalesce concurrent status probes; a slow upstream must not hang HOME.
+  let factsInFlight: Promise<{ engine: Awaited<ReturnType<Engine['status']>> | null; security: Awaited<ReturnType<SecurityAuthorizer['status']>> | null }> | null = null;
+  const integrationFacts = async () => {
+    if (!factsInFlight) {
+      factsInFlight = Promise.all([
+        Promise.resolve().then(() => deps.engine.status()).catch(() => null),
+        Promise.resolve().then(() => deps.security.status()).catch(() => null),
+      ]).then(([engine, security]) => ({ engine, security })).finally(() => { factsInFlight = null; });
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        factsInFlight,
+        new Promise<{ engine: null; security: null }>(resolve => { timer = setTimeout(() => resolve({ engine: null, security: null }), 900); timer.unref?.(); }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   const publicRoutes: [string, RegExp, Handler][] = [
+    ['GET', /^\/v1\/integration\/health$/, async () => ({ schemaVersion: 1, module: moduleIdentity, status: 'pass', checkedAt: new Date().toISOString() })],
+    ['GET', /^\/v1\/integration\/readiness$/, async ({ res }) => {
+      const { engine, security } = await integrationFacts();
+      const ready = engine?.reachable === true && engine.authenticated === true && engine.capabilities.runs && engine.capabilities.sessions;
+      const checks = [
+        { id: 'execution-engine', required: true, status: ready ? 'pass' : 'fail' },
+        { id: 'security-agent', dependency: 'security-agent', required: false, status: security?.available ? 'pass' : security?.configured === false ? 'skipped' : 'fail' },
+      ];
+      send(res, ready ? 200 : 503, { schemaVersion: 1, module: moduleIdentity, status: ready ? 'ready' : 'not-ready', checkedAt: new Date().toISOString(), checks });
+      return undefined;
+    }],
+    ['GET', /^\/v1\/integration\/capabilities$/, async () => {
+      const { engine, security } = await integrationFacts();
+      const connected = engine?.reachable === true && engine.authenticated === true;
+      const status = (available: boolean | undefined) => connected && available ? 'available' : 'unavailable';
+      return { schemaVersion: 1, module: moduleIdentity, generatedAt: new Date().toISOString(), capabilities: [
+        { id: 'agent-runs', status: status(engine?.capabilities.runs) },
+        { id: 'sessions', status: status(engine?.capabilities.sessions) },
+        { id: 'approvals', status: connected && engine?.capabilities.approvals ? security?.available ? 'available' : 'degraded' : 'unavailable' },
+        { id: 'automations', status: 'planned' },
+      ] };
+    }],
     ['GET', /^\/healthz$/, async () => ({ ok: true, module: 'agent', version: MODULE_VERSION })],
     ['GET', /^\/api\/auth\/status$/, async ({ req }) => ({ authenticated: isAuthed(req) })],
     ['POST', /^\/api\/auth\/login$/, async ({ body, res }) => {
@@ -170,7 +216,7 @@ export function createApp(deps: AppDeps): Server {
       await ensureModelAllowed(input.model, input.provider);
       const mode = MODES[input.mode as keyof typeof MODES];
       const run = await deps.runs.start(
-        { sessionId: input.sessionId, input: input.input, model: input.model, provider: input.provider, reasoningEffort: input.reasoningEffort },
+        { sessionId: input.sessionId, input: input.input, model: input.model, provider: input.provider, reasoningEffort: input.reasoningEffort, idempotencyKey: input.idempotencyKey },
         mode,
       );
       return runView(run);
@@ -188,6 +234,16 @@ export function createApp(deps: AppDeps): Server {
     ['POST', /^\/api\/runs\/([^/]+)\/approval$/, async ({ params, body }) => {
       const { requestId, choice } = parse(Approval, await body());
       await deps.runs.approve(params[0], requestId, choice);
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/clarify$/, async ({ params, body }) => {
+      const { requestId, answer } = parse(Clarification, await body());
+      await deps.runs.clarify(params[0], requestId, answer);
+      return { ok: true };
+    }],
+    ['POST', /^\/api\/runs\/([^/]+)\/steer$/, async ({ params, body }) => {
+      const { input } = parse(Steer, await body());
+      await deps.runs.steer(params[0], input);
       return { ok: true };
     }],
     ['GET', /^\/api\/models$/, async () => deps.engine.listModels()],
@@ -230,7 +286,11 @@ export function createApp(deps: AppDeps): Server {
       };
       const ctx = (params: string[]): Ctx => ({ req, res, url, params, body: () => readJson(req) });
       const pub = match(publicRoutes);
-      if (pub) return send(res, 200, await pub.h(ctx(pub.params)));
+      if (pub) {
+        const out = await pub.h(ctx(pub.params));
+        if (!res.writableEnded) send(res, 200, out);
+        return;
+      }
       if (url.pathname.startsWith('/api/')) {
         if (!isAuthed(req)) throw new HttpError(401, 'unauthorized', 'Sign in to DevMoter Agent first');
         const hit = match(routes);
@@ -239,6 +299,7 @@ export function createApp(deps: AppDeps): Server {
         if (out !== undefined) send(res, 200, out);
         return;
       }
+      if (url.pathname.startsWith('/v1/integration/')) throw new HttpError(404, 'not_found', 'No such integration endpoint');
       if (method === 'GET' || method === 'HEAD') return serveStatic(deps.staticDir, url.pathname, res);
       throw new HttpError(404, 'not_found', 'Not found');
     } catch (err) {

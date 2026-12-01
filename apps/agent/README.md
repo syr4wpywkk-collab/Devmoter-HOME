@@ -62,14 +62,19 @@ Broker token; the error names `hermes auth list <provider>` / `hermes auth remov
 
 | Area | State |
 |---|---|
-| Chat: sessions, search, history, branch, streaming, Markdown/math/code, stop, approvals, model/reasoning select, tool and sub-agent events, token use | Connected to Hermes |
-| Skills, Tools (with DevMoter risk policy), Models, Activity, Security, Settings | Connected (read-only where Hermes is) |
+| Chat: sessions, search, history, branch, streaming, Markdown/math/code, stop, steering, approvals, clarification prompts, model/reasoning select, tool and sub-agent events, token use | Connected to Hermes |
+| Skills, Tools (with DevMoter risk policy), Models, Activity, Security, Settings, Tasks (run status/cancel) | Connected (read-only where Hermes is) |
 | Automations | Shown when Hermes enables `jobs_admin`; read-only |
-| Agents, Tasks, Memory, MCP, Projects; Decide/Automation modes; file attachments; pause/resume; FAST/BASE/Office/Math adapters | Not connected (shown as such) |
+| Agents, Memory, MCP, Projects; Decide/Automation modes; file attachments; pause/resume; FAST/BASE/Office/Math/Wrapper adapters | Not connected (shown as such) |
 
 Enforcement limit: DevMoter can deny before execution only for tools Hermes routes through approval; other
 disallowed tools are stopped as soon as `tool.started` arrives. Hard pre-execution enforcement needs a Hermes-side
 policy hook (Phase 5).
+
+Run recovery: stream loss is reconciled against Hermes run status before a run is failed, and active run
+ids/modes (not prompts or outputs) are persisted so a restarted control plane can re-adopt supervision. Prompt
+injection mitigation is documented in `docs/integration-contract-requirements.md`; it is not a guarantee that
+malicious tool or web content is harmless.
 
 ## Checks
 
