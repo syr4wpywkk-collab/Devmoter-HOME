@@ -31,6 +31,7 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 UNIT_DIR="$CONFIG_HOME/systemd/user"
 ENV_DIR="$CONFIG_HOME/devmoter-home"
 ENV_FILE="$ENV_DIR/env"
+FAST_BASE_ENV="$ENV_DIR/fast-base.env"
 BANNER="# Managed by DevMoter HOME (scripts/install-systemd-user.sh); put local settings in $ENV_FILE"
 SECURITY_BIN="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}/devmoter-security"
 SAFE_PATH='^/[A-Za-z0-9_./+-]+$'
@@ -123,6 +124,7 @@ render() {
   printf '%s\n' "$BANNER"
   sed -e "s#@WORKDIR@#$REPO#g" -e "s#@PORT@#$PORT#g" -e "s#@NODE@#$NODE#g" -e "s#@ENVFILE@#$ENV_FILE#g" \
       -e "s#@NODEDIR@#${NODE%/*}#g" -e "s#@CONFIGDIR@#$ENV_DIR#g" -e "s#@BASE_CONFIG@#$ENV_DIR/base.config.json#g" \
+      -e "s#@FAST_BASE_ENV@#$FAST_BASE_ENV#g" \
       -e "s#@SECURITY_TOKEN@#$SECURITY_TOKEN#g" -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
       -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
       -e "s#@HOME_AFTER@#$HOME_AFTER#g" -e "s#@HOME_WANTS@#$HOME_WANTS#g" \

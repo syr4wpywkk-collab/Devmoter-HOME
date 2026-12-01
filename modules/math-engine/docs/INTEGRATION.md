@@ -243,13 +243,12 @@ its process/container boundary.
 FAST's Office/XLSX path currently consumes a **vendored copy** of the WASM
 package under `modules/fast/vendor/calc-wasm/`, loaded by
 `modules/fast/server/office/calc-engine.mjs`; `modules/fast/scripts/build-calc-engine.mjs`
-copies a build from `modules/math-engine` into FAST. FAST also carries a
-duplicated `modules/fast/math-engine/` source/fixture tree.
-
-That duplication is a drift risk. This session treats `modules/math-engine` as
-the canonical source but does not modify FAST's track-owned files. FAST/Office
-integration work should migrate consumers to one build artifact/versioned
-interface, then update or remove the duplicate in the owning track.
+copies a build from `modules/math-engine` into FAST. FAST previously also
+carried a duplicated `modules/fast/math-engine/` source/fixture tree; that
+duplicate (and the duplicated `modules/fast/base/` tree) was removed by the
+storage cleanup for #248, leaving `modules/math-engine` and `modules/base`
+as the only canonical sources. The vendored `calc-wasm` build artifact above
+remains a build copy, regenerated from the canonical tree.
 
 ### DevAgent
 
