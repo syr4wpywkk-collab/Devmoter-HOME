@@ -348,6 +348,7 @@ export function createBrowserSessionManager({
   now = Date.now,
   readPreviewListener = readListenerIdentity,
   resolvePreviewHost = listenerConnectHost,
+  startRelay = startPreviewRelay,
   listProcesses = readProcessTable,
   killProcess = (pid, signal) => process.kill(pid, signal),
   isProcessAlive = processAlive,
@@ -567,6 +568,7 @@ export function createBrowserSessionManager({
     session.stopping = (async () => {
       const wasActive = session.active;
       session.active = false;
+      session.ready = false;
       session.cdp?.drain?.(["Browser.close", "Page.stopScreencast", "Page.screencastFrameAck"]);
       session.stoppedAt = session.stoppedAt || now();
       session.stopReason = session.stopReason || reason;
@@ -701,7 +703,9 @@ export function createBrowserSessionManager({
 
   function requireSession(sessionId, caller) {
     const session = findSession(sessionId);
-    if (!session || !session.active) throw httpError("Browser session not found", 404, "session_not_found");
+    if (!session || !session.active || !session.ready) {
+      throw httpError("Browser session not found", 404, "session_not_found");
+    }
     if (!ownsSession(session, caller)) {
       throw httpError("This browser session belongs to another device", 403, "session_forbidden");
     }
@@ -837,21 +841,51 @@ export function createBrowserSessionManager({
     cdp.onClose(reason => { void stopSession(session, "cdp_" + reason); });
   }
 
-  // Checked before a start publishes its session: the owner must still be
-  // authorized and the preview must be the one the start was for.
-  function assertStartCurrent(ticket, preview) {
+  // Cancellation is checked independently of preview resolution, including
+  // the case where the preview was deleted before resolveProject returned.
+  function assertStartTicketCurrent(ticket) {
     if (ticket.revoked) {
       throw ticket.agentId
         ? httpError("Agent browser access revoked", 403, "agent_revoked")
         : httpError("Device authorization revoked", 403, "device_revoked");
     }
+
+    if (ticket.cancelled) {
+      throw httpError(
+        "The approved live preview changed; start a new browser session",
+        409,
+        "preview_changed"
+      );
+    }
+  }
+
+  function assertStartCurrent(ticket, preview) {
+    assertStartTicketCurrent(ticket);
+
     const current = getPreview(ticket.projectId);
     if (
-      ticket.cancelled || !current || current.token !== preview.token ||
-      current.host !== preview.host || Number(current.port) !== Number(preview.port) ||
+      !current ||
+      current.token !== preview.token ||
+      current.host !== preview.host ||
+      Number(current.port) !== Number(preview.port) ||
+      current.listener !== ticket.previewListener ||
       readPreviewListener(current.host, current.port) !== ticket.previewListener
     ) {
-      throw httpError("The approved live preview changed; start a new browser session", 409, "preview_changed");
+      throw httpError(
+        "The approved live preview changed; start a new browser session",
+        409,
+        "preview_changed"
+      );
+    }
+  }
+
+  function assertStartingSessionActive(session) {
+    if (!session.active || sessions.get(session.projectId) !== session) {
+      throw httpError(
+        "Browser session stopped during startup",
+        409,
+        "session_not_found"
+      );
     }
   }
 
@@ -876,14 +910,28 @@ export function createBrowserSessionManager({
 
   async function startSession(projectId, { viewport, deviceId = null, driver: initialDriver = "user", tokenId = null } = {}, startTicket) {
     await reclaimed;
+    assertStartTicketCurrent(startTicket);
+
     const agentId = startTicket.agentId;
     if (!deviceId && !agentId) throw httpError("A browser session needs a trusted device or an agent owner", 403, "owner_required");
     const status = browserAutomationStatus({ env, spawnSyncImpl });
     if (!status.enabled) throw httpError("Browser automation is disabled; set DEVMOTER_BROWSER_AUTOMATION=1 to opt in", 409, "browser_disabled");
     if (!status.available) throw httpError("Browser automation is enabled but no supported Chromium/Chrome binary is available", 503, "browser_unavailable");
+
     const project = await resolveProject(String(projectId || ""));
     startTicket.projectId = project.id;
-    const { preview, policy } = contextFor(project);
+    assertStartTicketCurrent(startTicket);
+
+    const { preview: registeredPreview, policy } = contextFor(project);
+
+    // Keep the approved identity immutable throughout asynchronous startup.
+    const preview = Object.freeze({
+      host: registeredPreview.host,
+      port: registeredPreview.port,
+      token: registeredPreview.token,
+      listener: registeredPreview.listener
+    });
+
     // The session is bound to the process listening on the preview port now,
     // which must be the one the preview was registered for.
     const previewListener = readPreviewListener(preview.host, preview.port);
@@ -911,48 +959,104 @@ export function createBrowserSessionManager({
     starting.set(project.id, startTicket);
     try {
       if (existing) await stopSession(existing, "replaced");
+
+      // Cancellation can occur while an older session is being stopped.
+      assertStartCurrent(startTicket, preview);
+
       const detected = detectBrowserBinary({ env, spawnSyncImpl });
       await mkdir(profilesDir, { recursive: true, mode: 0o700 });
       const profileDir = join(profilesDir, `remote-${process.pid}-${randomUUID()}`);
       await mkdir(profileDir, { recursive: true, mode: 0o700 });
       // Unix socket paths are short (108 bytes), so the relay lives in its own
       // 0700 directory under the host temp dir rather than in the profile.
-      const relayDir = await mkdtemp(join(tmpdir().length < 60 ? tmpdir() : "/tmp", "devmoter-relay-"));
-      await chmod(relayDir, 0o700);
-      const relaySocket = join(relayDir, "s");
+      let relayDir;
+      let relay;
       const cleanupStartFiles = () => Promise.all([
         rm(profileDir, { recursive: true, force: true }).catch(() => {}),
-        rm(relayDir, { recursive: true, force: true }).catch(() => {})
+        relayDir
+          ? rm(relayDir, { recursive: true, force: true }).catch(() => {})
+          : Promise.resolve()
       ]);
+
+      try {
+        relayDir = await mkdtemp(join(tmpdir().length < 60 ? tmpdir() : "/tmp", "devmoter-relay-"));
+        await chmod(relayDir, 0o700);
+        assertStartCurrent(startTicket, preview);
+      } catch (error) {
+        await cleanupStartFiles();
+        throw error;
+      }
+
+      const relaySocket = join(relayDir, "s");
+
       let wrapped;
       try {
         wrapped = buildRemoteBrowserSandbox({
-          projectPath: project.path, profileDir, relaySocket, binary: detected.binary,
-          browserArgs: remoteBrowserArgs(profileDir, policy), policy, env, spawnSyncImpl
+          projectPath: project.path,
+          profileDir,
+          relaySocket,
+          binary: detected.binary,
+          browserArgs: remoteBrowserArgs(profileDir, policy),
+          policy,
+          env,
+          spawnSyncImpl
         });
       } catch (error) {
         await cleanupStartFiles();
         throw Object.assign(error, { statusCode: 409, code: "sandbox_required" });
       }
+
       const owner = { session: null };
-      let relay;
+
       try {
-        relay = await startPreviewRelay({
+        relay = await startRelay({
           socketPath: relaySocket,
           host: previewConnectHost,
           port: policy.port,
-          allow: () => Boolean(owner.session?.active) && readPreviewListener(preview.host, preview.port) === previewListener
+          allow: () => {
+            if (!owner.session?.active) return false;
+            try {
+              assertStartCurrent(startTicket, preview);
+              return true;
+            } catch {
+              return false;
+            }
+          }
         });
       } catch (error) {
         await cleanupStartFiles();
+        assertStartCurrent(startTicket, preview);
         throw httpError("Chromium could not be prepared: " + String(error?.message || error).slice(0, 300), 502, "browser_start_failed");
       }
-      const child = spawnImpl(wrapped.command, wrapped.args, {
-        cwd: profileDir,
-        env: browserProcessEnv(env, profileDir),
-        stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
-        windowsHide: true
-      });
+
+      let child;
+
+      try {
+        // #166: This check and spawn have no asynchronous boundary between
+        // them. A cancelled ticket must never create a new Chromium process.
+        assertStartCurrent(startTicket, preview);
+
+        child = spawnImpl(wrapped.command, wrapped.args, {
+          cwd: profileDir,
+          env: browserProcessEnv(env, profileDir),
+          stdio: ["ignore", "ignore", "ignore", "pipe", "pipe"],
+          windowsHide: true
+        });
+      } catch (error) {
+        try { relay.close(); } catch { /* Best-effort relay cleanup. */ }
+        await cleanupStartFiles();
+
+        if (["device_revoked", "agent_revoked", "preview_changed"].includes(error?.code)) {
+          throw error;
+        }
+
+        throw httpError(
+          "Chromium could not be started",
+          502,
+          "browser_start_failed"
+        );
+      }
+
       const current = now();
       const session = {
         id: randomUUID(),
@@ -960,6 +1064,11 @@ export function createBrowserSessionManager({
         ownerDeviceId: deviceId,
         ownerAgentId: agentId,
         active: true,
+
+        // Internal registration is required for cancellation and cleanup.
+        // External callers must not access it until startup is committed.
+        ready: false,
+
         stopping: null,
         startedAt: current,
         lastActivityAt: current,
@@ -1011,10 +1120,23 @@ export function createBrowserSessionManager({
         const readable = child.stdio?.[4];
         session.cdp = createCdpPipeConnection({ writable, readable, timeoutMs: limits.commandTimeoutMs });
         installEventHandlers(session);
+
+        assertStartCurrent(startTicket, preview);
+        assertStartingSessionActive(session);
+
         await configureBrowser(session);
+
+        // Do not navigate to a preview invalidated during CDP configuration.
+        assertStartCurrent(startTicket, preview);
+        assertStartingSessionActive(session);
+
         const first = await session.cdp.send("Page.navigate", { url: policy.origin + "/" }, { sessionId: session.cdpSessionId });
         if (first?.errorText) throw new Error("Preview did not load: " + first.errorText);
+
+        // The final validation and publication are one synchronous step.
         assertStartCurrent(startTicket, preview);
+        assertStartingSessionActive(session);
+        session.ready = true;
       } catch (caught) {
         // A start cancelled mid-way (its preview stopped, its owner revoked)
         // reports why, not the CDP failure the cancellation caused.
@@ -1029,7 +1151,9 @@ export function createBrowserSessionManager({
       }
       return { session: publicSession(session) };
     } finally {
-      starting.delete(project.id);
+      if (starting.get(project.id) === startTicket) {
+        starting.delete(project.id);
+      }
     }
   }
 
@@ -1248,11 +1372,12 @@ export function createBrowserSessionManager({
 
   function status(projectId, { deviceId, agentId, capability = true } = {}) {
     const session = sessions.get(String(projectId || "")) || null;
-    const visible = Boolean(session && ownsSession(session, { deviceId, agentId }));
+    const owned = Boolean(session && ownsSession(session, { deviceId, agentId }));
+    const visible = Boolean(session && session.active && session.ready && owned);
     return {
       capability: capability ? browserAutomationStatus({ env, spawnSyncImpl }) : undefined,
       session: visible ? publicSession(session) : null,
-      otherDeviceSession: Boolean(session && !visible),
+      otherDeviceSession: Boolean(session && !owned),
       limits: { maxSessions: limits.maxSessions, idleMs: limits.idleMs, maxLifetimeMs: limits.maxLifetimeMs }
     };
   }
@@ -1268,8 +1393,15 @@ export function createBrowserSessionManager({
 
   async function stopProject(projectId, reason = "preview_changed") {
     const id = String(projectId || "");
-    // Starts still in flight for the old preview never publish a session.
-    for (const ticket of pendingStarts) if (ticket.projectId === id) ticket.cancelled = reason;
+    // Cancellation is synchronous, before waiting for any process cleanup.
+    // Includes starts that have not created a Chromium process yet.
+    for (const ticket of pendingStarts) {
+      if (ticket.projectId === id) {
+        ticket.cancelled = reason || "preview_changed";
+      }
+    }
+
+    // Also covers an internally registered, not-yet-public startup session.
     const session = sessions.get(id);
     if (session) await stopSession(session, reason);
     return { ok: true };
@@ -1287,7 +1419,7 @@ export function createBrowserSessionManager({
   // are stopped, and an agent driving a device's session with that token
   // loses the driver. Other tokens of the same device keep theirs.
   async function revokeAgent({ projectId, agentId = null, deviceId = null, tokenId = null } = {}, reason = "agent_revoked") {
-    const project = String(projectId || "");
+    const project = String(projectId, "");
     if (agentId) for (const ticket of pendingStarts) if (ticket.agentId === agentId) ticket.revoked = true;
     const owned = agentId ? [...sessions.values()].filter(session => session.ownerAgentId === agentId) : [];
     for (const session of sessions.values()) {

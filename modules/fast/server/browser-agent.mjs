@@ -16,8 +16,12 @@ const ACTION_CLASS = new Map([
   ...BROWSER_READ_ACTIONS.map(type => [type, "browser.read"]),
   ...BROWSER_ACT_ACTIONS.map(type => [type, "browser.act"])
 ]);
+
 // Built-in decisions used when no workspace policy rule matches.
-const DEFAULT_DECISIONS = Object.freeze({ "browser.read": "allow", "browser.act": "allow" });
+const DEFAULT_DECISIONS = Object.freeze({
+  "browser.read": "allow",
+  "browser.act": "allow"
+});
 
 function httpError(message, statusCode, code) {
   return Object.assign(new Error(message), { statusCode, code });
@@ -218,35 +222,131 @@ export function createBrowserAudit({ filePath, now = Date.now, onError = () => {
  */
 export function decideBrowserAction({ record, type, decide }) {
   const capability = browserActionClass(type);
+
   if (capability === "browser.evaluate") {
-    return { capability, decision: "deny", code: "action_denied", reason: "Arbitrary script evaluation and unknown actions are never allowed" };
+    return {
+      capability,
+      decision: "deny",
+      code: "action_denied",
+      reason: "Arbitrary script evaluation and unknown actions are never allowed"
+    };
   }
+
   if (!record.capabilities.includes(capability)) {
-    return { capability, decision: "deny", code: "capability_denied", reason: `This agent token does not grant ${capability}` };
+    return {
+      capability,
+      decision: "deny",
+      code: "capability_denied",
+      reason: `This agent token does not grant ${capability}`
+    };
   }
-  if (typeof decide !== "function") return { capability, decision: DEFAULT_DECISIONS[capability] || "deny" };
-  let policy;
-  try {
-    policy = decide({ tool: "browser", action: capability, mode: "agent" });
-  } catch {
-    return { capability, decision: "deny", code: "policy_error", reason: "Workspace policy could not be evaluated" };
-  }
-  // Only a policy that says it matched nothing falls back to the defaults;
-  // an explicit deny/ask is honored and anything unrecognized fails closed.
-  const noMatch = policy === null || policy === undefined ||
-    (typeof policy === "object" && policy.matched === false && !policy.ruleId);
-  if (noMatch) return { capability, decision: DEFAULT_DECISIONS[capability] || "deny" };
-  if (typeof policy !== "object" || !["allow", "deny", "ask"].includes(policy.decision)) {
-    return { capability, decision: "deny", code: "policy_invalid", reason: "Workspace policy returned an unrecognized decision" };
-  }
-  if (policy.decision === "allow") return { capability, decision: "allow", ruleId: policy.ruleId };
-  return {
+
+  const fallback = () => ({
+    capability,
+    decision: DEFAULT_DECISIONS[capability] || "deny"
+  });
+
+  const invalid = () => ({
     capability,
     decision: "deny",
-    ruleId: policy.ruleId,
-    code: policy.decision === "ask" ? "approval_unavailable" : "policy_denied",
-    reason: policy.decision === "ask" ? `${capability} requires approval, which agents cannot request` : `${capability} is denied by workspace policy`
-  };
+    code: "policy_invalid",
+    reason: "Workspace policy returned an unrecognized decision"
+  });
+
+  // An absent optional evaluator preserves the existing capability defaults.
+  // A supplied but invalid evaluator must not grant access.
+  if (decide == null) return fallback();
+  if (typeof decide !== "function") return invalid();
+
+  try {
+    const policy = decide({
+      tool: "browser",
+      action: capability,
+      mode: "agent"
+    });
+
+    // Preserve the documented legacy no-policy result.
+    if (policy == null) return fallback();
+
+    if (
+      typeof policy !== "object" ||
+      Array.isArray(policy)
+    ) {
+      return invalid();
+    }
+
+    const { decision, matched, ruleId } = policy;
+
+    if (!["allow", "deny", "ask"].includes(decision)) {
+      return invalid();
+    }
+
+    // An explicit denial always wins, even when the returned metadata is
+    // contradictory. Do not interpret matched:false as permission.
+    if (decision === "deny") {
+      return {
+        capability,
+        decision: "deny",
+        ruleId: typeof ruleId === "string" ? ruleId : undefined,
+        code: "policy_denied",
+        reason: `${capability} is denied by workspace policy`
+      };
+    }
+
+    if (
+      (matched !== undefined && typeof matched !== "boolean") ||
+      (ruleId != null && typeof ruleId !== "string")
+    ) {
+      return invalid();
+    }
+
+    // createPolicyEngine() represents a real no-match as:
+    // { decision: "ask", matched: false, ruleId: null }
+    // No other decision is allowed to enter this fallback branch.
+    if (matched === false) {
+      if (decision === "ask" && ruleId == null) {
+        return fallback();
+      }
+
+      // A contradictory ask is still denied, never allowed.
+      if (decision === "ask") {
+        return {
+          capability,
+          decision: "deny",
+          ruleId,
+          code: "approval_unavailable",
+          reason: `${capability} requires approval, which agents cannot request`
+        };
+      }
+
+      return invalid();
+    }
+
+    if (decision === "allow") {
+      return {
+        capability,
+        decision: "allow",
+        ruleId
+      };
+    }
+
+    return {
+      capability,
+      decision: "deny",
+      ruleId,
+      code: "approval_unavailable",
+      reason: `${capability} requires approval, which agents cannot request`
+    };
+  } catch {
+    // Includes evaluator failures and failures while reading its result.
+    // Never expose the evaluator's raw exception to the caller or audit.
+    return {
+      capability,
+      decision: "deny",
+      code: "policy_error",
+      reason: "Workspace policy could not be evaluated"
+    };
+  }
 }
 
 function sendJson(res, status, value) {
