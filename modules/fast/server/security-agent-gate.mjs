@@ -15,11 +15,8 @@ const MAX_RESPONSE_CHARS = 64 * 1024;
 export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
 
 export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 1500, fetchImpl = fetch }) {
-  return {
-    /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
-    signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
-    /** Redeem a HOME-issued read ticket using FAST's own credential, never HOME's session. */
-    async redeemChatRead(ticket, threadId) {
+  async function redeemChat(payload) {
+    const { ticket, threadId } = payload;
       let target;
       try { target = new URL("/v1/auth/chat-delegation/redeem", url); }
       catch { return null; }
@@ -29,7 +26,7 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
         const res = await fetchImpl(target, {
           method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
           headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-          body: JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId, ticket })
+          body: JSON.stringify(payload)
         });
         if (res.status !== 200) { await res.body?.cancel(); return null; }
         const text = await res.text();
@@ -37,6 +34,18 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
         const result = JSON.parse(text);
         return result?.allowed === true && typeof result.owner === "string" && result.owner.length <= 64 ? result.owner : null;
       } catch { return null; }
+
+  }
+  return {
+    /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
+    signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
+    /** Redeem a HOME-issued read ticket using FAST's own credential, never HOME's session. */
+    async redeemChatRead(ticket, threadId) {
+      return redeemChat({ version: 1, backend: "codex", action: "read-thread", threadId, ticket });
+    },
+    async redeemChatSend(ticket, threadId, requestId, textDigest) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId) || !/^[0-9a-f]{64}$/.test(textDigest)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "send-message", threadId, requestId, textDigest, ticket });
     },
     /**
      * Base URL and API key that send a provider's requests through the
