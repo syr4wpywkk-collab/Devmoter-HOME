@@ -25,7 +25,10 @@ test("file values win over process values and defaults are complete", () => {
   assert.equal(config.home.port.source, "file");
   assert.equal(config.modules.fast.port.value, 9101);
   assert.equal(config.security.port.value, 8795);
-  assert.deepEqual(runtimePortAssignments(config).map((item) => item.port), [9100, 8795, 8796, 9101, 49374, 8642, 8650]);
+  assert.equal(config.boot.autostart.value, true);
+  assert.equal(config.boot.autostart.source, "default");
+  assert.equal(config.modules.wrapper.port.value, 8791);
+  assert.deepEqual(runtimePortAssignments(config).map((item) => item.port), [9100, 8795, 8796, 9101, 49374, 8642, 8650, 8791]);
 });
 
 test("validation rejects duplicate and invalid ports, unknown modules and unsafe auth combinations", () => {
@@ -37,6 +40,9 @@ test("validation rejects duplicate and invalid ports, unknown modules and unsafe
   assert.match(messages, /OPENCODE_PORT must be/);
   const hostRule = load("DEVMOTER_HOME_ALLOWED_HOSTS=pc.example\n");
   assert.match(validateRuntimeConfig(hostRule).map((issue) => issue.message).join("\n"), /requires DEVMOTER_HOME_AUTH=required/);
+  const invalidBoot = load("DEVMOTER_BOOT_AUTOSTART=maybe\n");
+  assert.match(validateRuntimeConfig(invalidBoot).map((issue) => issue.message).join("\n"), /DEVMOTER_BOOT_AUTOSTART must be on or off/);
+  assert.equal(load("DEVMOTER_BOOT_AUTOSTART=off\n").boot.autostart.value, false);
 });
 
 test("secret-looking assignments are warnings without printing values", () => {
@@ -46,4 +52,16 @@ test("secret-looking assignments are warnings without printing values", () => {
   assert.equal(warning?.severity, "warning");
   assert.doesNotMatch(warning?.message ?? "", /super-secret-value/);
   assert.equal(issues.some((issue) => issue.key === "DEVMOTER_HOME_SECURITY_TOKEN_FILE"), false);
+});
+
+test("wrapper can be selected or disabled like the other module services", () => {
+  const wrapperOnly = load("DEVMOTER_HOME_MODULES=wrapper\nDEVMOTER_WRAPPER_PORT=9107\n");
+  assert.equal(wrapperOnly.modules.wrapper.enabled.value, true);
+  assert.equal(wrapperOnly.modules.fast.enabled.value, false);
+  assert.equal(wrapperOnly.modules.wrapper.port.value, 9107);
+  assert.deepEqual(runtimePortAssignments(wrapperOnly).map((item) => item.id), ["home", "security-agent", "wrapper"]);
+
+  const none = load("DEVMOTER_HOME_MODULES=none\n");
+  assert.equal(none.modules.wrapper.enabled.value, false);
+  assert.deepEqual(runtimePortAssignments(none).map((item) => item.id), ["home", "security-agent"]);
 });

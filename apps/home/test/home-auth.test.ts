@@ -34,7 +34,7 @@ const agent: AuthFetcher = async (url, init) => {
   if (init.headers.authorization !== `Bearer ${API}`) return reply(401, { error: "unauthorized" });
   const s = init.headers["x-devmoter-session"];
   switch (`${init.method} ${url.pathname}`) {
-    case "GET /v1/auth/status": return reply(200, { configured: true, passkeys: { available: true, rp_id: "localhost" } });
+    case "GET /v1/auth/status": return reply(200, { configured: true, passkeys: { available: true, rp_id: "localhost", origins: ["http://localhost:8788", "http://localhost:8790"] } });
     case "POST /v1/auth/passkey/options": return reply(200, { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost" } });
     case "POST /v1/auth/passkey/login": {
       const b = JSON.parse(init.body ?? "{}") as { signature: string; device: string };
@@ -248,6 +248,7 @@ test("session calls name this browser's device and suspicious sessions are shown
 test("passkey sign-in sets the same cookies; passkey management is filtered and forwarded", async () => {
   const st = await call("GET", `${P}/auth/status`);
   assert.equal(st.json.passkeyRpId, "localhost");
+  assert.deepEqual(st.json.passkeyOrigins, ["http://localhost:8788", "http://localhost:8790"]);
   const opts = await call("POST", `${P}/auth/passkey/options`, { body: "{}" });
   assert.deepEqual(opts.json, { publicKey: { challenge: "Y2hhbGxlbmdl", rpId: "localhost" } });
   const answer = { id: "Y3JlZA", clientData: "Y2Q", authenticatorData: "YWQ", signature: "c2ln" };

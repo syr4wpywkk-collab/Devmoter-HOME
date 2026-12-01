@@ -6,6 +6,14 @@ import { PageHeader, ErrorText } from "./common.tsx";
 
 const PLATFORMS = [["pwa", "PWA（ブラウザでインストール）"], ["tauri", "Tauri デスクトップ（ソース出力）"], ["electron", "Electron デスクトップ（ソース出力）"], ["android", "Android（APK）"], ["ios", "iOS（Xcode プロジェクト・IPA 設定）"]] as const;
 const MODES = [["auto", "自動で判定"], ["simple-wrapper", "Simple Wrapper"], ["enhanced-wrapper", "Enhanced Wrapper（ブックマーク）"], ["api-native", "API Native"]] as const;
+const DATABASES = [
+  ["auto", "自動（必要なら SQLite）"],
+  ["none", "データベースなし"],
+  ["sqlite", "SQLite（導入済み）"],
+  ["postgresql", "PostgreSQL（BASE に存在・Wrapper 未導入）"],
+  ["duckdb", "DuckDB（BASE に存在・Wrapper 未導入）"],
+  ["valkey", "Valkey（BASE に存在・Wrapper 未導入）"]
+] as const;
 
 export function CreateApp({ refresh, go }: Shared) {
   const [kind, setKind] = useState<"url" | "api">("url");
@@ -17,7 +25,7 @@ export function CreateApp({ refresh, go }: Shared) {
     event.preventDefault();
     const f = new FormData(event.currentTarget);
     const body: Record<string, unknown> = {
-      name: f.get("name"), requirements: f.get("requirements"), mode: f.get("mode"),
+      name: f.get("name"), requirements: f.get("requirements"), mode: f.get("mode"), database: f.get("database"),
       platforms: f.getAll("platforms"), allowPrivateNetwork: f.get("allowPrivateNetwork") === "on",
       enhancements: f.get("bookmarks") === "on" ? ["bookmarks"] : [],
       allowedOrigins: String(f.get("allowedOrigins") ?? "").split(/\s+/).filter(Boolean),
@@ -88,6 +96,8 @@ export function CreateApp({ refresh, go }: Shared) {
         <fieldset>
           <legend>生成</legend>
           <label className="field">生成モード<select name="mode" defaultValue="auto">{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+          <label className="field">データベース<select name="database" defaultValue="auto">{DATABASES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></label>
+          <p className="hint">PostgreSQL / DuckDB / Valkey は BASE に存在しますが、Wrapper の生成器とアプリ単位認可は未導入です。選択すると設計候補として表示されますが、承認・生成はできません。SQLite に自動で置き換えません。</p>
           <div className="checks">{PLATFORMS.map(([v, l]) => <label key={v}><input type="checkbox" name="platforms" value={v} defaultChecked={v === "pwa"} /> {l}</label>)}</div>
           {kind === "url" && <label className="check"><input type="checkbox" name="bookmarks" /> ローカル保存のブックマークを付ける（アプリ専用 SQLite を作成）</label>}
           <label className="field">追加で許可するオリジン（空白区切り・任意）<input name="allowedOrigins" placeholder="https://cdn.example.com" /></label>

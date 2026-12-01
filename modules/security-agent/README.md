@@ -22,7 +22,10 @@ cargo run -p devmoter-recovery -- guide
 
 Recovery state lives in `~/.devmoter/recovery` (override with
 `DEVMOTER_RECOVERY_DIR`). `backup`/`restore` call a local `rustic` binary;
-when it is missing, `doctor` says so and nothing is reported as backed up.
+when it is missing, `doctor` says so and nothing is reported as backed up. Backup
+and schedule records also carry the protected paths and a metadata-only measured
+size, which HOME displays as protection scope and capacity; unreadable entries
+make the estimate explicitly incomplete rather than exact.
 
 ## Connecting HOME
 
@@ -218,11 +221,13 @@ ends the other passkey sessions. `account reset --clear-mfa` removes every passk
 
 Where browsers offer passkeys: `https://` with a trusted certificate, or `http://localhost`
 (and `*.localhost`). `http://127.0.0.1` and `http://192.168.x.y` are not secure contexts and an
-IP address cannot be an RP ID, so open HOME as `http://localhost:8790` locally, and on a private
+IP address cannot be an RP ID, so open HOME as `http://localhost:8788` for the managed
+service (or `http://localhost:8790` when running the development server), and on a private
 network give it a name with a certificate (e.g. `https://home.devmoter.lan` from a local CA,
 `DEVMOTER_PASSKEY_RP_ID=devmoter.lan`, `DEVMOTER_PASSKEY_ORIGINS=https://home.devmoter.lan`).
-`GET status` reports `passkeys.available`, the RP ID and origins; a misconfigured pair turns
-passkeys off (503) without affecting passwords.
+HOME compares its exact current serialized origin with that list; an unconfigured origin is
+both hidden in the UI and rejected by the agent. `GET status` reports `passkeys.available`,
+the RP ID and origins; a misconfigured pair turns passkeys off (503) without affecting passwords.
 
 ## Supply chain
 

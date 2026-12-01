@@ -11,7 +11,7 @@ Environment=API_SERVER_HOST=127.0.0.1
 Environment=API_SERVER_PORT=@HERMES_PORT@
 EnvironmentFile=@CONFIGDIR@/hermes.env
 ExecStart=@WORKDIR@/modules/devagent/.hermes/bin/hermes gateway run
-Restart=on-failure
+Restart=always
 RestartSec=5
 
 [Install]

@@ -5,7 +5,7 @@ import { builtinModules, catalogModules, createModuleRegistry, dependencyOrder, 
 const sample: ModuleDefinition = {
   id: "sample",
   name: "Sample",
-  nav: "projects",
+  nav: "activity",
   icon: "code",
   description: { ja: "サンプル", en: "Sample" },
   directory: "modules/sample",
@@ -14,12 +14,13 @@ const sample: ModuleDefinition = {
   order: 99
 };
 
-test("built-in registry has the six DevMoter foundations in order", () => {
+test("built-in registry has the seven DevMoter foundations in order", () => {
   const ids = createModuleRegistry(builtinModules).list().map((m) => m.id);
-  assert.deepEqual(ids, ["fast", "devagent", "base", "office", "math-engine", "security-agent"]);
+  assert.deepEqual(ids, ["fast", "devagent", "base", "office", "math-engine", "security-agent", "wrapper"]);
   assert.deepEqual(validateModuleDependencyGraph(builtinModules), []);
   assert.ok(dependencyOrder(builtinModules).indexOf("security-agent") < dependencyOrder(builtinModules).indexOf("fast"));
   assert.ok(dependencyOrder(builtinModules).indexOf("base") < dependencyOrder(builtinModules).indexOf("fast"));
+  assert.ok(dependencyOrder(builtinModules).indexOf("security-agent") < dependencyOrder(builtinModules).indexOf("wrapper"));
 });
 
 test("Security Agent is a loopback service and claims only what ships", () => {
@@ -34,7 +35,8 @@ test("a new module registers without touching existing ones", () => {
   const registry = createModuleRegistry(builtinModules);
   registry.register(sample);
   assert.equal(registry.list().at(-1)?.id, "sample");
-  assert.equal(registry.byNav("projects")?.id, "sample");
+  assert.equal(registry.byNav("activity")?.id, "sample");
+  assert.equal(registry.byNav("projects")?.id, "wrapper");
 });
 
 test("duplicates and unsafe definitions are rejected", () => {
@@ -73,10 +75,11 @@ test("summary counts states", () => {
   assert.equal(summary.byState.stopped, 1);
 });
 
-test("catalog includes Wrapper without activating it in HOME's backward-compatible registry", () => {
-  assert.equal(createModuleRegistry(builtinModules).get("wrapper"), undefined);
+test("catalog activates Wrapper in HOME with a loopback integration health endpoint", () => {
+  assert.equal(createModuleRegistry(builtinModules).get("wrapper")?.id, "wrapper");
   assert.equal(catalogModules.at(-1)?.id, "wrapper");
-  assert.equal(wrapperModule.health, undefined);
+  assert.equal(wrapperModule.health?.urlEnv, "DEVMOTER_HOME_WRAPPER_URL");
+  assert.equal(wrapperModule.health?.path, "/v1/integration/health");
   assert.deepEqual(validateModuleDependencyGraph(catalogModules), []);
 });
 

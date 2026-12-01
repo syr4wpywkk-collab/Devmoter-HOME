@@ -31,9 +31,10 @@
         <h2>1. HOME が表示されない <span lang="en">/ HOME does not load</span></h2>
         <ol>
           <li>ホストのターミナルで状態を確認します：<code>devmoter status</code></li>
-          <li>HOME を再起動します：<code>systemctl --user restart devmoter-home.service</code>。ログは <code>devmoter logs home</code> で確認できます。</li>
-          <li>既定ポートは 8788 です。競合を確認するには <code>ss -ltnp | grep 8788</code> を実行します。別ポートに変える場合は <code>~/.config/devmoter-home/env</code> の <code>DEVMOTER_HOME_PORT</code> を編集し、<code>devmoter</code> を実行し直してください。</li>
+          <li>HOME を再起動します：<code>systemctl --user restart devmoter-home.service</code>。ログは <code>devmoter logs home</code> で確認できます。開発用ならリポジトリのルートで <code>npm run build &amp;&amp; npm run start</code> を実行します。</li>
+          <li>既定ポートは systemd では 8788、開発サーバーでは 8790 です。競合を確認するには <code>ss -ltnp | grep -E '8788|8790'</code> を実行します。別ポートに変える場合は <code>~/.config/devmoter-home/env</code> の <code>DEVMOTER_HOME_PORT</code> を編集し、<code>devmoter</code> を実行し直してください。</li>
           <li>HOME はループバック（127.0.0.1 / ::1）でのみ待ち受けます。別の端末から開く場合は SSH ポートフォワード（<code>ssh -L 8788:127.0.0.1:8788 host</code>）または設定済みの Tailscale serve を使ってください。外部公開はしないでください。</li>
+          <li>パスキーは <code>127.0.0.1</code> や LAN の IP アドレスでは使えません。Security Agent に設定された正確なオリジン（既定では <code>http://localhost:8788</code> または <code>http://localhost:8790</code>）で開いてください。</li>
         </ol>
       </section>
 
@@ -43,7 +44,7 @@
           <li>パスワードを忘れた場合は、ホストで <code>devmoter recovery account reset --user NAME</code> を実行します。実行中に復旧鍵を求められます。</li>
           <li>認証アプリも使えない場合は <code>devmoter recovery account reset --user NAME --clear-mfa</code> を実行します。確認コードによる第2要素が外れ、そのアカウントの既存セッションは終了します。</li>
           <li><code>--generate</code> を付けると新しいパスワードをローカルで生成できます。表示されたパスワードはログやチャットに貼らないでください。</li>
-          <li>復旧鍵を紛失し、有効な予備鍵もない場合は、このCLIで本人確認できません。復旧鍵は初回セットアップ時に2つ作り、別々の安全な場所に保管してください。</li>
+          <li>復旧鍵を紛失し、有効な予備鍵もない場合は、このCLIで本人確認できません。復旧鍵は初回セットアップ時に2つ作り、別々の安全な場所に保管し、定期的に <code>devmoter recovery key test</code> で確認してください。</li>
         </ol>
       </section>
 
@@ -61,6 +62,7 @@
           <li>影響を受けた可能性のある API キー・トークンは、発行元（各プロバイダーの管理画面）で失効させ、再発行します。DevMoter は BYOK のため、鍵は利用者自身が管理しています。</li>
           <li>Security Agent の検知履歴は HOME の検知センターで確認できます。スキャンは <code>devmoter security scan --root /path/to/Devmoter-HOME</code> で実行できます。検出の詳細に秘密情報の値は表示されません。</li>
           <li>ホスト上でログを確認します（例：<code>devmoter logs security</code>、<code>devmoter logs home</code>）。ログを第三者や外部サービスへ送信しないでください。</li>
+          <li>影響のあるモジュールを停止し、影響範囲を確定してから再起動します。</li>
         </ol>
       </section>
 
@@ -76,8 +78,9 @@
         <h2>6. バックアップ・データ復元 <span lang="en">/ Backup and restore</span></h2>
         <ol>
           <li>復旧 CLI の手順一覧は <code>devmoter recovery guide</code>、状態確認は <code>devmoter recovery doctor</code> で確認できます。</li>
-          <li>バックアップ作成は <code>devmoter recovery backup create --repo PATH</code>、定期実行の設定は <code>devmoter recovery backup schedule --repo PATH --every daily</code> です。バックアップ先 PATH は信頼できるローカルまたは自分で管理する保管場所を指定してください。</li>
+          <li>バックアップ作成は <code>devmoter recovery backup create --repo PATH</code>、定期実行の設定は <code>devmoter recovery backup schedule --repo PATH --every daily</code> です。バックアップには外部コマンド <code>rustic</code> が必要です。バックアップ先 PATH は信頼できるローカルまたは自分で管理する保管場所を指定してください。定期実行は出力に従い <code>systemctl --user enable --now devmoter-backup.timer</code> で有効にします。</li>
           <li>復元前には <code>devmoter recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR</code> と <code>devmoter recovery restore test --repo PATH</code> で確認してください。復元は新しいディレクトリに対して行い、既存データは上書きしません。</li>
+          <li>保護対象・測定容量・最終バックアップ・最終復元試験は Security Center と <code>devmoter recovery doctor</code> で確認できます。</li>
         </ol>
       </section>
 

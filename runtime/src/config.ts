@@ -31,10 +31,14 @@ export interface RuntimeConfig {
     enabled: RuntimeSetting<boolean>;
     port: RuntimeSetting<number>;
   };
+  boot: {
+    autostart: RuntimeSetting<boolean>;
+  };
   modules: {
     fast: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number>; opencodePort: RuntimeSetting<number> };
     base: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number> };
     agent: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number>; hermesPort: RuntimeSetting<number> };
+    wrapper: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number> };
   };
   /** Raw values only for orchestration keys. Values are server-side and must never be printed wholesale. */
   settings: Record<string, { value: string; source: ConfigSource }>;
@@ -44,7 +48,7 @@ export interface RuntimeConfig {
 }
 
 export interface PortAssignment {
-  id: "home" | "security-agent" | "fast" | "fast-opencode" | "base" | "hermes" | "devagent";
+  id: "home" | "security-agent" | "fast" | "fast-opencode" | "base" | "hermes" | "devagent" | "wrapper";
   label: string;
   key: string;
   port: number;
@@ -59,10 +63,15 @@ export const RUNTIME_ENV_KEYS = [
   "DEVMOTER_HOME_MODULES",
   "DEVMOTER_SECURITY_AGENT",
   "DEVMOTER_SECURITY_PORT",
+  "DEVMOTER_SECURITY_DIR",
+  "DEVMOTER_SECURITY_BIN_DIR",
+  "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER",
+  "DEVMOTER_BOOT_AUTOSTART",
   "DEVMOTER_FAST_PORT",
   "DEVMOTER_BASE_PORT",
   "DEVMOTER_AGENT_PORT",
   "DEVMOTER_HERMES_PORT",
+  "DEVMOTER_WRAPPER_PORT",
   "OPENCODE_PORT"
 ] as const;
 
@@ -105,18 +114,18 @@ function numberSetting(raw: { value: string; source: ConfigSource }, fallback: n
   return { value: port <= 65535 ? port : fallback, source: raw.source };
 }
 
-function parseModuleSelection(raw: string): { enabled: Record<"fast" | "base" | "agent", boolean>; issues: ConfigIssue[] } {
-  const enabled = { fast: true, base: true, agent: true };
+function parseModuleSelection(raw: string): { enabled: Record<"fast" | "base" | "agent" | "wrapper", boolean>; issues: ConfigIssue[] } {
+  const enabled = { fast: true, base: true, agent: true, wrapper: true };
   const issues: ConfigIssue[] = [];
   if (raw.trim() === "") return { enabled, issues };
-  if (raw.trim().toLowerCase() === "none") return { enabled: { fast: false, base: false, agent: false }, issues };
+  if (raw.trim().toLowerCase() === "none") return { enabled: { fast: false, base: false, agent: false, wrapper: false }, issues };
   const selected = new Set<string>();
   for (const item of raw.split(/[\s,]+/).filter(Boolean)) {
     const module = item.toLowerCase();
-    if (module === "fast" || module === "base" || module === "agent" || module === "devagent") {
+    if (module === "fast" || module === "base" || module === "agent" || module === "devagent" || module === "wrapper") {
       selected.add(module === "devagent" ? "agent" : module);
     } else {
-      issues.push({ severity: "error", key: "DEVMOTER_HOME_MODULES", message: `unknown module "${item}" (expected fast, base, agent or none)` });
+      issues.push({ severity: "error", key: "DEVMOTER_HOME_MODULES", message: `unknown module "${item}" (expected fast, base, agent, wrapper or none)` });
     }
   }
   if (issues.length > 0) return { enabled, issues };
@@ -124,7 +133,8 @@ function parseModuleSelection(raw: string): { enabled: Record<"fast" | "base" | 
     enabled: {
       fast: selected.has("fast"),
       base: selected.has("base"),
-      agent: selected.has("agent")
+      agent: selected.has("agent"),
+      wrapper: selected.has("wrapper")
     },
     issues
   };
@@ -166,7 +176,7 @@ export function loadRuntimeConfig(options: LoadRuntimeConfigOptions): RuntimeCon
   const portSetting = (key: string, fallback: number): RuntimeSetting<number> => numberSetting(raw(key, String(fallback)), fallback);
 
   const securityEnabled = boolSetting("DEVMOTER_SECURITY_AGENT", true);
-  const moduleEnabled = (module: "fast" | "base" | "agent"): RuntimeSetting<boolean> => ({
+  const moduleEnabled = (module: "fast" | "base" | "agent" | "wrapper"): RuntimeSetting<boolean> => ({
     value: selection.enabled[module],
     source: modulesRaw.source
   });
@@ -183,6 +193,9 @@ export function loadRuntimeConfig(options: LoadRuntimeConfigOptions): RuntimeCon
       enabled: securityEnabled,
       port: portSetting("DEVMOTER_SECURITY_PORT", 8795)
     },
+    boot: {
+      autostart: boolSetting("DEVMOTER_BOOT_AUTOSTART", true)
+    },
     modules: {
       fast: {
         enabled: moduleEnabled("fast"),
@@ -197,6 +210,10 @@ export function loadRuntimeConfig(options: LoadRuntimeConfigOptions): RuntimeCon
         enabled: moduleEnabled("agent"),
         port: portSetting("DEVMOTER_AGENT_PORT", 8650),
         hermesPort: portSetting("DEVMOTER_HERMES_PORT", 8642)
+      },
+      wrapper: {
+        enabled: moduleEnabled("wrapper"),
+        port: portSetting("DEVMOTER_WRAPPER_PORT", 8791)
       }
     },
     settings,
@@ -232,6 +249,9 @@ export function runtimePortAssignments(config: RuntimeConfig, enabledOnly = true
       { id: "devagent", label: "DevMoter Agent", key: "DEVMOTER_AGENT_PORT", port: config.modules.agent.port.value, unit: "devmoter-home-agent.service" }
     );
   }
+  if (!enabledOnly || config.modules.wrapper.enabled.value) {
+    assignments.push({ id: "wrapper", label: "Wrapper", key: "DEVMOTER_WRAPPER_PORT", port: config.modules.wrapper.port.value, unit: "devmoter-home-wrapper.service" });
+  }
   return assignments;
 }
 
@@ -248,6 +268,7 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
     ["DEVMOTER_BASE_PORT", config.modules.base.port.value],
     ["DEVMOTER_AGENT_PORT", config.modules.agent.port.value],
     ["DEVMOTER_HERMES_PORT", config.modules.agent.hermesPort.value],
+    ["DEVMOTER_WRAPPER_PORT", config.modules.wrapper.port.value],
     ["OPENCODE_PORT", config.modules.fast.opencodePort.value]
   ];
   for (const [key, port] of ports) {
@@ -278,6 +299,10 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (securityRaw !== "" && !["on", "off"].includes(securityRaw)) {
     issues.push({ severity: "error", key: "DEVMOTER_SECURITY_AGENT", message: "DEVMOTER_SECURITY_AGENT must be on or off" });
   }
+  const bootRaw = rawPort(config, "DEVMOTER_BOOT_AUTOSTART").trim().toLowerCase();
+  if (bootRaw !== "" && !["on", "off"].includes(bootRaw)) {
+    issues.push({ severity: "error", key: "DEVMOTER_BOOT_AUTOSTART", message: "DEVMOTER_BOOT_AUTOSTART must be on or off" });
+  }
   if (config.home.allowedHosts.value.trim() !== "" && config.home.auth.value !== "required") {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_ALLOWED_HOSTS", message: "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required" });
   }
@@ -303,6 +328,9 @@ export function publicRuntimeConfig(config: RuntimeConfig): Record<string, unkno
       enabled: config.security.enabled.value,
       port: config.security.port.value
     },
+    boot: {
+      autostart: config.boot.autostart.value
+    },
     modules: {
       fast: {
         enabled: config.modules.fast.enabled.value,
@@ -317,6 +345,10 @@ export function publicRuntimeConfig(config: RuntimeConfig): Record<string, unkno
         enabled: config.modules.agent.enabled.value,
         port: config.modules.agent.port.value,
         hermesPort: config.modules.agent.hermesPort.value
+      },
+      wrapper: {
+        enabled: config.modules.wrapper.enabled.value,
+        port: config.modules.wrapper.port.value
       }
     },
     sources: Object.fromEntries(Object.entries(config.settings).map(([key, setting]) => [key, setting.source]))
