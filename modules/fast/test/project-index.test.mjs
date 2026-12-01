@@ -110,3 +110,38 @@ test("project index never follows symlinks outside the canonical project root", 
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("project index drops deleted files on rebuild and minimizes returned search/map payloads", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-boundary-"));
+  const projectRoot = join(root, "project");
+  const stateDir = join(root, "state");
+  try {
+    await mkdir(join(projectRoot, "src"), { recursive: true });
+    const targetFile = join(projectRoot, "src", "ephemeral.ts");
+    await writeFile(targetFile, "export function ephemeralToken() { return 'synthetic-marker-123'; }\n", "utf8");
+    await writeFile(join(projectRoot, "id_rsa"), "SYNTHETIC-PRIVATE-KEY-MARKER\n", "utf8");
+
+    const project = { id: "p4", name: "Boundary", path: projectRoot };
+    const index = createProjectIndex({ stateDir, resolveProject: async () => project });
+
+    await index.rebuild(project.id);
+    // Sensitive key file is excluded.
+    assert.equal((await index.search(project.id, "SYNTHETIC-PRIVATE-KEY-MARKER")).results.length, 0);
+
+    // Search result minimizes data: relative path only, no host root path.
+    const found = await index.search(project.id, "ephemeralToken");
+    assert.ok(found.results.length >= 1);
+    assert.equal(found.results[0].path, "src/ephemeral.ts");
+    assert.equal(JSON.stringify(found).includes(projectRoot), false);
+
+    // Delete the file and rebuild; stale entries must be removed.
+    await rm(targetFile);
+    const rebuilt = await index.rebuild(project.id);
+    assert.equal(rebuilt.files, 0);
+    assert.equal((await index.search(project.id, "ephemeralToken")).results.length, 0);
+    const mapAfterDelete = await index.repoMap(project.id);
+    assert.equal(mapAfterDelete.symbols.some(s => s.name === "ephemeralToken"), false);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
