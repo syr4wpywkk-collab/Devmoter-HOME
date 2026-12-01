@@ -48,26 +48,45 @@ if [[ "$CONFIG_HOME" != /* ]] || [ -L "$CONFIG_HOME" ] || [ -L "$CONFIG_HOME/sys
   exit 1
 fi
 
-PORT="${DEVMOTER_HOME_PORT:-8788}"
-SECURITY_PORT="${DEVMOTER_SECURITY_PORT:-8795}"
-FAST_PORT="${DEVMOTER_FAST_PORT:-8787}"
-BASE_PORT="${DEVMOTER_BASE_PORT:-8796}"
-AGENT_PORT="${DEVMOTER_AGENT_PORT:-8650}"
-HERMES_PORT="${DEVMOTER_HERMES_PORT:-8642}"
+# The operator-edited env file is the shared non-secret runtime configuration.
+# It is parsed as data (never sourced) and wins over process environment so the
+# rendered units and HOME's later EnvironmentFile= read the same values.
+setting() {
+  local key="$1" fallback="$2" value=""
+  if [ -f "$ENV_FILE" ]; then
+    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1)"
+    case "$value" in
+      \"*\") value="${value#\"}"; value="${value%\"}" ;;
+      \'*\') value="${value#\'}"; value="${value%\'}" ;;
+    esac
+  fi
+  if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
+  printf '%s' "${value:-$fallback}"
+}
+
+PORT="$(setting DEVMOTER_HOME_PORT 8788)"
+SECURITY_PORT="$(setting DEVMOTER_SECURITY_PORT 8795)"
+FAST_PORT="$(setting DEVMOTER_FAST_PORT 8787)"
+BASE_PORT="$(setting DEVMOTER_BASE_PORT 8796)"
+AGENT_PORT="$(setting DEVMOTER_AGENT_PORT 8650)"
+HERMES_PORT="$(setting DEVMOTER_HERMES_PORT 8642)"
+OPENCODE_PORT="$(setting OPENCODE_PORT 49374)"
 for pair in "DEVMOTER_HOME_PORT=$PORT" "DEVMOTER_SECURITY_PORT=$SECURITY_PORT" "DEVMOTER_FAST_PORT=$FAST_PORT" \
-            "DEVMOTER_BASE_PORT=$BASE_PORT" "DEVMOTER_AGENT_PORT=$AGENT_PORT" "DEVMOTER_HERMES_PORT=$HERMES_PORT"; do
+            "DEVMOTER_BASE_PORT=$BASE_PORT" "DEVMOTER_AGENT_PORT=$AGENT_PORT" "DEVMOTER_HERMES_PORT=$HERMES_PORT" \
+            "OPENCODE_PORT=$OPENCODE_PORT"; do
   value="${pair#*=}"
   if ! [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$value" -gt 65535 ]; then
     echo "$pair is not a valid TCP port." >&2
     exit 1
   fi
 done
-if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT_PORT" "$HERMES_PORT" | sort -u | wc -l)" -ne 6 ]; then
-  echo "DEVMOTER_HOME_PORT and DEVMOTER_SECURITY_PORT must differ from each other and from the module ports ($PORT, $SECURITY_PORT, $FAST_PORT, $BASE_PORT, $AGENT_PORT, $HERMES_PORT)." >&2
+if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT_PORT" "$HERMES_PORT" "$OPENCODE_PORT" | sort -u | wc -l)" -ne 7 ]; then
+  echo "DEVMOTER_HOME_PORT and DEVMOTER_SECURITY_PORT must differ from each other and from the module ports ($PORT, $SECURITY_PORT, $FAST_PORT, $BASE_PORT, $AGENT_PORT, $HERMES_PORT, $OPENCODE_PORT)." >&2
   exit 1
 fi
 MODULES=()
-DEVMOTER_HOME_MODULES="${DEVMOTER_HOME_MODULES:-}"
+DEVMOTER_HOME_MODULES="$(setting DEVMOTER_HOME_MODULES "")"
+if [ "$DEVMOTER_HOME_MODULES" = "none" ]; then DEVMOTER_HOME_MODULES=""; fi
 DEVMOTER_HOME_MODULES="${DEVMOTER_HOME_MODULES//,/ }"
 for module in ${DEVMOTER_HOME_MODULES:-}; do
   case "$module" in
@@ -105,9 +124,13 @@ render() {
   sed -e "s#@WORKDIR@#$REPO#g" -e "s#@PORT@#$PORT#g" -e "s#@NODE@#$NODE#g" -e "s#@ENVFILE@#$ENV_FILE#g" \
       -e "s#@NODEDIR@#${NODE%/*}#g" -e "s#@CONFIGDIR@#$ENV_DIR#g" -e "s#@BASE_CONFIG@#$ENV_DIR/base.config.json#g" \
       -e "s#@SECURITY_TOKEN@#$SECURITY_TOKEN#g" -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
-      -e "s#@HERMES_PORT@#$HERMES_PORT#g" \
+      -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
+      -e "s#@HOME_AFTER@#$HOME_AFTER#g" -e "s#@HOME_WANTS@#$HOME_WANTS#g" \
+      -e "s#@FAST_AFTER@#$FAST_AFTER#g" -e "s#@FAST_WANTS@#$FAST_WANTS#g" \
+      -e "s#@BASE_AFTER@#$BASE_AFTER#g" -e "s#@BASE_WANTS@#$BASE_WANTS#g" \
+      -e "s#@AGENT_AFTER@#$AGENT_AFTER#g" -e "s#@AGENT_WANTS@#$AGENT_WANTS#g" \
       -e "s#@SECURITY_PORT@#$SECURITY_PORT#g" -e "s#@SECURITY_BIN@#$SECURITY_BIN#g" "$REPO/systemd/$1.in" |
-    awk -v urls="$urls" '{ print } /^Environment=DEVMOTER_HOME_SECURITY_URL=/ && urls != "" { printf "%s", urls }'
+    awk -v urls="$urls" '{ print } /^Environment=DEVMOTER_HOME_SECURITY_URL=/ && urls != "" { printf "%s", urls }' | sed 's/[[:space:]]*$//'
 }
 
 # The Security Agent unit is managed once its binary is installed (scripts/build-security-agent.sh).
@@ -116,6 +139,28 @@ if [ -x "$SECURITY_BIN" ]; then UNITS=(devmoter-security.service devmoter-home.s
 if has_module fast; then UNITS+=(devmoter-home-fast.service); fi
 if has_module base; then UNITS+=(devmoter-home-base.service); fi
 if has_module agent; then UNITS+=(devmoter-home-hermes.service devmoter-home-agent.service); fi
+
+in_units() { local candidate; for candidate in "${UNITS[@]}"; do [ "$candidate" = "$1" ] && return 0; done; return 1; }
+
+# Ordering follows the shared dependency graph: Security Agent before BASE/FAST/Agent,
+# BASE before FAST, Hermes before the Agent control plane, and HOME last. These are
+# Wants/After relationships, not Requires: optional module failures must not stop HOME.
+HOME_AFTER="" HOME_WANTS="" FAST_AFTER="" FAST_WANTS="" BASE_AFTER="" BASE_WANTS="" AGENT_AFTER="" AGENT_WANTS=""
+for unit in devmoter-home-base.service devmoter-home-fast.service devmoter-home-hermes.service devmoter-home-agent.service; do
+  if in_units "$unit"; then HOME_AFTER+="$unit "; HOME_WANTS+="$unit "; fi
+done
+if in_units devmoter-security.service; then
+  FAST_AFTER+="devmoter-security.service "; FAST_WANTS+="devmoter-security.service "
+  BASE_AFTER+="devmoter-security.service "; BASE_WANTS+="devmoter-security.service "
+  AGENT_AFTER+="devmoter-security.service "; AGENT_WANTS+="devmoter-security.service "
+fi
+if in_units devmoter-home-base.service; then
+  FAST_AFTER+="devmoter-home-base.service "; FAST_WANTS+="devmoter-home-base.service "
+fi
+HOME_AFTER="${HOME_AFTER% }" HOME_WANTS="${HOME_WANTS% }"
+FAST_AFTER="${FAST_AFTER% }" FAST_WANTS="${FAST_WANTS% }"
+BASE_AFTER="${BASE_AFTER% }" BASE_WANTS="${BASE_WANTS% }"
+AGENT_AFTER="${AGENT_AFTER% }" AGENT_WANTS="${AGENT_WANTS% }"
 
 if [ "$MODE" = "print" ]; then
   for unit in "${UNITS[@]}"; do
@@ -171,7 +216,10 @@ if [ ! -e "$ENV_FILE" ]; then
   (
     umask 077
     {
-      echo "# DevMoter HOME settings (KEY=value per line). Run devmoter after editing."
+      echo "# DevMoter HOME runtime settings (KEY=value per line, no shell expansion, no secrets)."
+      echo "# Run devmoter after editing. Orchestration ports: DEVMOTER_HOME_PORT,"
+      echo "# DEVMOTER_SECURITY_PORT, DEVMOTER_FAST_PORT, DEVMOTER_BASE_PORT,"
+      echo "# DEVMOTER_AGENT_PORT, DEVMOTER_HERMES_PORT, OPENCODE_PORT."
       echo "# DEVMOTER_HOME_PORT=$PORT"
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"

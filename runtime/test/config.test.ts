@@ -1,0 +1,49 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+import { loadRuntimeConfig, parseEnvText, runtimePortAssignments, validateRuntimeConfig } from "../src/config.ts";
+
+const envFile = "/config/devmoter-home/env";
+const load = (text: string, processEnv: NodeJS.ProcessEnv = {}) => loadRuntimeConfig({
+  envFile,
+  processEnv,
+  exists: () => text.length > 0,
+  readFile: () => text
+});
+
+test("env parser treats input as data, keeps quoted spaces and reports duplicates", () => {
+  const parsed = parseEnvText(`# comment\nDEVMOTER_HOME_PORT=9100\nQUOTED="two words"\nNOT_A_COMMAND=$(echo nope)\nQUOTED=unchanged\nQUOTED=last\ninvalid line\n`);
+  assert.equal(parsed.values.DEVMOTER_HOME_PORT, "9100");
+  assert.equal(parsed.values.QUOTED, "last");
+  assert.equal(parsed.values.NOT_A_COMMAND, "$(echo nope)");
+  assert.ok(parsed.issues.some((issue) => issue.message.includes("duplicate")));
+  assert.ok(parsed.issues.some((issue) => issue.message.includes("line 7")));
+});
+
+test("file values win over process values and defaults are complete", () => {
+  const config = load("DEVMOTER_HOME_PORT=9100\nDEVMOTER_FAST_PORT=9101\n", { DEVMOTER_HOME_PORT: "9200", DEVMOTER_FAST_PORT: "9201" });
+  assert.equal(config.home.port.value, 9100);
+  assert.equal(config.home.port.source, "file");
+  assert.equal(config.modules.fast.port.value, 9101);
+  assert.equal(config.security.port.value, 8795);
+  assert.deepEqual(runtimePortAssignments(config).map((item) => item.port), [9100, 8795, 8796, 9101, 49374, 8642, 8650]);
+});
+
+test("validation rejects duplicate and invalid ports, unknown modules and unsafe auth combinations", () => {
+  const config = load("DEVMOTER_FAST_PORT=8788\nDEVMOTER_HOME_MODULES=fast,office\nDEVMOTER_SECURITY_AGENT=off\nDEVMOTER_HOME_AUTH=required\nOPENCODE_PORT=0\n");
+  const messages = validateRuntimeConfig(config).map((issue) => issue.message).join("\n");
+  assert.match(messages, /both use port 8788/);
+  assert.match(messages, /unknown module/);
+  assert.match(messages, /requires the Security Agent/);
+  assert.match(messages, /OPENCODE_PORT must be/);
+  const hostRule = load("DEVMOTER_HOME_ALLOWED_HOSTS=pc.example\n");
+  assert.match(validateRuntimeConfig(hostRule).map((issue) => issue.message).join("\n"), /requires DEVMOTER_HOME_AUTH=required/);
+});
+
+test("secret-looking assignments are warnings without printing values", () => {
+  const config = load("DEVMOTER_AUTH_PASSWORD=super-secret-value\nDEVMOTER_HOME_SECURITY_TOKEN_FILE=/safe/path\n");
+  const issues = validateRuntimeConfig(config);
+  const warning = issues.find((issue) => issue.key === "DEVMOTER_AUTH_PASSWORD");
+  assert.equal(warning?.severity, "warning");
+  assert.doesNotMatch(warning?.message ?? "", /super-secret-value/);
+  assert.equal(issues.some((issue) => issue.key === "DEVMOTER_HOME_SECURITY_TOKEN_FILE"), false);
+});
