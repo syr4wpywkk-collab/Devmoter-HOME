@@ -148,6 +148,15 @@ security_enabled() {
   [ "$(setting DEVMOTER_SECURITY_AGENT on)" != "off" ]
 }
 
+module_selected() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do
+    [ "$item" = "$needle" ] && return 0
+  done
+  return 1
+}
+
 runtime_cli() {
   local repo
   repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -293,17 +302,33 @@ main() {
   fi
 
   say "6/9 モジュール (FAST・BASE・Agent)"
-  local wanted ready="" module_units=() m
+  local wanted module_list="" module_units=() ready_modules=() setup_output line m
   wanted="$(setting DEVMOTER_HOME_MODULES "fast base agent")"
   if [ "$wanted" = "none" ]; then wanted=""; fi
   if [ -n "$wanted" ]; then
-    ready="$(bash scripts/setup-modules.sh ${wanted//,/ } | tr '\n' ' ')"
+    setup_output="$(bash scripts/setup-modules.sh ${wanted//,/ })"
+    # setup-modules.sh writes only one valid module name per line to stdout. Anything
+    # else is a bug in a module setup path; ignore it here rather than letting an
+    # unexpected word reach the readiness probe loop and stop HOME's update.
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        fast|base|agent)
+          if ! module_selected "$line" "${ready_modules[@]}"; then ready_modules+=("$line"); fi
+          ;;
+        "") ;;
+        *) echo "setup-modules.sh の標準出力の不明な行を無視しました: $line" >&2 ;;
+      esac
+    done <<< "$setup_output"
   fi
-  echo "起動するモジュール: ${ready:-なし}"
+  if [ "${#ready_modules[@]}" -gt 0 ]; then
+    printf -v module_list '%s ' "${ready_modules[@]}"
+    module_list="${module_list% }"
+  fi
+  echo "起動するモジュール: ${module_list:-なし}"
   for m in fast base agent; do
     local units=("devmoter-home-$m.service")
     if [ "$m" = agent ]; then units=(devmoter-home-hermes.service devmoter-home-agent.service); fi
-    if [[ " $ready " == *" $m "* ]]; then
+    if module_selected "$m" "${ready_modules[@]}"; then
       module_units+=("${units[@]}")
     else
       for u in "${units[@]}"; do
@@ -313,7 +338,7 @@ main() {
   done
 
   say "7/9 サービスとコマンドを更新"
-  DEVMOTER_HOME_MODULES="$ready" bash scripts/install-systemd-user.sh
+  DEVMOTER_HOME_MODULES="$module_list" bash scripts/install-systemd-user.sh
   bash scripts/install-command.sh || echo "devmoter コマンドは更新できませんでした (このまま続けます)。" >&2
 
   if [ "$security" = 1 ]; then
@@ -353,7 +378,7 @@ main() {
   local legacy_conflict_port=""
   if fast_uses_port "$port"; then
     legacy_conflict_port="$port"
-  elif [[ " $ready " == *" fast "* ]] && fast_uses_port "$fast_listen_port"; then
+  elif module_selected fast "${ready_modules[@]}" && fast_uses_port "$fast_listen_port"; then
     legacy_conflict_port="$fast_listen_port"
   fi
   if [ -n "$legacy_conflict_port" ]; then
@@ -371,7 +396,7 @@ main() {
   # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=on-failure).
   systemctl --user restart --no-block "$UNIT"
   if [ "$stop_fast" = 1 ]; then systemctl --user stop --no-block "$OLD_UNIT"; fi
-  if [[ " $ready " == *" fast "* ]] && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
+  if module_selected fast "${ready_modules[@]}" && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
     # modules/fast takes over 8787 (its unit Conflicts= with the old one).
     systemctl --user disable --quiet "$OLD_UNIT"
     echo "旧 DevMoter FAST ($OLD_UNIT) の自動起動を止め、modules/fast に切り替えます。"
@@ -397,26 +422,19 @@ main() {
   fi
 
   trap - ERR
-  local probe
-  for m in $ready; do
+  local probe="" module_probes=()
+  for m in "${ready_modules[@]}"; do
     case "$m" in
       fast) probe="http://127.0.0.1:$(setting DEVMOTER_FAST_PORT 8787)/api/health" ;;
       base) probe="http://127.0.0.1:$(setting DEVMOTER_BASE_PORT 8796)/v1/health" ;;
       agent) probe="http://127.0.0.1:$(setting DEVMOTER_AGENT_PORT 8650)/healthz" ;;
+      *) continue ;;
     esac
-    code=""
-    for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
-      code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "$probe" 2>/dev/null || true)"
-      # FAST answers 401 until you sign in to it; any non-5xx answer means it is up.
-      if [[ "$code" =~ ^[234] ]]; then break; fi
-      sleep 1
-    done
-    if [[ "$code" =~ ^[234] ]]; then
-      echo "$m: ${probe%/*}/ で起動しました"
-    else
-      echo "$m: 起動を確認できませんでした (HOME は動いています)。ログ: devmoter logs $m" >&2
-    fi
+    module_probes+=("$m=$probe")
   done
+  if [ "${#module_probes[@]}" -gt 0 ]; then
+    bash scripts/probe-modules.sh "${module_probes[@]}" || echo "モジュール起動確認を実行できませんでした (HOME は動いています)。" >&2
+  fi
   printf '\n完了: %s で開けます\n' "$url"
   if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
   if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
