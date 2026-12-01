@@ -51,6 +51,21 @@ export function createKnowledgeStore({ rootDir, getProjectById = async () => nul
   let db;
   let ready;
 
+  async function secureIndexFiles() {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      try {
+        await withOpenFile(dbPath + suffix, { noFollow: true }, async (handle, info) => {
+          if (!info.isFile()) fail("Knowledge index is not a regular file", 403);
+          await handle.chmod(0o600);
+        });
+      } catch (error) {
+        if (error?.code === "ENOENT") continue;
+        if (error?.code === "ELOOP") fail("Knowledge index is not a regular file", 403);
+        throw error;
+      }
+    }
+  }
+
   async function initialize() {
     if (ready) return ready;
     ready = (async () => {
@@ -62,20 +77,23 @@ export function createKnowledgeStore({ rootDir, getProjectById = async () => nul
       if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || !notesInfo.isDirectory() || notesInfo.isSymbolicLink()) fail("Knowledge storage directories must be real directories", 403);
       await chmod(root, 0o700);
       await chmod(notesDir, 0o700);
+      const schema = "PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, path TEXT NOT NULL, project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pinned INTEGER NOT NULL, content_hash TEXT NOT NULL, revision TEXT NOT NULL, metadata_json TEXT NOT NULL)";
       try {
-        const dbInfo = await lstat(dbPath).catch(error => error?.code === "ENOENT" ? null : Promise.reject(error));
-        if (dbInfo?.isSymbolicLink() || (dbInfo && !dbInfo.isFile())) fail("Knowledge index is not a regular file", 403);
+        for (const suffix of ["", "-wal", "-shm"]) {
+          const info = await lstat(dbPath + suffix).catch(error => error?.code === "ENOENT" ? null : Promise.reject(error));
+          if (info?.isSymbolicLink() || (info && !info.isFile())) fail("Knowledge index is not a regular file", 403);
+        }
         db = new DatabaseSync(dbPath);
-        db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, path TEXT NOT NULL, project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pinned INTEGER NOT NULL, content_hash TEXT NOT NULL, revision TEXT NOT NULL, metadata_json TEXT NOT NULL)");
-        await chmod(dbPath, 0o600);
+        db.exec(schema);
+        await secureIndexFiles();
       } catch (error) {
         db?.close();
         db = null;
         if (!/malformed|not a database|disk image is malformed|SQLITE_CORRUPT/i.test(String(error?.message || ""))) throw error;
         for (const suffix of ["", "-wal", "-shm"]) await rm(dbPath + suffix, { force: true });
         db = new DatabaseSync(dbPath);
-        db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS notes (id TEXT PRIMARY KEY, title TEXT NOT NULL, path TEXT NOT NULL, project_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL, pinned INTEGER NOT NULL, content_hash TEXT NOT NULL, revision TEXT NOT NULL, metadata_json TEXT NOT NULL)");
-        await chmod(dbPath, 0o600);
+        db.exec(schema);
+        await secureIndexFiles();
       }
     })();
     return ready;

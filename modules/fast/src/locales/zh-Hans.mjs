@@ -56,7 +56,7 @@ export const zhHans = {
   "common.error.network": "无法连接到服务器，请检查网络后重试。",
   "common.error.unknown": "出现问题，请重试。",
   "common.requestTimeout": "请求超时。请检查连接后重试。",
-  "common.transcriptTruncated": "已精简显示（共 {count} 条，仅显示最新内容）",
+  "common.transcriptTruncated": "仅显示最近 {limit} 条记录。此视图隐藏了 {count} 条较早内容；服务器历史记录未被删除。",
 
   "language.label": "语言",
   "language.ariaLabel": "语言",
@@ -1280,8 +1280,6 @@ export const zhHans = {
   "workspaceControl.mermaidBody": "由于未安装沙盒化的 Mermaid 运行时，图表源码将以文本形式显示。",
   "workspaceControl.hiddenChars": "… 其余 {count} 个字符已折叠",
   "workspaceControl.copyRaw": "复制原文",
-  "workspaceControl.virtualizedNote": "较早的对话记录仍完整保存在服务端。重新打开或刷新会话即可重放。",
-  "workspaceControl.virtualizedButton": "已折叠较早的 {count} 条对话项 · 点击查看重放说明",
   "workspaceControl.panelAria": "DevMoter 控制面板",
   "workspaceControl.compactionFailed": "整理显示失败",
   "workspaceControl.compactedCursor": "已在游标 {cursor} 处生成精简视图。",

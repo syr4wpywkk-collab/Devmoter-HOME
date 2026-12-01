@@ -408,7 +408,7 @@ export function mountCodexRemote(
   const transcript = root.querySelector<HTMLDivElement>("#cxTranscript")!;
   let followsBottom = true;
   const followLatest = () => {
-    enforceTranscriptLimit(transcript);
+    trimTranscript();
     if (followsBottom) transcript.scrollTop = transcript.scrollHeight;
   };
   transcript.addEventListener("scroll", () => {
@@ -417,15 +417,10 @@ export function mountCodexRemote(
 
   const TRANSCRIPT_NODE_LIMIT = 400;
   function trimTranscript() {
-    if (transcript.childElementCount <= TRANSCRIPT_NODE_LIMIT) return;
-
     const activeRow = activeAssistantBubble?.closest(".cx-message-row") ?? null;
-    let candidate = transcript.firstElementChild;
-    while (transcript.childElementCount > TRANSCRIPT_NODE_LIMIT && candidate) {
-      const next = candidate.nextElementSibling;
-      if (candidate !== activeRow) candidate.remove();
-      candidate = next;
-    }
+    enforceTranscriptLimit(transcript, TRANSCRIPT_NODE_LIMIT, {
+      protect: node => node === activeRow
+    });
   }
   const approval = root.querySelector<HTMLDivElement>("#cxApproval")!;
   const approvalTitle = root.querySelector<HTMLElement>("#cxApprovalTitle")!;

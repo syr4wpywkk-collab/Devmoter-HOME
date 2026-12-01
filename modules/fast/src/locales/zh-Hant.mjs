@@ -56,7 +56,7 @@ export const zhHant = {
   "common.error.network": "無法連線到伺服器，請檢查網路後重試。",
   "common.error.unknown": "發生問題，請重試。",
   "common.requestTimeout": "請求逾時。請檢查連線後再試一次。",
-  "common.transcriptTruncated": "已精簡顯示對話紀錄：顯示最新訊息（共 {count} 則）",
+  "common.transcriptTruncated": "僅顯示最近 {limit} 筆紀錄。此畫面隱藏了 {count} 筆較早內容；伺服器歷史紀錄未被刪除。",
 
   "language.label": "語言",
   "language.ariaLabel": "語言",
@@ -1280,8 +1280,6 @@ export const zhHant = {
   "workspaceControl.mermaidBody": "由於尚未安裝沙盒化的 Mermaid 執行階段，圖表原始碼將以純文字顯示。",
   "workspaceControl.hiddenChars": "… 其餘 {count} 個字元已隱藏",
   "workspaceControl.copyRaw": "複製原始內容",
-  "workspaceControl.virtualizedNote": "較早的對話紀錄仍完整儲存在伺服器端。重新開啟或重新載入工作階段即可重播。",
-  "workspaceControl.virtualizedButton": "已虛擬化較早的 {count} 筆對話項目 · 點選檢視重播說明",
   "workspaceControl.panelAria": "DevMoter 控制面板",
   "workspaceControl.compactionFailed": "精簡顯示失敗",
   "workspaceControl.compactedCursor": "已於游標 {cursor} 處建立精簡檢視。",

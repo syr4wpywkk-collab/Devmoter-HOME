@@ -7,10 +7,7 @@ type Json = Record<string, any>;
 const THEME_KEY = "devmoter-theme";
 const CONTEXT_THRESHOLD_KEY = "devmoter-context-threshold";
 const LAST_COMPACT_KEY = "devmoter-last-auto-compact";
-const TRANSCRIPT_WINDOW = 180;
 const RAW_OUTPUT_LIMIT = 12_000;
-// Chat surfaces own Markdown and raw text state; never rehydrate them from DOM.
-const TRANSCRIPT_SELECTOR = ".cx-transcript, .ocx-transcript";
 
 function workspaceControlFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {});
@@ -168,28 +165,6 @@ function enhanceToolOutput(details: HTMLElement) {
     copy.addEventListener("click", () => void navigator.clipboard?.writeText(raw));
     pre.insertAdjacentElement("beforebegin", copy);
   });
-}
-
-function virtualizeTranscript(transcript: HTMLElement) {
-  const children = Array.from(transcript.children).filter(
-    child => !child.classList.contains("dm-virtual-placeholder")
-  );
-  if (children.length <= TRANSCRIPT_WINDOW) return;
-  const excess = children.length - TRANSCRIPT_WINDOW;
-  children.slice(0, excess).forEach(child => child.remove());
-  let placeholder = transcript.querySelector<HTMLButtonElement>(".dm-virtual-placeholder");
-  if (!placeholder) {
-    placeholder = document.createElement("button");
-    placeholder.type = "button";
-    placeholder.className = "dm-virtual-placeholder";
-    placeholder.addEventListener("click", () => {
-      placeholder!.textContent = t("workspaceControl.virtualizedNote");
-    });
-    transcript.prepend(placeholder);
-  }
-  const previous = Number(placeholder.dataset.hidden || 0);
-  placeholder.dataset.hidden = String(previous + excess);
-  placeholder.textContent = t("workspaceControl.virtualizedButton", { count: formatNumber(previous + excess) });
 }
 
 function applyTheme(mode: ThemeMode) {
@@ -537,16 +512,15 @@ function injectStyles() {
     .dm-mermaid-fallback span { font-size:.82em; opacity:.72; }
     .dm-copy-raw { float:right; margin:4px 0; border:0; border-radius:8px; padding:5px 8px; }
     .dm-output-bounded { max-height:46vh; overflow:auto; }
-    .dm-virtual-placeholder { width:100%; min-height:40px; border:1px dashed color-mix(in srgb,currentColor 25%,transparent); border-radius:10px; background:transparent; color:inherit; opacity:.78; }
   `;
   document.head.appendChild(style);
 }
 
+// Chat surfaces own Markdown and raw text state; never rehydrate them from DOM.
 function enhanceNow(root: ParentNode = document) {
   root
     .querySelectorAll<HTMLElement>(".ocx-tool-card, details[data-tool], .tool-call details")
     .forEach(enhanceToolOutput);
-  root.querySelectorAll<HTMLElement>(TRANSCRIPT_SELECTOR).forEach(virtualizeTranscript);
 }
 
 export function startWorkspaceControl() {

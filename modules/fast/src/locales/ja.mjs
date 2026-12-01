@@ -56,7 +56,7 @@ export const ja = {
   "common.error.network": "サーバーに接続できませんでした。接続を確認してから再試行してください。",
   "common.error.unknown": "問題が発生しました。もう一度お試しください。",
   "common.requestTimeout": "リクエストがタイムアウトしました。接続を確認して、もう一度お試しください。",
-  "common.transcriptTruncated": "表示を軽量化しました（全{count}件中・最新のみ表示）",
+  "common.transcriptTruncated": "最新{limit}件のみ表示しています。この画面では古い{count}件を省略していますが、サーバー上の履歴は削除されていません。",
 
   "language.label": "言語",
   "language.ariaLabel": "言語",
@@ -1280,8 +1280,6 @@ export const ja = {
   "workspaceControl.mermaidBody": "サンドボックス化されたMermaidランタイムがないため、図のソースをテキストとして表示しています。",
   "workspaceControl.hiddenChars": "… ほか {count} 文字を省略しました",
   "workspaceControl.copyRaw": "原文をコピー",
-  "workspaceControl.virtualizedNote": "古い履歴はサーバー上に保持されています。再生するにはセッションを再表示または再読み込みしてください。",
-  "workspaceControl.virtualizedButton": "以前の履歴 {count} 件を省略中 · タップして説明を表示",
   "workspaceControl.panelAria": "DevMoter コントロール",
   "workspaceControl.compactionFailed": "表示の整理に失敗しました",
   "workspaceControl.compactedCursor": "カーソル {cursor} で表示履歴を整理しました。",
