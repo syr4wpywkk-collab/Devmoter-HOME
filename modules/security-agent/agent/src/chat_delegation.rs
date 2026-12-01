@@ -81,7 +81,10 @@ impl ChatBinding {
         }
         Some(Self {
             thread_id: thread_id.into(),
-            operation: Operation::Decline { turn_id: turn_id.into(), approval_id: approval_id.into() },
+            operation: Operation::Decline {
+                turn_id: turn_id.into(),
+                approval_id: approval_id.into(),
+            },
         })
     }
 
@@ -116,9 +119,7 @@ pub fn parse_wire(body: &Value, redeem: bool) -> Option<(ChatBinding, Option<&st
     let binding = match object.get("action")?.as_str()? {
         "read-thread" if object.len() == 4 + extra => ChatBinding::read(thread)?,
         "interrupt-turn" if object.len() == 5 + extra => ChatBinding::interrupt(thread, object.get("turnId")?.as_str()?)?,
-        "decline-approval" if object.len() == 6 + extra => {
-            ChatBinding::decline(thread, object.get("turnId")?.as_str()?, object.get("approvalId")?.as_str()?)?
-        }
+        "decline-approval" if object.len() == 6 + extra => ChatBinding::decline(thread, object.get("turnId")?.as_str()?, object.get("approvalId")?.as_str()?)?,
         "send-message" if object.len() == 6 + extra => {
             ChatBinding::send_digest(thread, object.get("requestId")?.as_str()?, object.get("textDigest")?.as_str()?)?
         }
@@ -531,7 +532,8 @@ mod tests {
         );
         let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
         assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited), Ok(()));
-        let mut wire = serde_json::json!({ "version": 1, "backend": "codex", "action": "decline-approval", "threadId": "thread-1", "turnId": "turn-1", "approvalId": id });
+        let mut wire =
+            serde_json::json!({ "version": 1, "backend": "codex", "action": "decline-approval", "threadId": "thread-1", "turnId": "turn-1", "approvalId": id });
         assert!(parse_wire(&wire, false).is_some());
         wire["action"] = serde_json::json!("accept-approval");
         assert!(parse_wire(&wire, false).is_none());
