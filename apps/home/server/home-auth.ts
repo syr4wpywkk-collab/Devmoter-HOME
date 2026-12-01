@@ -231,6 +231,7 @@ export interface HomeAuth {
   mode: HomeAuthMode;
   /** For mode "required": the caller's valid session, "none" (401) or "unavailable" (503, fail closed). */
   check(req: IncomingMessage): Promise<HomeAuthSession | "none" | "unavailable">;
+  mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }>;
   /** Handles `<prefix>/auth/*`; `sub` is the part after `/auth`. */
   handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void>;
 }
@@ -718,5 +719,17 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     sendJson(res, 404, { error: "not-found" });
   }
 
-  return { mode, check, handle };
+  async function mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }> {
+    const token = sessionToken(req), device = deviceId(req);
+    if (mode !== "required" || !token || !device) return { status: 401 };
+    if (!/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) return { status: 400 };
+    const reply = await agent("POST", "/v1/auth/chat-delegation/mint", token,
+      JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId }), false, device);
+    if (reply === "not-connected" || reply.status === "unreachable") return { status: 503 };
+    if (reply.status !== 200) return { status: [401, 403, 429].includes(reply.status) ? reply.status : 503 };
+    const ticket = reply.body.ticket;
+    return typeof ticket === "string" && /^dsachat_[0-9a-f]{64}$/.test(ticket) ? { ticket } : { status: 503 };
+  }
+
+  return { mode, check, handle, mintFastRead };
 }
