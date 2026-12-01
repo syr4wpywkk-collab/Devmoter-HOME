@@ -3,6 +3,10 @@ on:
   pull_request:
     paths:
       - 'apps/home/**'
+      - 'modules/fast/server/home-chat-read.mjs'
+      - 'modules/fast/server/security-agent-gate.mjs'
+      - 'modules/fast/server.mjs'
+      - 'modules/fast/test/home-chat-read.test.mjs'
       - 'packages/**'
       - 'runtime/**'
       - 'package*.json'
@@ -23,3 +27,15 @@ jobs:
           node-version: '24'
       - run: npm ci --ignore-scripts
       - run: npm run check
+  fast-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check modules/fast/server.mjs
+      - run: node --test modules/fast/test/home-chat-read.test.mjs
