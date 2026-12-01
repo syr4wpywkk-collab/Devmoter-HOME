@@ -17,7 +17,7 @@ export function HomePage({ overview, modules }: { overview: OverviewState; modul
         <QuickActions />
         <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} compact />
       </div>
-      <RecentActivity data={overview.data} modules={modules} />
+      <RecentActivity data={overview.data} modules={modules} connection={overview.connection} />
     </>
   );
 }

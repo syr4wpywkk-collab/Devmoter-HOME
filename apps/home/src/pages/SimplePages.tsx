@@ -30,7 +30,7 @@ export function ActivityPage({ overview, modules }: { overview: OverviewState; m
   return (
     <>
       <h1 className="dm-page-title">{t("activityPage.title")}</h1>
-      <RecentActivity data={overview.data} modules={modules} limit={100} />
+      <RecentActivity data={overview.data} modules={modules} limit={100} connection={overview.connection} />
     </>
   );
 }
