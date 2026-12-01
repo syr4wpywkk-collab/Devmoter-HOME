@@ -42,3 +42,20 @@ export function describeFastChatOperation(request: FastChatRequest) {
     : { method: "turn/start" as const, permission: "execute" as const, operationId: request.requestId,
         params: { threadId: request.threadId, input: [{ type: "text" as const, text: request.text }], clientUserMessageId: request.requestId } };
 }
+
+/** Read-only execution projection; unfamiliar states must not imply completion. */
+export const FAST_EXECUTION_STATES = ["unknown", "idle", "running", "waiting_for_approval", "waiting_for_input", "completed", "failed", "interrupted"] as const;
+export type FastExecutionState = (typeof FAST_EXECUTION_STATES)[number];
+export interface FastExecution {
+  state: FastExecutionState;
+  turnId: string | null;
+}
+export function parseFastExecution(value: unknown): FastExecution | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!FAST_EXECUTION_STATES.some(state => state === v.state) || (v.turnId !== null && !isId(v.turnId))) return null;
+  return { state: v.state as FastExecutionState, turnId: v.turnId as string | null };
+}
+export function isFastTurnFinished(execution: FastExecution | null, turnId: string): boolean {
+  return execution?.turnId === turnId && ["completed", "failed", "interrupted"].includes(execution.state);
+}
