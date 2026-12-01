@@ -10,6 +10,8 @@ import { join } from "node:path";
 import JSZip from "jszip";
 import { createOfficeStore } from "../server/office/store.mjs";
 import { createOfficeAi } from "../server/office/ai.mjs";
+import { probeCalcEngine, recalcWorkbook } from "../server/office/calc.mjs";
+import { loadCalcEngine } from "../server/office/calc-engine.mjs";
 
 const MAIN = "http://schemas.openxmlformats.org/spreadsheetml/2006/main";
 const R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
@@ -145,6 +147,39 @@ test("Office xlsx edits reject stale revisions, bad cells and bad text", async (
   await assert.rejects(store.saveCells(doc.id, doc.revision, []));
   // The DOCX save path stays DOCX-only.
   await assert.rejects(store.save(doc.id, doc.revision, []));
+});
+
+test("calc adapter probes the canonical WASM boundary without pretending it exists", () => {
+  const calc = loadCalcEngine();
+  const probe = probeCalcEngine(calc);
+  assert.equal(typeof probe.emptyWorkbook, "boolean");
+  assert.equal(typeof probe.calculatedSnapshot, "boolean");
+  assert.equal(typeof probe.evaluationTimeout, "boolean");
+  assert.equal(typeof probe.evaluationStepLimit, "boolean");
+  assert.equal(probe.emptyWorkbook, typeof calc.WasmWorkbook.empty === "function");
+});
+
+test("calc adapter preserves sheet semantics and fails closed on unrepresentable values", async () => {
+  const reordered = {
+    sheets: [
+      { name: "Data", cells: new Map([["A1", { value: 2 }]]) },
+      { name: "Sheet1", cells: new Map([["A1", { formula: "Data!A1*3", value: 0 }]]) },
+    ],
+  };
+  const result = await recalcWorkbook(reordered);
+  assert.equal(result.status, "calculated");
+  assert.deepEqual(result.sheets.get("Sheet1").get("A1"), { value: 6 });
+
+  const implicitSheet1 = {
+    sheets: [{ name: "Data", cells: new Map([["A1", { formula: "Sheet1!A1+1", value: 1 }]]) }],
+  };
+  const legacyResult = await recalcWorkbook(implicitSheet1);
+  if (legacyResult.engineInterface === "legacy") assert.equal(legacyResult.status, "unavailable");
+
+  const literalError = {
+    sheets: [{ name: "Sheet1", cells: new Map([["A1", { value: "#N/A", error: true }]]) }],
+  };
+  assert.equal((await recalcWorkbook(literalError)).status, "unavailable");
 });
 
 const identity = { ownerId: "owner:test" };

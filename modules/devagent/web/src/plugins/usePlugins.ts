@@ -159,7 +159,8 @@ export function usePlugins(selectedProfile: string) {
     };
   }, [profile]);
 
-  // Load plugin assets when manifests arrive.
+  // Load plugin assets when manifests arrive. The component-heavy plugin SDK
+  // stays in a separate chunk and is loaded only when plugins exist.
   const { profile: owner, manifests } = state;
   useEffect(() => {
     if (manifests.length === 0) return;
@@ -167,72 +168,89 @@ export function usePlugins(selectedProfile: string) {
     const injectedScripts: HTMLScriptElement[] = [];
     const loaded = loadedScripts.current;
     const stale = () => getPluginProfile() !== owner;
+    let cancelled = false;
+    let timeout: ReturnType<typeof setTimeout> | undefined;
 
-    for (const manifest of manifests) {
-      // Inject CSS if specified.
-      if (manifest.css) {
-        const cssUrl = pluginAssetUrl(manifest.name, manifest.css, owner);
-        if (!document.querySelector(`link[href="${cssUrl}"]`)) {
-          const link = document.createElement("link");
-          link.rel = "stylesheet";
-          link.href = cssUrl;
-          link.setAttribute("data-hermes-profile", owner);
-          document.head.appendChild(link);
+    const injectAssets = () => {
+      for (const manifest of manifests) {
+        // Inject CSS if specified.
+        if (manifest.css) {
+          const cssUrl = pluginAssetUrl(manifest.name, manifest.css, owner);
+          if (!document.querySelector(`link[href="${cssUrl}"]`)) {
+            const link = document.createElement("link");
+            link.rel = "stylesheet";
+            link.href = cssUrl;
+            link.setAttribute("data-hermes-profile", owner);
+            document.head.appendChild(link);
+          }
         }
+
+        // Load JS bundle. In dev, cache-bust so Vite HMR can clear the
+        // in-memory registry while the browser would otherwise never
+        // re-execute a previously cached <script> URL.
+        const baseUrl = pluginAssetUrl(manifest.name, manifest.entry, owner);
+        const scriptSrc = import.meta.env.DEV
+          ? `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}hermes_dv=${Date.now()}`
+          : baseUrl;
+        if (!import.meta.env.DEV) {
+          if (loaded.has(baseUrl)) continue;
+          loaded.add(baseUrl);
+        }
+
+        const script = document.createElement("script");
+        script.setAttribute("data-hermes-plugin", manifest.name);
+        // The registry ignores register() calls from a bundle of a profile no
+        // longer selected.
+        script.setAttribute("data-hermes-profile", owner);
+        script.src = scriptSrc;
+        script.async = true;
+        // SRI integrity verification — defense against compromised plugin
+        // delivery. Plugin manifests can declare an integrity hash
+        // (e.g. "sha384-...") which the browser verifies before executing.
+        // Without this, a man-in-the-middle or compromised plugin server
+        // can substitute the JS bundle silently. Opt-in: when no integrity
+        // is declared in the manifest, behavior is unchanged.
+        if (manifest.integrity && typeof manifest.integrity === "string") {
+          script.integrity = manifest.integrity;
+          script.crossOrigin = "anonymous";
+        }
+        script.onerror = () => {
+          if (stale()) return;
+          setPluginLoadError(manifest.name, "LOAD_FAILED");
+          console.warn(
+            `[plugins] Failed to load ${manifest.name} from ${scriptSrc} (open Network tab)`,
+          );
+        };
+        script.onload = () => {
+          if (stale()) return;
+          notifyPluginRegistry();
+          queueMicrotask(() => {
+            if (getPluginComponent(manifest.name)) return;
+            setPluginLoadError(manifest.name, "NO_REGISTER");
+          });
+        };
+        document.body.appendChild(script);
+        injectedScripts.push(script);
       }
 
-      // Load JS bundle. In dev, cache-bust so Vite HMR can clear the
-      // in-memory registry while the browser would otherwise never
-      // re-execute a previously cached <script> URL.
-      const baseUrl = pluginAssetUrl(manifest.name, manifest.entry, owner);
-      const scriptSrc = import.meta.env.DEV
-        ? `${baseUrl}${baseUrl.includes("?") ? "&" : "?"}hermes_dv=${Date.now()}`
-        : baseUrl;
-      if (!import.meta.env.DEV) {
-        if (loaded.has(baseUrl)) continue;
-        loaded.add(baseUrl);
-      }
+      // Give plugins a moment to load and register, then stop loading state.
+      timeout = setTimeout(() => setState(settled(owner)), 2000);
+    };
 
-      const script = document.createElement("script");
-      script.setAttribute("data-hermes-plugin", manifest.name);
-      // The registry ignores register() calls from a bundle of a profile no
-      // longer selected.
-      script.setAttribute("data-hermes-profile", owner);
-      script.src = scriptSrc;
-      script.async = true;
-      // SRI integrity verification — defense against compromised plugin
-      // delivery. Plugin manifests can declare an integrity hash
-      // (e.g. "sha384-...") which the browser verifies before executing.
-      // Without this, a man-in-the-middle or compromised plugin server
-      // can substitute the JS bundle silently. Opt-in: when no integrity
-      // is declared in the manifest, behavior is unchanged.
-      if (manifest.integrity && typeof manifest.integrity === "string") {
-        script.integrity = manifest.integrity;
-        script.crossOrigin = "anonymous";
-      }
-      script.onerror = () => {
-        if (stale()) return;
-        setPluginLoadError(manifest.name, "LOAD_FAILED");
-        console.warn(
-          `[plugins] Failed to load ${manifest.name} from ${scriptSrc} (open Network tab)`,
-        );
-      };
-      script.onload = () => {
-        if (stale()) return;
-        notifyPluginRegistry();
-        queueMicrotask(() => {
-          if (getPluginComponent(manifest.name)) return;
-          setPluginLoadError(manifest.name, "NO_REGISTER");
-        });
-      };
-      document.body.appendChild(script);
-      injectedScripts.push(script);
-    }
+    void import("./sdk").then(({ exposePluginSDK }) => {
+      if (cancelled || stale()) return;
+      exposePluginSDK();
+      injectAssets();
+    }).catch((error: unknown) => {
+      if (cancelled) return;
+      console.warn("[plugins] Failed to load the dashboard plugin SDK", error);
+      for (const manifest of manifests) setPluginLoadError(manifest.name, "SDK_LOAD_FAILED");
+      setState(settled(owner));
+    });
 
-    // Give plugins a moment to load and register, then stop loading state.
-    const timeout = setTimeout(() => setState(settled(owner)), 2000);
     return () => {
-      clearTimeout(timeout);
+      cancelled = true;
+      if (timeout) clearTimeout(timeout);
       if (import.meta.env.DEV) {
         for (const el of injectedScripts) {
           el.remove();

@@ -63,6 +63,7 @@ describe('canonical integration API', () => {
     assert.equal(ready.status, 200);
     assert.deepEqual(validateModuleReadinessReport(ready.body), []);
     assert.equal(ready.body.status, 'ready');
+    assert.equal(ready.body.checks.find((check: any) => check.id === 'security-agent')?.status, 'skipped');
     assert.ok(!JSON.stringify(ready.body).includes('private-name'));
 
     healthy = false;
@@ -74,6 +75,37 @@ describe('canonical integration API', () => {
       assert.ok(!JSON.stringify(notReady.body).includes('private path'));
     } finally {
       healthy = true;
+    }
+  });
+
+  test('readiness reports configured Security Agent connectivity honestly as pass or fail', async () => {
+    let available = true;
+    const defense = {
+      async check() { return { allowed: true, reason: 'ok' }; },
+      async ping() { return available ? { available: true, detail: 'authenticated service token accepted' } : { available: false, detail: 'the security agent is unreachable' }; },
+    };
+    const gated = createApiServer({
+      databases: [{ name: 'private-name', engine: 'sqlite', readOnly: false, adapter }],
+      logger: createLogger({ sink: () => {} }),
+      defense,
+    });
+    await new Promise<void>((resolve) => gated.listen(0, '127.0.0.1', resolve));
+    const gatedPort = (gated.address() as AddressInfo).port;
+    try {
+      const passing = await call(gatedPort, '/v1/integration/readiness');
+      const check = passing.body.checks.find((item: any) => item.id === 'security-agent');
+      assert.equal(check?.status, 'pass');
+      assert.equal(check?.dependency, 'security-agent');
+      assert.equal(passing.status, 200, 'the optional dependency does not make BASE not-ready');
+
+      available = false;
+      const failing = await call(gatedPort, '/v1/integration/readiness');
+      const failedCheck = failing.body.checks.find((item: any) => item.id === 'security-agent');
+      assert.equal(failedCheck?.status, 'fail');
+      assert.equal(failedCheck?.detail, 'the security agent is unreachable');
+      assert.equal(failing.status, 200, 'optional dependency failure remains visible without falsely claiming total unreadiness');
+    } finally {
+      await new Promise<void>((resolve) => gated.close(() => resolve()));
     }
   });
 

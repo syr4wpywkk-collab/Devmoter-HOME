@@ -4,12 +4,12 @@ import { catalogModules, dependencyOrder } from "@devmoter/module-registry";
 import { loadRuntimeConfig } from "../src/config.ts";
 import { enabledServices, orderForAction, selectServices, serviceById, START_ORDER } from "../src/model.ts";
 import { classifyService, formatBytes } from "../src/runtime.ts";
-import { parseSystemctlShow } from "../src/systemd.ts";
+import { parseLingerOutput, parseSystemctlShow, unitAutoStartEnabled, userLingerState } from "../src/systemd.ts";
 
 const config = loadRuntimeConfig({ envFile: "/missing", processEnv: {}, exists: () => false, readFile: () => "" });
 
 test("runtime start order matches the shared dependency graph with Hermes inserted before Agent", () => {
-  const shared = dependencyOrder(catalogModules).filter((id) => ["security-agent", "base", "fast", "devagent"].includes(id));
+  const shared = dependencyOrder(catalogModules).filter((id) => ["security-agent", "base", "fast", "devagent", "wrapper"].includes(id));
   const runtime = START_ORDER.filter((id) => id !== "hermes" && id !== "home");
   assert.deepEqual(runtime, shared);
   assert.ok(START_ORDER.indexOf("hermes") < START_ORDER.indexOf("devagent"));
@@ -20,7 +20,8 @@ test("selection expands agent and stop uses reverse dependency order", () => {
   const selection = selectServices(["agent", "fast"], config);
   assert.deepEqual(selection.services.map((service) => service.id), ["fast", "hermes", "devagent"]);
   assert.deepEqual(orderForAction(selection.services, "stop").map((service) => service.id), ["devagent", "hermes", "fast"]);
-  assert.deepEqual(selectServices(["modules"], config).services.map((service) => service.id), ["base", "fast", "hermes", "devagent"]);
+  assert.deepEqual(selectServices(["modules"], config).services.map((service) => service.id), ["base", "fast", "hermes", "devagent", "wrapper"]);
+  assert.deepEqual(selectServices(["wrapper"], config).services.map((service) => service.id), ["wrapper"]);
   assert.equal(enabledServices(config).at(-1)?.id, "home");
 });
 
@@ -50,4 +51,25 @@ test("resource output uses the correct binary units", () => {
   assert.equal(formatBytes(1048576), "1.0 MiB");
   assert.equal(formatBytes(1073741824), "1.0 GiB");
   assert.equal(formatBytes(1099511627776), "1.0 TiB");
+});
+
+test("boot persistence helpers recognize enabled units and lingering", () => {
+  assert.equal(unitAutoStartEnabled("enabled"), true);
+  assert.equal(unitAutoStartEnabled("enabled-runtime"), false);
+  assert.equal(unitAutoStartEnabled("disabled"), false);
+  assert.equal(parseLingerOutput("yes\n"), "enabled");
+  assert.equal(parseLingerOutput("Linger=no\n"), "disabled");
+  assert.equal(parseLingerOutput("unexpected\n"), "unknown");
+});
+
+test("linger probing does not execute loginctl for an empty user and treats command failure as unknown", () => {
+  let calls = 0;
+  const missing = userLingerState("", () => {
+    calls += 1;
+    return { status: 0, stdout: "yes\n", stderr: "" };
+  });
+  assert.equal(missing, "unknown");
+  assert.equal(calls, 0);
+  const failed = userLingerState("devmoter", () => ({ status: 1, stdout: "", stderr: "missing" }));
+  assert.equal(failed, "unknown");
 });
