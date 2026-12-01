@@ -1,9 +1,9 @@
+import { useState } from "react";
 import type { ModuleDefinition } from "@devmoter/module-registry";
 import type { ModuleStatusReport } from "@devmoter/contracts";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { fastOperations, readModuleIntegration } from "../features/integration/model.ts";
 import { WrapperOperationsView } from "../features/integration/operations.tsx";
-import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import type { Connection } from "../hooks/useOverview.ts";
 import { localModuleLink } from "../hooks/route.ts";
@@ -30,6 +30,7 @@ function SourceStatus({ module, report, connection }: { module: ModuleDefinition
 
 export function ProjectsPage({ overview, modules, connection }: { overview: OverviewState; modules: readonly ModuleDefinition[]; connection: Connection }) {
   const { t, formatTime } = useI18n();
+  const [query, setQuery] = useState("");
   const fast = modules.find((module) => module.id === "fast");
   const wrapper = modules.find((module) => module.id === "wrapper");
   const fastReport = overview.data?.modules.find((report) => report.id === "fast");
@@ -39,37 +40,55 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
   const operations = fastOperations(fastIntegration.summary);
   const fastLocal = localModuleLink(fastReport?.openUrl, location.hostname);
   const wrapperLocal = localModuleLink(wrapperReport?.openUrl, location.hostname);
+  const normalizedQuery = query.trim().toLowerCase();
+  const filteredProjects = operations?.recentProjects.filter((project) => {
+    if (!normalizedQuery) return true;
+    const label = (project.name ?? project.id).toLowerCase();
+    return label.includes(normalizedQuery) || project.id.toLowerCase().includes(normalizedQuery);
+  }) ?? [];
   return (
     <section className="dm-section" aria-labelledby="projects-title">
       <div className="dm-page-head">
         <span className="dm-module-card__icon"><Icon name="folder" size={26} /></span>
-        <div>
+        <div className="dm-card-title-row">
           <h1 id="projects-title">{t("projects.title")}</h1>
-          <p className="dm-muted">{t("projects.body")}</p>
+          {fast ? <SourceStatus module={fast} report={fastReport} connection={connection} /> : null}
         </div>
+      </div>
+      <div className="dm-search-row">
+        <input
+          type="search"
+          className="dm-input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("projects.searchPlaceholder")}
+          aria-label={t("projects.searchPlaceholder")}
+        />
       </div>
       <div className="dm-split">
         <div className="dm-card">
           <div className="dm-card-title-row">
             <h2>{t("projects.fast.title")}</h2>
-            {fast ? <SourceStatus module={fast} report={fastReport} connection={connection} /> : null}
           </div>
-          <p className="dm-muted">{t("projects.fast.body")}</p>
           {operations?.projectsReported ? (
             <>
               <div className="dm-operation__metrics">
                 <div className="dm-metric"><span>{t("projects.fast.count")}</span><strong className="dm-num">{operations.projectsTotal ?? t("integration.unknownShort")}</strong></div>
               </div>
-              {operations.recentProjects.length ? (
+              {filteredProjects.length ? (
                 <ul className="dm-entity-list">
-                  {operations.recentProjects.map((project) => (
+                  {filteredProjects.map((project) => (
                     <li key={project.id}>
                       <span>{project.name ?? project.id}</span>
                       <span className="dm-muted">{project.addedAt ? formatTime(project.addedAt) : t("integration.unknownShort")}</span>
                     </li>
                   ))}
                 </ul>
-              ) : operations.projectsTotal === 0 ? <p className="dm-muted">{t("projects.fast.empty")}</p> : null}
+              ) : operations.projectsTotal === 0 ? (
+                <p className="dm-muted">{t("projects.fast.empty")}</p>
+              ) : normalizedQuery ? (
+                <p className="dm-muted">{t("projects.searchEmpty")}</p>
+              ) : null}
             </>
           ) : <p className="dm-muted">{t("projects.fast.unreported")}</p>}
           {fastReport?.state === "running" && fastLocal ? (
@@ -83,7 +102,6 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
             <h2>{t("projects.wrapper.title")}</h2>
             {wrapper ? <SourceStatus module={wrapper} report={wrapperReport} connection={connection} /> : null}
           </div>
-          <p className="dm-muted">{t("projects.wrapper.body")}</p>
           <WrapperOperationsView summary={wrapperIntegration.summary} />
           {wrapperReport?.state === "running" ? (
             <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
@@ -93,11 +111,6 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
           ) : null}
         </div>
       </div>
-      <div className="dm-card">
-        <h2>{t("projects.boundary.title")}</h2>
-        <p>{t("projects.boundary.body")}</p>
-      </div>
-      {wrapper ? <ModuleIntegrationPanel module={wrapper} report={wrapperReport} modules={modules} reports={overview.data?.modules} connection={connection} includeOperations={false} /> : null}
     </section>
   );
 }
