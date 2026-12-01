@@ -175,7 +175,7 @@ fn chat_delegation(paths: &AuthPaths, store: &IdentityStore, session: Option<&Se
     let Ok(mut book) = BOOK.get_or_init(|| Mutex::new((paths.store.to_path_buf(), ChatDelegations::default()))).lock() else {
         return err(503, "chat-delegation-unavailable");
     };
-    if book.0 != paths.store {
+    if book.0.as_path() != paths.store {
         return err(503, "chat-delegation-unavailable");
     }
     let operation = if session.is_some() { "chat_delegation_mint" } else { "chat_delegation_redeem" };
