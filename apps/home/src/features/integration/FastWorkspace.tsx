@@ -286,6 +286,7 @@ function ApprovalDecline({ item, threadId, ready, onSettled }: { item: FastAppro
   return <div className="dm-card">
     <strong>{t(item.kind === "command" ? "workspace.fast.approvalCommand" : "workspace.fast.approvalFile")}</strong>
     {item.description ? <pre>{item.description}</pre> : null}
+    <p role="status">{t(`workspace.fast.approvalSafety.${item.safety}` as MessageKey)}</p>
     <button type="button" className="dm-button" disabled={!ready || state !== "idle"} onClick={() => void decline()}>{t("workspace.fast.decline")}</button>
     {state !== "idle" ? <p role="status">{t(`workspace.fast.declineOutcome.${state}` as MessageKey)}</p> : null}
   </div>;
