@@ -48,6 +48,15 @@ if [[ "$CONFIG_HOME" != /* ]] || [ -L "$CONFIG_HOME" ] || [ -L "$CONFIG_HOME/sys
   exit 1
 fi
 
+if [ -L "$ENV_DIR" ] || [ -L "$ENV_FILE" ] || { [ -e "$ENV_FILE" ] && [ ! -f "$ENV_FILE" ]; }; then
+  echo "Refusing a symlinked or non-regular DevMoter HOME env configuration path." >&2
+  exit 1
+fi
+if [ "$MODE" = install ]; then
+  if [ -d "$ENV_DIR" ]; then chmod 700 "$ENV_DIR"; fi
+  if [ -f "$ENV_FILE" ]; then chmod 600 "$ENV_FILE"; fi
+fi
+
 # The operator-edited env file is the shared non-secret runtime configuration.
 # It is parsed as data (never sourced) and wins over process environment so the
 # rendered units and HOME's later EnvironmentFile= read the same values.
@@ -213,29 +222,29 @@ if [ ! -e "$ENV_FILE" ]; then
       });' || true)"
     [[ "$ts_name" =~ ^[A-Za-z0-9.-]+$ ]] || ts_name=""
   fi
-  (
-    umask 077
-    {
-      echo "# DevMoter HOME runtime settings (KEY=value per line, no shell expansion, no secrets)."
-      echo "# Run devmoter after editing. Orchestration ports: DEVMOTER_HOME_PORT,"
-      echo "# DEVMOTER_SECURITY_PORT, DEVMOTER_FAST_PORT, DEVMOTER_BASE_PORT,"
-      echo "# DEVMOTER_AGENT_PORT, DEVMOTER_HERMES_PORT, OPENCODE_PORT."
-      echo "# DEVMOTER_HOME_PORT=$PORT"
-      echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
-      echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
-      echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
-      echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
-      echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
-      echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
-      echo "# DEVMOTER_HOME_AUTH=required"
-      echo "# Tailscale Serve: allowing this name lets every device on the tailnet reach HOME;"
-      echo "# devmoter refuses it unless DEVMOTER_HOME_AUTH=required is set too."
-      echo "# DEVMOTER_HOME_ALLOWED_HOSTS=${ts_name:-your-pc.your-tailnet.ts.net}"
-      echo "# Passkeys through Tailscale Serve (https):"
-      echo "# DEVMOTER_PASSKEY_RP_ID=${ts_name:-your-pc.your-tailnet.ts.net}"
-      echo "# DEVMOTER_PASSKEY_ORIGINS=https://${ts_name:-your-pc.your-tailnet.ts.net}"
-    } > "$ENV_FILE"
-  )
+  env_tmp="$(mktemp "$ENV_DIR/.env.XXXXXX")"
+  chmod 600 "$env_tmp"
+  {
+    echo "# DevMoter HOME runtime settings (KEY=value per line, no shell expansion, no secrets)."
+    echo "# Run devmoter after editing. Orchestration ports: DEVMOTER_HOME_PORT,"
+    echo "# DEVMOTER_SECURITY_PORT, DEVMOTER_FAST_PORT, DEVMOTER_BASE_PORT,"
+    echo "# DEVMOTER_AGENT_PORT, DEVMOTER_HERMES_PORT, OPENCODE_PORT."
+    echo "# DEVMOTER_HOME_PORT=$PORT"
+    echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
+    echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
+    echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
+    echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
+    echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
+    echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
+    echo "# DEVMOTER_HOME_AUTH=required"
+    echo "# Tailscale Serve: allowing this name lets every device on the tailnet reach HOME;"
+    echo "# devmoter refuses it unless DEVMOTER_HOME_AUTH=required is set too."
+    echo "# DEVMOTER_HOME_ALLOWED_HOSTS=${ts_name:-your-pc.your-tailnet.ts.net}"
+    echo "# Passkeys through Tailscale Serve (https):"
+    echo "# DEVMOTER_PASSKEY_RP_ID=${ts_name:-your-pc.your-tailnet.ts.net}"
+    echo "# DEVMOTER_PASSKEY_ORIGINS=https://${ts_name:-your-pc.your-tailnet.ts.net}"
+  } > "$env_tmp"
+  mv -f "$env_tmp" "$ENV_FILE"
   echo "created: $ENV_FILE${ts_name:+ (Tailscale: $ts_name)}"
 fi
 
@@ -248,9 +257,18 @@ for unit in "${UNITS[@]}"; do
     changed+=("$unit:$state")
   fi
 done
-if [ "${#changed[@]}" -eq 0 ]; then exit 0; fi
+reload_pending="$UNIT_DIR/.devmoter-reload-pending"
+if [ "${#changed[@]}" -eq 0 ]; then
+  if [ -e "$reload_pending" ]; then
+    command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; unit reload is still pending." >&2; exit 1; }
+    systemctl --user daemon-reload
+    rm -f "$reload_pending"
+  fi
+  exit 0
+fi
 command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; no service changes made." >&2; exit 1; }
 mkdir -p "$UNIT_DIR"
+: > "$reload_pending"
 staged=""
 trap 'rm -f "$staged"' EXIT
 for entry in "${changed[@]}"; do
@@ -267,3 +285,4 @@ for entry in "${changed[@]}"; do
   fi
 done
 systemctl --user daemon-reload
+rm -f "$reload_pending"

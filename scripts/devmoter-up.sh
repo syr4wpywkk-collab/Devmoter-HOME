@@ -148,6 +148,18 @@ security_enabled() {
   [ "$(setting DEVMOTER_SECURITY_AGENT on)" != "off" ]
 }
 
+loopback_url() {
+  node -e '
+    try {
+      const u = new URL(process.argv[1]);
+      const host = u.hostname.replace(/^\[|\]$/g, "");
+      const loopback = host === "localhost" || host === "::1" || /^127(?:\.(?:25[0-5]|2[0-4]\d|1?\d?\d)){3}$/.test(host);
+      if ((u.protocol !== "http:" && u.protocol !== "https:") || u.username || u.password || !loopback) process.exit(1);
+      process.stdout.write(u.origin);
+    } catch { process.exit(1); }
+  ' "$1" 2>/dev/null
+}
+
 runtime_cli() {
   local repo
   repo="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
@@ -318,8 +330,9 @@ main() {
 
   if [ "$security" = 1 ]; then
     say "8/9 Security Agent を再起動"
-    local security_url
-    security_url="$(setting DEVMOTER_HOME_SECURITY_URL "http://127.0.0.1:${DEVMOTER_SECURITY_PORT:-8795}")"
+    local security_url security_url_raw
+    security_url_raw="$(setting DEVMOTER_HOME_SECURITY_URL "http://127.0.0.1:${DEVMOTER_SECURITY_PORT:-8795}")"
+    security_url="$(loopback_url "$security_url_raw")" || fail "DEVMOTER_HOME_SECURITY_URL は認証情報を含まない loopback URL にしてください。"
     systemctl --user enable --quiet "$SECURITY_UNIT"
     systemctl --user restart "$SECURITY_UNIT"
     local security_ready=0

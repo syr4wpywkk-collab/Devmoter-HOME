@@ -5,11 +5,13 @@ import {
   isModuleHealthReport,
   isModuleOperationalSummary,
   isModuleReadinessReport,
+  normalizeModuleError,
   normalizeModuleHealthReport,
   validateModuleIntegrationManifest,
   hasSecretLikeKey,
   issue as contractIssue,
   type CapabilityDiscoveryReport,
+  type ModuleEndpointRef,
   type ContractIssue,
   type ModuleIntegrationManifest,
   type ModuleOperationalSummary,
@@ -32,6 +34,7 @@ import type {
   IntegrationEndpointReport,
   IntegrationEventEndpointReport,
   IntegrationHealthPayload,
+  IntegrationProbeError,
   IntegrationIssue,
   IntegrationManifestReport
 } from "./integration-types.ts";
@@ -351,6 +354,26 @@ function fallbackSnapshot(loaded: LoadedModule, now: () => Date): HomeModuleInte
     },
     compatibility: { api: "unknown", dependencies: [] }
   };
+}
+
+/**
+ * Maps an upstream module error to HOME's fixed dependency error.
+ * Upstream free text is never echoed: it may carry secret-shaped material
+ * (tokens, passwords), so the message is fixed and only the module,
+ * endpoint and retryability are preserved.
+ */
+export function upstreamModuleError(
+  value: unknown,
+  status: number,
+  moduleId: string,
+  endpoint: ModuleEndpointRef | null
+): IntegrationProbeError {
+  const normalized = normalizeModuleError(value);
+  return integrationError("dependency_unavailable", `Module ${moduleId} is unavailable`, {
+    status,
+    retryable: normalized?.retryable ?? status >= 500,
+    details: { module: moduleId, ...(endpoint?.path ? { endpoint: endpoint.path } : {}) }
+  });
 }
 
 /** Canonical payloads safe to expose as the additive `ModuleStatusReport.integration` extension. */

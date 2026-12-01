@@ -249,6 +249,26 @@ fn server_answers_over_tcp() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn api_token_permissions_are_tightened_and_symlinks_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("dsa-tok-mode-{}", dsa_core::crypto::random_id("t").unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("api-token");
+    let value = "a".repeat(64);
+    std::fs::write(&file, format!("{value}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(server::ensure_token(&dir).unwrap(), value);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/tmp/outside-token", &file).unwrap();
+    assert!(server::ensure_token(&dir).is_err(), "a symlinked token is not read or followed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn idle_connection_does_not_block_other_requests() {
     use std::io::{Read, Write};
