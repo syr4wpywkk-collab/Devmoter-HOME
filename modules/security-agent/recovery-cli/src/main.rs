@@ -265,10 +265,18 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
         let sources = p["sources"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>();
         let bytes = p["bytes"].as_u64().map(format_bytes).unwrap_or_else(|| "unknown".into());
         let files = p["files"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
-        let estimate = if p["complete"].as_bool() == Some(false) { " (incomplete estimate)" } else { "" };
+        let estimate = if p["complete"].as_bool() == Some(false) {
+            " (incomplete estimate)"
+        } else {
+            ""
+        };
         println!(
             "backup protection: {} ({} database dump(s)); {} in {} files{estimate}",
-            if sources.is_empty() { "no local sources recorded".into() } else { sources.join(", ") },
+            if sources.is_empty() {
+                "no local sources recorded".into()
+            } else {
+                sources.join(", ")
+            },
             p["databases"].as_u64().unwrap_or(0),
             bytes,
             files
@@ -429,7 +437,11 @@ fn measure_one(p: &Path, m: &mut Measure) {
 }
 
 fn measure_paths(paths: &[String]) -> Measure {
-    let mut m = Measure { files: 0, bytes: 0, complete: true };
+    let mut m = Measure {
+        files: 0,
+        bytes: 0,
+        complete: true,
+    };
     for p in paths {
         measure_one(Path::new(p), &mut m);
     }

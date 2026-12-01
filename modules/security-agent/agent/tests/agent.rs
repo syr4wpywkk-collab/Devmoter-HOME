@@ -474,7 +474,10 @@ fn posture_reports_the_recovery_lifecycle() {
     let protection = r.backup_protection.as_ref().expect("backup protection is reported");
     assert_eq!(protection.repo.as_deref(), Some("/r"));
     assert_eq!(protection.sources, vec!["/data".to_string()]);
-    assert_eq!((protection.databases, protection.files, protection.bytes, protection.complete), (1, Some(3), Some(128), true));
+    assert_eq!(
+        (protection.databases, protection.files, protection.bytes, protection.complete),
+        (1, Some(3), Some(128), true)
+    );
     let json = serde_json::to_string(&r).unwrap();
     assert!(!json.contains("argon2") && !json.contains(&key), "no key material in the posture");
 
