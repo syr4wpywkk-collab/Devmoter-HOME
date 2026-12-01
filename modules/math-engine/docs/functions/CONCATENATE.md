@@ -37,4 +37,5 @@ accepts ranges) and the `&` operator.
 
 ## Open questions
 - Range-argument behavior under the engine's evaluation model.
-- Output length cap (shared with `CONCAT`: 32,767 Excel limit policy).
+- Exact Excel error identity for the shared 32,767-byte output cap
+  (the implementation returns `#CALC!`).

@@ -13,7 +13,19 @@ set -Euo pipefail
 REPO="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 CONFIG_DIR="${XDG_CONFIG_HOME:-$HOME/.config}/devmoter-home"
 DATA_DIR="${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home"
-BASE_PORT="${DEVMOTER_BASE_PORT:-8796}"
+setting() {
+  local key="$1" fallback="$2" value=""
+  if [ -f "$CONFIG_DIR/env" ]; then
+    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$CONFIG_DIR/env" | tail -n 1)"
+  fi
+  if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
+  printf '%s' "${value:-$fallback}"
+}
+BASE_PORT="$(setting DEVMOTER_BASE_PORT 8796)"
+if ! [[ "$BASE_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$BASE_PORT" -gt 65535 ]; then
+  echo "DEVMOTER_BASE_PORT is not a valid TCP port." >&2
+  exit 1
+fi
 
 log() { printf '%s\n' "$*" >&2; }
 

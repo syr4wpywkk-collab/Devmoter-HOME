@@ -20,7 +20,7 @@ function Tile({ icon, label, value, detail, children }: { icon: IconName; label:
   );
 }
 
-export function SystemOverview({ overview }: { overview: OverviewState }) {
+export function SystemOverview({ overview, moduleTotal }: { overview: OverviewState; moduleTotal: number }) {
   const { t, formatBytes, formatTime } = useI18n();
   const { data, connection } = overview;
   const hostValue = connection === "connected" ? t("overview.connected") : connection === "connecting" ? t("overview.connecting") : t("overview.disconnected");

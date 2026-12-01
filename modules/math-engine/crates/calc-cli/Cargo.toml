@@ -9,3 +9,5 @@ description = "Development CLI for evaluating formulas and running compatibility
 [dependencies]
 calc-core = { path = "../calc-core" }
 calc-functions = { path = "../calc-functions" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"

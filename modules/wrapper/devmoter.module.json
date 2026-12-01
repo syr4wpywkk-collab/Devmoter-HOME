@@ -1,0 +1,277 @@
+{
+  "schemaVersion": 1,
+  "id": "wrapper",
+  "name": {
+    "ja": "DevMoter Wrapper",
+    "en": "DevMoter Wrapper"
+  },
+  "version": "0.1.0",
+  "kind": "service",
+  "description": {
+    "ja": "承認済み Manifest からローカルアプリを生成し、loopback で実行・管理するサービスです。",
+    "en": "Generates approved local applications from manifests and runs them on loopback."
+  },
+  "boundary": {
+    "process": "separate",
+    "inbound": "loopback",
+    "egress": "user-configured",
+    "authentication": [
+      "security-agent"
+    ],
+    "secrets": [
+      "security-agent-broker",
+      "environment"
+    ],
+    "telemetry": "disabled"
+  },
+  "endpoints": {
+    "health": {
+      "path": "/v1/integration/health",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    },
+    "readiness": {
+      "path": "/v1/integration/readiness",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    },
+    "capabilities": {
+      "path": "/v1/integration/capabilities",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "none"
+      }
+    },
+    "summary": {
+      "path": "/v1/integration/summary",
+      "methods": [
+        "GET"
+      ],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "service-token",
+        "authorization": {
+          "principal": {
+            "kind": "service",
+            "id": "home"
+          },
+          "action": "read",
+          "resource": {
+            "kind": "module",
+            "id": "wrapper"
+          }
+        }
+      }
+    }
+  },
+  "api": [
+    {
+      "basePath": "/v1",
+      "major": 1,
+      "state": "current"
+    }
+  ],
+  "capabilities": [
+    {
+      "id": "app-generation",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "アプリ生成",
+        "en": "Application generation"
+      }
+    },
+    {
+      "id": "local-runtime",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "ローカル実行",
+        "en": "Local runtime"
+      }
+    },
+    {
+      "id": "binary-builds",
+      "status": "planned",
+      "label": {
+        "ja": "バイナリビルド",
+        "en": "Binary builds"
+      }
+    },
+    {
+      "id": "home-application-state",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "HOME 向けアプリ状態",
+        "en": "Application state for HOME"
+      }
+    },
+    {
+      "id": "integration-summary",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "統合サマリー",
+        "en": "Integration summary"
+      }
+    },
+    {
+      "id": "security-countermeasure-gate",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Security Agent 防御ゲート",
+        "en": "Security Agent defense gate"
+      }
+    },
+    {
+      "id": "security-secret-broker",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Secret Broker 連携",
+        "en": "Secret Broker integration"
+      }
+    },
+    {
+      "id": "security-approval",
+      "status": "not-integrated",
+      "label": {
+        "ja": "Security Agent 権限承認",
+        "en": "Security Agent permission approval"
+      }
+    },
+    {
+      "id": "security-audit",
+      "status": "not-integrated",
+      "label": {
+        "ja": "共有監査連携",
+        "en": "Shared audit integration"
+      }
+    },
+    {
+      "id": "devagent-generation",
+      "status": "not-integrated",
+      "label": {
+        "ja": "DevAgent 生成要求",
+        "en": "DevAgent generation requests"
+      }
+    },
+    {
+      "id": "base-artifact-metadata",
+      "status": "not-integrated",
+      "label": {
+        "ja": "BASE 成果物連携",
+        "en": "BASE artifact linkage"
+      }
+    },
+    {
+      "id": "target.pwa",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "PWA",
+        "en": "PWA"
+      }
+    },
+    {
+      "id": "target.tauri.project",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Tauri プロジェクト",
+        "en": "Tauri project"
+      }
+    },
+    {
+      "id": "target.tauri.binary",
+      "status": "planned",
+      "label": {
+        "ja": "Tauri バイナリ",
+        "en": "Tauri binary"
+      }
+    },
+    {
+      "id": "target.electron.project",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Electron プロジェクト",
+        "en": "Electron project"
+      }
+    },
+    {
+      "id": "target.electron.binary",
+      "status": "planned",
+      "label": {
+        "ja": "Electron バイナリ",
+        "en": "Electron binary"
+      }
+    },
+    {
+      "id": "target.android.project",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Android プロジェクト",
+        "en": "Android project"
+      }
+    },
+    {
+      "id": "target.android.debug-apk",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "Android デバッグ APK",
+        "en": "Android debug APK"
+      }
+    },
+    {
+      "id": "target.android.release",
+      "status": "planned",
+      "label": {
+        "ja": "Android リリース",
+        "en": "Android release"
+      }
+    },
+    {
+      "id": "target.ios.project",
+      "status": "available",
+      "version": "0.1.0",
+      "label": {
+        "ja": "iOS プロジェクト",
+        "en": "iOS project"
+      }
+    },
+    {
+      "id": "target.ios.ipa",
+      "status": "planned",
+      "label": {
+        "ja": "iOS IPA",
+        "en": "iOS IPA"
+      }
+    }
+  ],
+  "dependencies": [
+    {
+      "module": "security-agent",
+      "version": "^0.2.0",
+      "optional": true,
+      "reason": "Optional loopback countermeasure checks, HOME service-token validation and brokered secret delivery. Wrapper keeps its local approval controls when absent."
+    }
+  ]
+}

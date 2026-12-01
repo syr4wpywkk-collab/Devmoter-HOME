@@ -156,3 +156,21 @@ test('"localhost" is bound as 127.0.0.1, never through the resolver', () => {
   assert.equal(loopbackAddress('::1'), '::1');
   for (const host of ['localhost', '127.0.0.1', '::1']) assert.equal(isLoopbackHost(loopbackAddress(host)), true);
 });
+
+test('shared data settings are optional, resolved and kept distinct from other files', () => {
+  assert.deepEqual(parseConfig({}, '/etc/dmb').data, undefined);
+  const config = parseConfig({ data: { file: 'data/shared.sqlite', backupDir: 'data/backups' } }, '/etc/dmb');
+  assert.deepEqual(config.data, { file: '/etc/dmb/data/shared.sqlite', backupDir: '/etc/dmb/data/backups' });
+  const cases: [object, RegExp][] = [
+    [{ data: 'shared.sqlite' }, /data: must be an object/],
+    [{ data: { file: '', backupDir: 'b' } }, /data\.file/],
+    [{ data: { file: 'f', backupDir: '' } }, /data\.backupDir/],
+    [{ data: { file: 'f', backupDir: 'b', extra: true } }, /data: unknown setting "extra"/],
+    [{ data: { file: 'same', backupDir: 'b' }, audit: { file: 'same' } }, /data\.file: \/etc\/dmb\/same is also audit\.file/],
+    [{ data: { file: 'same', backupDir: 'b' }, auth: { keysFile: 'same' } }, /data\.file: \/etc\/dmb\/same is also auth\.keysFile/],
+    [{ data: { file: 'dmb.json', backupDir: 'b' } }, /data\.file: \/etc\/dmb\/dmb\.json is also the configuration file/],
+  ];
+  for (const [value, message] of cases) {
+    assert.throws(() => parseConfig(value, '/etc/dmb', '/etc/dmb/dmb.json'), (error: unknown) => error instanceof ConfigError && message.test(error.message), JSON.stringify(value));
+  }
+});

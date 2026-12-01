@@ -14,9 +14,9 @@ const config = loadConfig();
 const here = dirname(fileURLToPath(import.meta.url));
 const builtUi = join(here, '..', '..', 'dist');
 const engine = config.engine === 'mock' ? new MockEngine() : new HermesEngine(config.hermesUrl, config.hermesKey);
-const security = config.securityAgentUrl ? new HttpSecurityAgent(config.securityAgentUrl) : new UnconfiguredSecurityAgent();
+const security = config.securityAgentUrl ? new HttpSecurityAgent(config.securityAgentUrl, config.securityAgentToken) : new UnconfiguredSecurityAgent();
 const audit = new AuditLog(config.dataDir);
-const runs = new RunSupervisor(engine, security, audit);
+const runs = new RunSupervisor(engine, security, audit, undefined, config.dataDir);
 const app = createApp({
   engine,
   runs,

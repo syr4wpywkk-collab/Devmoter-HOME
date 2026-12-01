@@ -148,9 +148,9 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
             <>
               <h2>モバイル成果物</h2>
               <table>
-                <thead><tr><th scope="col">種類</th><th scope="col">ファイル</th><th scope="col" className="num">サイズ</th><th scope="col">作成</th></tr></thead>
+                <thead><tr><th scope="col">種類</th><th scope="col">ファイル</th><th scope="col" className="num">サイズ</th><th scope="col">SHA-256</th><th scope="col">作成</th></tr></thead>
                 <tbody>{app.artifacts.map((a) => (
-                  <tr key={a.name}><td>{a.kind === "apk" ? "Android APK（debug）" : "iOS Xcode プロジェクト"}</td><td className="mono"><a href={`/api/exports/${a.name}`} download>{a.name}</a></td><td className="num">{bytes(a.bytes)}</td><td>{time(a.at)}</td></tr>
+                  <tr key={a.name}><td>{a.kind === "apk" ? "Android APK（debug）" : "iOS Xcode プロジェクト"}</td><td className="mono"><a href={`/api/exports/${a.name}`} download>{a.name}</a></td><td className="num">{bytes(a.bytes)}</td><td className="mono" title={a.digest ?? "旧形式の記録"}>{a.digest ? `${a.digest.slice(0, 12)}…` : "—"}</td><td>{time(a.at)}</td></tr>
                 ))}</tbody>
               </table>
             </>

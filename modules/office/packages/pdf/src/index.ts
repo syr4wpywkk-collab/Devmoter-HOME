@@ -5,3 +5,7 @@ export type { ExtractedItem, ExtractedPage, ExtractResult } from "./extract.js";
 export * from "./forms.js";
 export * as draw from "./draw.js";
 export * from "./pages.js";
+export { createDocument, getMetadata, setMetadata, stampText } from "./draw.js";
+export type { CreateDocumentOptions, GeneratedLine, PdfMetadata } from "./draw.js";
+export { assertPdfInput, DEFAULT_PDF_INPUT_LIMITS, PdfInputError } from "./internal/guard.js";
+export type { PdfInputErrorCode, PdfInputLimits } from "./internal/guard.js";

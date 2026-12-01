@@ -94,10 +94,10 @@ fn value_to_cell(v: &Value) -> CellValue {
                 })
                 .collect(),
         },
-        // Lambdas become #VALUE! at the cell boundary; stay defensive in
+        // Lambdas become #CALC! at the cell boundary; stay defensive in
         // case one is observed through a future engine path.
         Value::Lambda(_) => CellValue::Error {
-            code: calc_core::CalcError::Value.code().to_owned(),
+            code: calc_core::CalcError::Calc.code().to_owned(),
         },
         // References are dereferenced by the evaluator before reaching a
         // cell boundary; same defensive handling as lambdas.
@@ -111,10 +111,16 @@ fn cell_ids_a1(ids: &[CellId]) -> Vec<String> {
     ids.iter().map(CellId::to_a1).collect()
 }
 
-fn build_engine() -> CalcEngine {
+fn build_empty_engine() -> CalcEngine {
     let mut engine = CalcEngine::new();
     engine.set_registry(Box::new(calc_functions::default_registry()));
     engine.set_clock(platform_clock());
+    install_platform_monotonic_clock(&mut engine);
+    engine
+}
+
+fn build_engine() -> CalcEngine {
+    let mut engine = build_empty_engine();
     engine
         .add_sheet("Sheet1")
         .expect("fresh engine accepts Sheet1");
@@ -138,6 +144,25 @@ fn platform_clock() -> Box<dyn Clock> {
 fn platform_clock() -> Box<dyn Clock> {
     Box::new(calc_core::SystemClock)
 }
+
+/// `std::time::Instant` is not usable on wasm32-unknown-unknown, so
+/// deadline enforcement reads the JS millisecond clock there. This is
+/// intentionally separate from `platform_clock`: the latter defines
+/// worksheet-visible `NOW`/`TODAY` values, while this one is only a
+/// monotonic resource-accounting source.
+#[cfg(target_arch = "wasm32")]
+fn install_platform_monotonic_clock(engine: &mut CalcEngine) {
+    struct JsMonotonicClock;
+    impl calc_core::MonotonicClock for JsMonotonicClock {
+        fn now_millis(&self) -> Option<u64> {
+            Some(js_sys::Date::now().max(0.0) as u64)
+        }
+    }
+    engine.set_monotonic_clock(Box::new(JsMonotonicClock));
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn install_platform_monotonic_clock(_engine: &mut CalcEngine) {}
 
 fn to_js<T: Serialize>(v: &T) -> Result<JsValue, JsError> {
     v.serialize(&JSON).map_err(|e| JsError::new(&e.to_string()))
@@ -168,6 +193,13 @@ impl WasmWorkbook {
         }
     }
 
+    /// Create an empty workbook for importing an exact sheet topology.
+    pub fn empty() -> WasmWorkbook {
+        WasmWorkbook {
+            engine: build_empty_engine(),
+        }
+    }
+
     /// Add a sheet; fails on duplicate or invalid names.
     #[wasm_bindgen(js_name = addSheet)]
     pub fn add_sheet(&mut self, name: &str) -> Result<(), JsError> {
@@ -185,12 +217,16 @@ impl WasmWorkbook {
             .collect()
     }
 
-    /// Store typed input: a leading `=` marks a formula, anything else is
-    /// stored as literal text (the UI-typing convention). A formula that
-    /// fails to parse is rejected and the cell is left unchanged.
-    /// Use `setCellValue` for typed literal values.
+    /// Store input as typed into a cell (the UI-typing convention): a
+    /// leading `=` marks a formula, `'` forces text, `TRUE`/`FALSE` and
+    /// number text (`42`, `-1.5`, `5%`) are typed values, an empty string
+    /// clears the cell, anything else is text. A formula that fails to
+    /// parse is rejected and the cell is left unchanged.
     #[wasm_bindgen(js_name = setCell)]
     pub fn set_cell(&mut self, sheet: &str, address: &str, input: &str) -> Result<(), JsError> {
+        if input.is_empty() {
+            return self.engine.clear_cell(sheet, address).map_err(engine_err);
+        }
         self.engine
             .set_cell(sheet, address, CellInput::from_typed(input))
             .map_err(engine_err)
@@ -239,6 +275,16 @@ impl WasmWorkbook {
         to_js(&value_to_cell(&v))
     }
 
+    /// Read the last calculated snapshot without recalculating volatile cells.
+    #[wasm_bindgen(js_name = getCalculatedValue)]
+    pub fn get_calculated_value(&self, sheet: &str, address: &str) -> Result<JsValue, JsError> {
+        let v = self
+            .engine
+            .get_calculated_value(sheet, address)
+            .map_err(engine_err)?;
+        to_js(&value_to_cell(&v))
+    }
+
     /// Evaluate a formula against the current sheet without storing it
     /// in a cell. `formula` may be given with or without the leading `=`.
     #[wasm_bindgen(js_name = evalFormula)]
@@ -267,6 +313,30 @@ impl WasmWorkbook {
         })
     }
 
+    /// Set the wall-clock timeout applied to one recalculation or
+    /// scratch-formula evaluation. The default is 10,000 ms. Values must
+    /// be finite and positive; use `clearEvaluationTimeout()` to disable
+    /// the deadline (the step budget still applies).
+    #[wasm_bindgen(js_name = setEvaluationTimeoutMs)]
+    pub fn set_evaluation_timeout_ms(&mut self, timeout_ms: f64) -> Result<(), JsError> {
+        let timeout = parse_evaluation_timeout(timeout_ms).map_err(JsError::new)?;
+        self.engine.set_evaluation_timeout(Some(timeout));
+        Ok(())
+    }
+
+    /// Disable the wall-clock evaluation deadline. The deterministic
+    /// step budget remains active and is the recommended hard backstop.
+    #[wasm_bindgen(js_name = clearEvaluationTimeout)]
+    pub fn clear_evaluation_timeout(&mut self) {
+        self.engine.set_evaluation_timeout(None);
+    }
+
+    /// Override the evaluation step budget (default 1,000,000).
+    #[wasm_bindgen(js_name = setMaxEvalSteps)]
+    pub fn set_max_eval_steps(&mut self, max_steps: usize) {
+        self.engine.set_max_eval_steps(max_steps);
+    }
+
     /// Reseed the workbook's RNG (used by `RAND`/`RANDBETWEEN` at the
     /// next recalculation) for reproducible runs.
     #[wasm_bindgen(js_name = setRngSeed)]
@@ -292,6 +362,14 @@ pub fn function_names() -> Vec<String> {
     names
 }
 
+fn parse_evaluation_timeout(timeout_ms: f64) -> Result<std::time::Duration, &'static str> {
+    if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
+        return Err("evaluation timeout must be a positive finite number of milliseconds");
+    }
+    std::time::Duration::try_from_secs_f64(timeout_ms / 1000.0)
+        .map_err(|_| "evaluation timeout exceeds the supported duration range")
+}
+
 fn engine_err(e: EngineError) -> JsError {
     JsError::new(&e.to_string())
 }
@@ -308,6 +386,14 @@ mod tests {
 
     fn cell_value(v: &Value) -> CellValue {
         value_to_cell(v)
+    }
+
+    #[test]
+    fn evaluation_timeout_rejects_unrepresentable_duration() {
+        assert_eq!(parse_evaluation_timeout(1000.0), Ok(std::time::Duration::from_secs(1)));
+        for invalid in [f64::MAX, f64::INFINITY, f64::NAN, 0.0, -1.0] {
+            assert!(parse_evaluation_timeout(invalid).is_err());
+        }
     }
 
     #[test]
@@ -397,8 +483,30 @@ mod tests {
         assert_eq!(
             cell_value(&v),
             CellValue::Number { value: 84.0 },
-            "typed '42' is text; A1*2 coerces text to number"
+            "typed '42' is a number"
         );
+    }
+
+    #[test]
+    fn set_cell_types_literals_like_a_ui() {
+        let mut wb = WasmWorkbook::new();
+        wb.set_cell("Sheet1", "A1", "5").unwrap();
+        wb.set_cell("Sheet1", "A2", "TRUE").unwrap();
+        wb.set_cell("Sheet1", "A3", "'123").unwrap();
+        wb.set_cell("Sheet1", "A4", "x").unwrap();
+        wb.set_cell("Sheet1", "A4", "").unwrap();
+        wb.set_cell("Sheet1", "B1", "=SUM(A1:A3)").unwrap();
+        wb.set_cell("Sheet1", "B2", "=ISBLANK(A4)").unwrap();
+        let get = |wb: &mut WasmWorkbook, a| cell_value(&wb.engine.get_value("Sheet1", a).unwrap());
+        assert_eq!(get(&mut wb, "B1"), CellValue::Number { value: 5.0 });
+        assert_eq!(get(&mut wb, "A2"), CellValue::Boolean { value: true });
+        assert_eq!(
+            get(&mut wb, "A3"),
+            CellValue::Text {
+                value: "123".into()
+            }
+        );
+        assert_eq!(get(&mut wb, "B2"), CellValue::Boolean { value: true });
     }
 
     #[test]
@@ -488,6 +596,22 @@ mod tests {
         assert_eq!(names, sorted);
         assert!(names.contains(&"SUM".to_owned()));
         assert!(names.contains(&"REDUCE".to_owned()));
+    }
+
+    #[test]
+    fn empty_workbook_preserves_topology_and_snapshot() {
+        let mut wb = WasmWorkbook::empty();
+        assert!(wb.sheet_names().is_empty());
+        wb.add_sheet("Data").unwrap();
+        wb.add_sheet("Sheet1").unwrap();
+        assert_eq!(wb.sheet_names(), vec!["Data", "Sheet1"]);
+        wb.set_cell("Data", "A1", "=RAND()").unwrap();
+        wb.set_cell("Data", "B1", "=A1").unwrap();
+        wb.engine.recalculate().unwrap();
+        let a = wb.engine.get_calculated_value("Data", "A1").unwrap();
+        let b = wb.engine.get_calculated_value("Data", "B1").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a, wb.engine.get_calculated_value("Data", "A1").unwrap());
     }
 
     #[test]

@@ -33,6 +33,17 @@ export interface ModuleOperationalSummary {
 
 const NOTICE_CODE_PATTERN = /^[a-z][a-z0-9]*(?:_[a-z0-9]+){0,5}$/;
 
+function validateSummaryExtensions(value: Record<string, unknown>, canonicalKeys: ReadonlySet<string>, path: string, issues: ContractIssue[]): void {
+  for (const [key, extension] of Object.entries(value)) {
+    if (canonicalKeys.has(key)) continue;
+    const fieldPath = path ? `${path}.${key}` : key;
+    if (!isSafeText(key, 80)) issues.push(issue(fieldPath, "invalid_key", "extension keys must be safe text up to 80 characters"));
+    if (SECRET_FIELD_PATTERN.test(key)) issues.push(issue(fieldPath, "secret_field", "extension keys must not look secret-bearing"));
+    if (!isJsonValue(extension)) issues.push(issue(fieldPath, "invalid_json", "module-specific extensions must be JSON data at most 12 levels deep"));
+    else if (hasSecretLikeKey(extension)) issues.push(issue(fieldPath, "secret_field", "module-specific extensions must not contain secret-looking field names"));
+  }
+}
+
 export function validateModuleSummaryCapability(value: unknown, path: string, issues: ContractIssue[]): void {
   if (!isObject(value)) {
     issues.push(issue(path, "invalid_type", "must be an object"));
@@ -41,6 +52,7 @@ export function validateModuleSummaryCapability(value: unknown, path: string, is
   if (!isCapabilityId(value.id)) issues.push(issue(`${path}.id`, "invalid_id", "must be a valid capability id"));
   validateEnum(value.status, RUNTIME_CAPABILITY_STATUSES, `${path}.status`, issues);
   if (value.detail !== undefined && !isSafeText(value.detail, 200)) issues.push(issue(`${path}.detail`, "invalid_detail", "safe text up to 200 characters"));
+  validateSummaryExtensions(value, new Set(["id", "status", "detail"]), path, issues);
 }
 
 export function validateModuleOperationalNotice(value: unknown, path: string, issues: ContractIssue[]): void {
@@ -54,6 +66,7 @@ export function validateModuleOperationalNotice(value: unknown, path: string, is
   }
   if (!isSafeText(value.message, 300)) issues.push(issue(`${path}.message`, "invalid_message", "safe text of 1-300 characters is required"));
   if (value.at !== undefined && !isIsoDateTime(value.at)) issues.push(issue(`${path}.at`, "invalid_time", "must be an ISO-8601 timestamp"));
+  validateSummaryExtensions(value, new Set(["severity", "code", "message", "at"]), path, issues);
 }
 
 export function validateModuleOperationalSummary(value: unknown): ContractIssue[] {
@@ -82,13 +95,7 @@ export function validateModuleOperationalSummary(value: unknown): ContractIssue[
   }
   if (value.details !== undefined) validateDetails(value.details, "details", issues);
   const canonicalKeys = new Set(["schemaVersion", "module", "version", "state", "generatedAt", "capabilities", "notices", "details"]);
-  for (const [key, extension] of Object.entries(value)) {
-    if (canonicalKeys.has(key)) continue;
-    if (!isSafeText(key, 80)) issues.push(issue(key, "invalid_key", "extension keys must be safe text up to 80 characters"));
-    if (SECRET_FIELD_PATTERN.test(key)) issues.push(issue(key, "secret_field", "extension keys must not look secret-bearing"));
-    if (!isJsonValue(extension)) issues.push(issue(key, "invalid_json", "module-specific extensions must be JSON data at most 12 levels deep"));
-    else if (hasSecretLikeKey(extension)) issues.push(issue(key, "secret_field", "module-specific extensions must not contain secret-looking field names"));
-  }
+  validateSummaryExtensions(value, canonicalKeys, "", issues);
   return issues;
 }
 

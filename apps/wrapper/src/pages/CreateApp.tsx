@@ -9,6 +9,7 @@ const MODES = [["auto", "自動で判定"], ["simple-wrapper", "Simple Wrapper"]
 
 export function CreateApp({ refresh, go }: Shared) {
   const [kind, setKind] = useState<"url" | "api">("url");
+  const [secretRef, setSecretRef] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<ApiError | null>(null);
 
@@ -27,7 +28,15 @@ export function CreateApp({ refresh, go }: Shared) {
       body.apiSpecUrl = f.get("apiSpecUrl");
       body.apiBaseUrl = f.get("apiBaseUrl") || null;
       const ref = String(f.get("secretRef") ?? "").trim();
-      if (ref) body.apiSecret = { ref, header: f.get("secretHeader") || "Authorization", scheme: f.get("secretScheme") ?? "" };
+      if (ref) {
+        const apiSecret: Record<string, unknown> = { ref, header: f.get("secretHeader") || "Authorization", scheme: f.get("secretScheme") ?? "" };
+        if (ref.startsWith("broker:")) {
+          apiSecret.secretId = String(f.get("brokerSecretId") ?? "");
+          apiSecret.destination = String(f.get("brokerDestination") ?? "");
+          apiSecret.operation = String(f.get("brokerOperation") ?? "");
+        }
+        body.apiSecret = apiSecret;
+      }
     }
     setBusy(true);
     setError(null);
@@ -60,11 +69,18 @@ export function CreateApp({ refresh, go }: Shared) {
               <label className="field">OpenAPI 仕様の URL<input name="apiSpecUrl" type="url" required placeholder="https://api.example.com/openapi.json" /></label>
               <label className="field">API のベース URL（任意。仕様の servers を上書き）<input name="apiBaseUrl" type="url" /></label>
               <div className="row">
-                <label className="field">API キーの参照（任意）<input name="secretRef" placeholder="env:ITEMS_API_KEY" pattern="env:[A-Z_][A-Z0-9_]{1,63}" /></label>
+                <label className="field">API キーの参照（任意）<input name="secretRef" value={secretRef} onChange={(e) => setSecretRef(e.target.value)} placeholder="env:ITEMS_API_KEY または broker:lease_…" /></label>
                 <label className="field">ヘッダー<input name="secretHeader" defaultValue="Authorization" /></label>
                 <label className="field">接頭辞<input name="secretScheme" defaultValue="Bearer " /></label>
               </div>
-              <p className="hint">キーの値は入力しません。Wrapper を起動する環境変数に置き、ゲートウェイだけが使います。</p>
+              {secretRef.startsWith("broker:") && (
+                <div className="row">
+                  <label className="field">Vault secret id<input name="brokerSecretId" placeholder="sec_…" required={secretRef.startsWith("broker:")} /></label>
+                  <label className="field">lease の宛先オリジン<input name="brokerDestination" placeholder="https://api.example.com:443" required={secretRef.startsWith("broker:")} /></label>
+                  <label className="field">lease の操作名<input name="brokerOperation" placeholder="wrapper-api-native-read" pattern="[a-z][a-z0-9-]{2,63}" required={secretRef.startsWith("broker:")} /></label>
+                </div>
+              )}
+              <p className="hint">キーの値は入力しません。env:NAME は Wrapper 起動環境の変数、broker:lease_… は Security Agent Secret Broker の value lease を使います。broker の purpose は <span className="mono">API Native gateway authentication</span>、destination と operation は lease と完全一致する必要があります。値はゲートウェイの子プロセス環境だけに渡します。</p>
             </>
           )}
           <label className="field">要件（任意）<textarea name="requirements" rows={3} maxLength={4000} placeholder="例: よく使うページをブックマークしたい" /></label>

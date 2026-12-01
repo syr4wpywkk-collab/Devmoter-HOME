@@ -88,3 +88,10 @@ test("this PC's lockouts stay in the list even when remote failures fill the rec
   assert.equal(history.events.length, 21);
   assert.deepEqual(history.events.at(-1), { at: 3, method: "local", outcome: "locked", source: "local" });
 });
+
+test("non-initializing history reads never create or migrate the Base table", async () => {
+  const base = fakeBase(({ sql }) => sql.includes("COUNT(") ? { results: [{ rows: [{ failures: 0, locks: 0 }] }] } : { results: [] });
+  const audit = createAuthAudit({ url: "http://127.0.0.1:8790", fetchImpl: base.fetchImpl });
+  assert.deepEqual(await audit.history({ initialize: false }), { enabled: true, available: true, events: [], last24h: { failures: 0, locks: 0 } });
+  assert.equal(base.calls.some(call => call.sql.startsWith("CREATE TABLE")), false);
+});

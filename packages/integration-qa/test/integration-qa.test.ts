@@ -234,7 +234,7 @@ test("merge check assembles refs in a temporary worktree and reports conflicts t
 });
 
 test("live probes do not confuse an optional summary 404 with an offline module", async () => {
-  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234" }, { id: "fixture-two", baseUrl: "http://127.0.0.1:1235" }], {
+  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234", summaryExpected: false }, { id: "fixture-two", baseUrl: "http://127.0.0.1:1235", summaryExpected: false }], {
     fetcher: async (input) => {
       const url = new URL(String(input));
       const id = url.port === "1234" ? "fixture-one" : "fixture-two";
@@ -253,4 +253,38 @@ test("static audit checks manifest-only dependency references", async () => {
   writeFileSync(path.join(root, "modules/fast/devmoter.module.json"), JSON.stringify(manifest));
   const report = await auditIntegrationRepository({ root });
   assert.ok(report.issues.some(issue => issue.code === "dependency-unknown-module" && issue.severity === "blocker"));
+});
+
+test("a declared summary 404 is a blocking live failure", async () => {
+  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234", summaryExpected: true }], {
+    fetcher: async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/summary")) return new Response(null, { status: 404 });
+      return Response.json(canonicalPayloads("fixture-one")[url.pathname]);
+    }
+  });
+  assert.equal(report.modules[0]?.endpoints.summary.state, "unavailable");
+  assert.equal(liveReportHasBlockingFailures(report, true, false), true);
+});
+test("canonical 503 readiness is distinct from a transport failure", async () => {
+  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234", summaryExpected: false }], {
+    fetcher: async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/readiness")) return Response.json({ schemaVersion: 1, module: { id: "fixture-one", version: "1.0.0" }, status: "not-ready", checkedAt: NOW, checks: [{ id: "engine", status: "fail", required: true }] }, { status: 503 });
+      return Response.json(canonicalPayloads("fixture-one")[url.pathname]);
+    }
+  });
+  assert.equal(report.modules[0]?.endpoints.readiness.state, "not-ready");
+  assert.equal(liveReportHasBlockingFailures(report, true, false), true);
+});
+test("a failed streamed body does not discard other endpoint results", async () => {
+  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234", summaryExpected: false }], {
+    fetcher: async input => {
+      const url = new URL(String(input));
+      if (url.pathname.endsWith("/health")) return new Response(new ReadableStream({ start(controller) { controller.error(new Error("closed")); } }));
+      return Response.json(canonicalPayloads("fixture-one")[url.pathname]);
+    }
+  });
+  assert.equal(report.modules[0]?.endpoints.health.state, "error");
+  assert.equal(report.modules[0]?.endpoints.capabilities.state, "available");
 });

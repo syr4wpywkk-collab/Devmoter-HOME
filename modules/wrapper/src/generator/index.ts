@@ -1,4 +1,4 @@
-import { FRAMEWORKS, type ApplicationManifest } from "../../../../packages/wrapper-contracts/src/index.ts";
+import { FRAMEWORKS, secretEnvName, type ApplicationManifest } from "../../../../packages/wrapper-contracts/src/index.ts";
 import { escapeHtml, iconSvg, runtimeConfig, shellCsp, type FileMap } from "./common.ts";
 import { SERVICE_WORKER_JS, SHELL_CSS, SHELL_JS } from "./shell-assets.ts";
 import { SERVER_MJS } from "./server-asset.ts";
@@ -80,7 +80,7 @@ function readme(manifest: ApplicationManifest, hasServer: boolean): string {
     "## 許可されたオリジン", "", ...manifest.network.allowedOrigins.map((o) => `- ${o}`), ""
   ];
   if (manifest.secrets.length) {
-    lines.push("## シークレット", "", "値はファイルに書かず、環境変数で渡します。ブラウザには渡りません。", "", ...manifest.secrets.map((s) => `- \`${s.ref.slice(4)}\`: ${s.purpose}`), "");
+    lines.push("## シークレット", "", "値はファイルに書かず、環境変数で渡します。ブラウザには渡りません。", "", ...manifest.secrets.map((s) => `- \`${secretEnvName(s)}\`: ${s.purpose}`), "");
   }
   if (manifest.platforms.includes("tauri")) lines.push("## Tauri デスクトップ版", "", "`desktop/tauri/BUILD.md` を参照。", "");
   if (manifest.platforms.includes("electron")) lines.push("## Electron デスクトップ版", "", "`desktop/electron/BUILD.md` を参照。", "");

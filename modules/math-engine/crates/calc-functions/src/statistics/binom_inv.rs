@@ -33,6 +33,9 @@ pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError
     let mut cdf = 0.0;
     let mut k = 0.0;
     while k <= n {
+        // `trials` is an unbounded f64 input; account each scan step so
+        // hostile magnitudes hit the shared work/time/cancellation limits.
+        ctx.step()?;
         cdf += numerics::ln_binomial_pmf(k, n, p).exp();
         if cdf >= alpha {
             return Ok(Value::Number(k));

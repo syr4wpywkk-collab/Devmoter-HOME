@@ -2,9 +2,16 @@
   "name": "devmoter-office",
   "private": true,
   "version": "0.1.0",
-  "workspaces": ["packages/pptx", "packages/pdf", "packages/xlsx"],
+  "workspaces": [
+    "packages/ooxml",
+    "packages/pptx",
+    "packages/pdf",
+    "packages/xlsx",
+    "packages/office"
+  ],
   "scripts": {
     "build": "npm run build --workspaces --if-present",
-    "test": "npm run test --workspaces --if-present"
+    "test": "npm run build && npm run test --workspaces --if-present && node --test \"test/**/*.test.mjs\"",
+    "test:workspaces": "npm run test --workspaces --if-present"
   }
 }

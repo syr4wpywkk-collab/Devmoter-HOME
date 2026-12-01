@@ -11,12 +11,20 @@ pub enum Backend {
     RootlessDocker,
 }
 
+impl Backend {
+    pub const ALL: [Backend; 3] = [Self::Gvisor, Self::Bubblewrap, Self::RootlessDocker];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NetworkMode {
     None,
     Loopback,
     Allowlist,
+}
+
+impl NetworkMode {
+    pub const ALL: [NetworkMode; 3] = [Self::None, Self::Loopback, Self::Allowlist];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

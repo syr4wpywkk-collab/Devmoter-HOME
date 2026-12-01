@@ -120,3 +120,27 @@ test("Knowledge list returns the same public fields as read, pinned notes first"
   assert.equal(listed[1].pinned, false);
   assert.equal(listed[1].projectId, null);
 });
+
+test("Knowledge stats are read-only and expose aggregate metadata without titles or content", async t => {
+  const emptyRoot = join(await mkdtemp(join(tmpdir(), "devmoter-knowledge-stats-empty-")), "knowledge");
+  t.after(() => rm(join(emptyRoot, ".."), { recursive: true, force: true }));
+  const emptyStore = createKnowledgeStore({ rootDir: emptyRoot });
+  assert.deepEqual(await emptyStore.stats(), { available: true, total: 0, pinned: 0, projectIds: [], truncated: false });
+  await assert.rejects(readdir(emptyRoot), /ENOENT/, "stats must not initialize storage");
+
+  const { rootDir, store, project } = await fixture(t);
+  const note = await store.create({ title: "secret title", content: "secret content", projectId: project.id, pinned: true });
+  await store.create({ title: "other title", content: "other content" });
+  await store.close();
+  for (const name of ["index.sqlite", "index.sqlite-shm", "index.sqlite-wal"]) await rm(join(rootDir, name), { force: true });
+  const passive = createKnowledgeStore({ rootDir });
+  t.after(() => passive.close());
+  const stats = await passive.stats();
+  assert.equal(stats.total, 2);
+  assert.equal(stats.pinned, 1);
+  assert.deepEqual(stats.projectIds, [project.id]);
+  assert.equal(JSON.stringify(stats).includes("secret title"), false);
+  assert.equal(JSON.stringify(stats).includes("secret content"), false);
+  assert.equal(note.id.length, 36);
+  await assert.rejects(readFile(join(rootDir, "index.sqlite")), /ENOENT/, "stats must not recreate the SQLite index");
+});

@@ -2,23 +2,35 @@ import type { ModuleStatusReport } from "@devmoter/contracts";
 import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
+import type { MessageKey } from "../../i18n/messages.ts";
 import { routeHref } from "../../hooks/route.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "./status.ts";
+import type { Connection } from "../../hooks/useOverview.ts";
+import { readModuleIntegration } from "../integration/model.ts";
 
-export function ModuleCard({ module, report }: { module: ModuleDefinition; report: ModuleStatusReport | undefined }) {
+export function ModuleCard({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
   const { t, text } = useI18n();
-  const reason = t(reasonKey(report), { env: module.health?.urlEnv ?? "" });
+  const reason = t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" });
+  const integration = readModuleIntegration(report);
+  const integrationLabel = integration.summary
+    ? t(`integration.state.${integration.summary.state}` as MessageKey)
+    : integration.invalid.length
+      ? t("integration.invalidShort")
+      : integration.reported
+        ? t("integration.reportedShort")
+        : t("integration.notReportedShort");
   return (
     <article className="dm-card dm-module-card" aria-labelledby={`module-${module.id}`}>
       <div className="dm-module-card__head">
         <span className="dm-module-card__icon">
           <Icon name={module.icon} size={22} />
         </span>
-        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report))} title={reason} />
+        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} title={reason} />
       </div>
       <h3 id={`module-${module.id}`}>{module.name}</h3>
       <p className="dm-module-card__desc">{text(module.description)}</p>
       <p className="dm-module-card__reason">{reason}</p>
+      {report ? <p className="dm-module-card__integration"><span>{t("integration.summary")}</span><span>{integrationLabel}</span></p> : null}
       <div className="dm-module-card__foot">
         <span className="dm-muted">
           {t("launcher.version")} {report?.version ?? t("launcher.versionUnknown")}
@@ -40,7 +52,7 @@ export function ModuleCard({ module, report }: { module: ModuleDefinition; repor
   );
 }
 
-export function ModuleLauncher({ modules, reports }: { modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined }) {
+export function ModuleLauncher({ modules, reports, connection }: { modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
   const { t } = useI18n();
   return (
     <section className="dm-section" aria-labelledby="launcher-title">
@@ -49,7 +61,7 @@ export function ModuleLauncher({ modules, reports }: { modules: readonly ModuleD
       </div>
       <div className="dm-launcher">
         {modules.map((module) => (
-          <ModuleCard key={module.id} module={module} report={reports?.find((r) => r.id === module.id)} />
+          <ModuleCard key={module.id} module={module} report={reports?.find((r) => r.id === module.id)} connection={connection} />
         ))}
       </div>
     </section>

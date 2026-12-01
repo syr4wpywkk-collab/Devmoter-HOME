@@ -1,0 +1,158 @@
+{
+  "schemaVersion": 1,
+  "id": "fast",
+  "name": {
+    "ja": "DevMoter FAST",
+    "en": "DevMoter FAST"
+  },
+  "description": {
+    "ja": "DevMoter の開発・AI作業基盤（OpenCode、Codex、Devin、API Chat）",
+    "en": "DevMoter's development and AI work foundation (OpenCode, Codex, Devin and API Chat)"
+  },
+  "version": "0.2.0",
+  "kind": "service",
+  "boundary": {
+    "process": "separate",
+    "inbound": "loopback",
+    "egress": "user-configured",
+    "authentication": ["own-session", "security-agent"],
+    "secrets": ["module-owned", "security-agent-broker", "environment"],
+    "telemetry": "disabled"
+  },
+  "endpoints": {
+    "health": {
+      "path": "/v1/integration/health",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "readiness": {
+      "path": "/v1/integration/readiness",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "capabilities": {
+      "path": "/v1/integration/capabilities",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "service-token",
+        "authorization": {
+          "principal": { "kind": "service", "id": "home" },
+          "action": "read",
+          "resource": { "kind": "module", "id": "fast", "module": "fast" }
+        }
+      }
+    },
+    "summary": {
+      "path": "/v1/integration/summary",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "service-token",
+        "authorization": {
+          "principal": { "kind": "service", "id": "home" },
+          "action": "read",
+          "resource": { "kind": "module", "id": "fast", "module": "fast" }
+        }
+      }
+    }
+  },
+  "api": [
+    { "basePath": "/v1", "major": 1, "state": "current" }
+  ],
+  "capabilities": [
+    {
+      "id": "workspace",
+      "status": "available",
+      "label": { "ja": "統合ワークスペース", "en": "Unified workspace" }
+    },
+    {
+      "id": "ai-sessions",
+      "status": "available",
+      "label": { "ja": "AI セッション", "en": "AI sessions" }
+    },
+    {
+      "id": "projects",
+      "status": "available",
+      "label": { "ja": "プロジェクト", "en": "Projects" }
+    },
+    {
+      "id": "provider-status",
+      "status": "available",
+      "label": { "ja": "モデル・プロバイダー状態", "en": "Model and provider status" }
+    },
+    {
+      "id": "agent-runs",
+      "status": "available",
+      "label": { "ja": "エージェント実行", "en": "Agent runs" }
+    },
+    {
+      "id": "base-history",
+      "status": "available",
+      "label": { "ja": "BASE 履歴連携", "en": "BASE history integration" }
+    },
+    {
+      "id": "security-agent-authz",
+      "status": "available",
+      "label": { "ja": "Security Agent 認証・権限", "en": "Security Agent authentication and authorization" }
+    },
+    {
+      "id": "knowledge-memory",
+      "status": "available",
+      "label": { "ja": "FAST 記憶", "en": "FAST memory" }
+    },
+    {
+      "id": "home-summary",
+      "status": "available",
+      "label": { "ja": "HOME 状態取得", "en": "HOME state retrieval" }
+    },
+    {
+      "id": "office",
+      "status": "not-integrated",
+      "label": { "ja": "Office 連携（一部）", "en": "Office integration (partial)" }
+    },
+    {
+      "id": "devagent-task-handoff",
+      "status": "not-integrated",
+      "label": { "ja": "DevAgent タスク受け渡し", "en": "DevAgent task handoff" }
+    },
+    {
+      "id": "home-control",
+      "status": "not-integrated",
+      "label": { "ja": "HOME からの制御", "en": "Control from HOME" }
+    },
+    {
+      "id": "cross-module-project-refs",
+      "status": "not-integrated",
+      "label": { "ja": "共通プロジェクト参照", "en": "Cross-module project references" }
+    },
+    {
+      "id": "cross-module-session-refs",
+      "status": "not-integrated",
+      "label": { "ja": "共通 AI セッション参照", "en": "Cross-module AI-session references" }
+    },
+    {
+      "id": "base-memory-content",
+      "status": "not-integrated",
+      "label": { "ja": "BASE 記憶コンテンツ連携", "en": "BASE memory content integration" }
+    }
+  ],
+  "dependencies": [
+    {
+      "module": "security-agent",
+      "version": "^0.2.0",
+      "optional": true,
+      "capabilities": ["countermeasures", "secrets", "logins"],
+      "reason": "optional sign-in, defense gate, service-token validation and Secret Broker"
+    },
+    {
+      "module": "base",
+      "version": "^0.1.0",
+      "optional": true,
+      "capabilities": ["rest-api"],
+      "reason": "optional sign-in history storage"
+    }
+  ]
+}

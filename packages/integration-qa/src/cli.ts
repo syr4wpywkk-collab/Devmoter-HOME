@@ -1,5 +1,7 @@
 #!/usr/bin/env node
-import { readFile } from "node:fs/promises";
+import { open, readFile } from "node:fs/promises";
+import { isModuleIntegrationManifest } from "@devmoter/contracts";
+import { catalogModules } from "@devmoter/module-registry";
 import path from "node:path";
 import { auditIntegrationRepository, formatAuditMarkdown } from "./static-audit.ts";
 import { formatLiveMarkdown, liveReportHasBlockingFailures, probeIntegrationModules, type LiveProbeInput } from "./live-probe.ts";
@@ -8,7 +10,7 @@ import { checkIntegrationMerge, formatMergeMarkdown } from "./merge-check.ts";
 function usage(): string {
   return `Usage:
   node packages/integration-qa/src/cli.ts audit [--root DIR] [--require-manifests] [--format json|markdown]
-  node packages/integration-qa/src/cli.ts probe --module ID=URL [--module ID=URL ...] [--service-token-file FILE] [--require-live] [--format json|markdown]
+  node packages/integration-qa/src/cli.ts probe --module ID=URL [--module ID=URL ...] [--root DIR] [--service-token-file FILE] [--require-live] [--format json|markdown]
   node packages/integration-qa/src/cli.ts merge-check --base REF --ref REF [--ref REF ...] [--command CMD] [--temp-dir DIR] [--keep] [--format json|markdown]
 
 The audit validates module-owned manifests against contract v1, registry drift,
@@ -30,8 +32,18 @@ function optionValue(args: string[], name: string): string | null {
 async function readToken(file: string | null): Promise<string | null> {
   if (!file) return null;
   try {
-    const token = (await readFile(file, "utf8")).trim();
-    return token && token.length <= 512 ? token : null;
+    const handle = await open(file, "r");
+    try {
+      const info = await handle.stat();
+      if (!info.isFile() || info.size > 4096) return null;
+      const buffer = Buffer.alloc(4097);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead > 4096) return null;
+      const token = buffer.subarray(0, bytesRead).toString("utf8").trim();
+      return /^[\x21-\x7e]{1,512}$/.test(token) ? token : null;
+    } finally {
+      await handle.close();
+    }
   } catch {
     return null;
   }
@@ -74,7 +86,21 @@ async function main(argv: string[]): Promise<number> {
         console.error("--module must have the form ID=URL");
         return 2;
       }
-      modules.push({ id: value.slice(0, equals), baseUrl: value.slice(equals + 1), serviceToken: token });
+      const id = value.slice(0, equals);
+      const definition = catalogModules.find(module => module.id === id);
+      let manifest: LiveProbeInput["manifest"];
+      if (definition) {
+        try {
+          const root = path.resolve(optionValue(args, "--root") ?? ".");
+          const parsed: unknown = JSON.parse(await readFile(path.join(root, definition.directory, "devmoter.module.json"), "utf8"));
+          if (!isModuleIntegrationManifest(parsed) || parsed.id !== id || parsed.kind !== "service") throw new Error("invalid manifest");
+          manifest = parsed;
+        } catch {
+          console.error(`No valid service manifest for ${id}; run the static audit first`);
+          return 2;
+        }
+      }
+      modules.push({ id, baseUrl: value.slice(equals + 1), serviceToken: token, ...(manifest ? { manifest } : {}) });
     }
     if (modules.length === 0) {
       console.error("probe needs at least one --module ID=URL");

@@ -9,6 +9,7 @@
     "test": "vitest run"
   },
   "dependencies": {
+    "@devmoter/office-ooxml": "0.1.0",
     "fast-xml-parser": "^5.12.1",
     "jszip": "^3.10.1"
   },

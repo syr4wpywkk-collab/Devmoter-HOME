@@ -300,3 +300,61 @@ test("all seven cross-language schemas are present and parse as draft 2020-12", 
   const summarySchema = JSON.parse(readFileSync(new URL("../schemas/module-summary.schema.json", import.meta.url), "utf8"));
   assert.deepEqual(summarySchema.required, ["schemaVersion", "module", "version", "state", "generatedAt", "capabilities"]);
 });
+
+test("event data cap measures serialized UTF-8 bytes", () => {
+  const event = {
+    specversion: "1.0" as const, id: "bytes", source: "/modules/fast", type: "custom.event.v1",
+    time: "2026-11-30T00:00:00Z", datacontenttype: "application/json" as const
+  };
+  const overhead = new TextEncoder().encode(JSON.stringify({ text: "" })).byteLength;
+  const exact = { ...event, data: { text: "a".repeat(64 * 1024 - overhead) } };
+  assert.deepEqual(validateCoreModuleEvent(exact), []);
+  const large = { ...event, data: { text: "あ".repeat(30000) } };
+  assert.ok(validateCoreModuleEvent(large).some((i) => i.code === "too_large"));
+  assert.throws(() => formatModuleEventNdjson(large), /invalid module event/);
+  assert.throws(() => formatModuleEventSse(large), /invalid module event/);
+});
+
+test("operational summary extensions are checked inside capabilities and notices", () => {
+  const summary = {
+    schemaVersion: 1, module: "fast", version: "0.2.0", state: "online",
+    generatedAt: "2026-11-30T00:00:00Z",
+    capabilities: [{ id: "core", status: "available", extension: { count: 2 } }],
+    notices: [{ severity: "info", code: "ready", message: "ready", extension: { count: 1 } }]
+  };
+  assert.deepEqual(validateModuleOperationalSummary(summary), []);
+  assert.ok(validateModuleOperationalSummary({ ...summary, capabilities: [{ ...summary.capabilities[0], apiKey: "example" }] }).some((i) => i.code === "secret_field"));
+  assert.ok(validateModuleOperationalSummary({ ...summary, notices: [{ ...summary.notices[0], extension: { token: "example" } }] }).some((i) => i.code === "secret_field"));
+});
+
+test("manifest schema and validator agree on module identifier shape", () => {
+  const schema = JSON.parse(readFileSync(new URL("../schemas/module-manifest.schema.json", import.meta.url), "utf8"));
+  const pattern = new RegExp(schema.properties.id.pattern);
+  for (const id of ["fast", "security-agent", "x", "FAST", "../fast", "a/b", "a".repeat(33)]) {
+    assert.equal(pattern.test(id), isModuleIntegrationManifest({ ...manifest, id, dependencies: [] }), id);
+  }
+});
+
+test("capability events permit canonical policy references but not credentials", () => {
+  const auth = {
+    scheme: "service-token",
+    authorization: { principal: { kind: "service", id: "home" }, action: "read", resource: { kind: "module", id: "fast" } }
+  };
+  const report = {
+    schemaVersion: 1, module: { id: "fast", version: "0.2.0" }, generatedAt: "2026-11-30T00:00:00Z",
+    capabilities: [{ id: "core", status: "available", endpoints: [{ path: "/v1/data", methods: ["GET"], auth }] }]
+  };
+  const event = {
+    specversion: "1.0" as const, id: "policy", source: "/modules/fast", type: "module.capabilities-changed.v1",
+    time: "2026-11-30T00:00:00Z", datacontenttype: "application/json" as const, data: { report }
+  };
+  assert.deepEqual(validateCoreModuleEvent(event), []);
+  assert.doesNotThrow(() => formatModuleEventNdjson(event));
+  const credential = structuredClone(event) as any;
+  credential.data.report.capabilities[0].endpoints[0].auth.authorization = "Bearer example";
+  assert.ok(validateCoreModuleEvent(credential).some((i) => i.code === "secret_field"));
+  const extra = structuredClone(event) as any;
+  extra.data.report.capabilities[0].endpoints[0].auth.authorization.principal.token = "example";
+  assert.ok(validateCoreModuleEvent(extra).some((i) => i.code === "secret_field"));
+  assert.ok(validateCoreModuleEvent({ ...event, type: "custom.event.v1" }).some((i) => i.code === "secret_field"));
+});

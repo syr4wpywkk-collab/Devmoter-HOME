@@ -1,7 +1,7 @@
 [Unit]
 Description=DevMoter BASE (modules/base)
-After=network-online.target devmoter-security.service
-Wants=network-online.target
+After=network-online.target @BASE_AFTER@
+Wants=network-online.target @BASE_WANTS@
 
 [Service]
 Type=simple

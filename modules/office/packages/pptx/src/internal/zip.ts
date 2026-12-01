@@ -1,7 +1,9 @@
 import JSZip from "jszip";
+import { assertZipWithinLimits } from "@devmoter/office-ooxml";
 
 /** Load a .pptx (zip) archive from bytes. Shared by the read/edit layers. */
 export async function loadPptx(data: Uint8Array): Promise<JSZip> {
+  await assertZipWithinLimits(data);
   return JSZip.loadAsync(data);
 }
 

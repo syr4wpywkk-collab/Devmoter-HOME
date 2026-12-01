@@ -126,7 +126,7 @@ async function createLock(lock: string): Promise<boolean> {
  * Runs `task` while holding the lock of `file`: a file beside it that only one
  * writer at a time can create. Fails when the lock cannot be had in time.
  */
-export async function withFileLock<T>(file: string, task: () => Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
+export async function withFileLock<T>(file: string, task: () => T | Promise<T>, waitMs = LOCK_WAIT_MS): Promise<T> {
   const lock = `${file}.lock`;
   const deadline = Date.now() + waitMs;
   while (!(await createLock(lock))) {

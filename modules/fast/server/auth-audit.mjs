@@ -54,11 +54,13 @@ export function createAuthAudit({ url = "", apiKey = "", database = "app", fetch
         await query(`INSERT INTO ${TABLE} (at, method, outcome, source) VALUES (?1, ?2, ?3, ?4)`, [now(), method, outcome, local ? "local" : "remote"]);
       } catch (error) { onError(error); }
     },
-    async history({ limit = 20 } = {}) {
+    async history({ limit = 20, initialize = true } = {}) {
       if (!configured) return { enabled: false };
       if (!target) return { enabled: true, available: false };
       try {
-        await ensureTable();
+        // Owner-facing account history may initialize the audit table, but the
+        // HOME poller passes initialize=false so a read-only summary never writes.
+        if (initialize) await ensureTable();
         const since = now() - DAY_MS;
         // Separate queries: Base leaves out the result of a statement that returned no rows.
         const recent = (await query(`SELECT id, at, method, outcome, source FROM ${TABLE} ORDER BY id DESC LIMIT ?1`, [Math.max(1, Math.min(100, Number(limit) || 20))]))?.results?.[0]?.rows || [];

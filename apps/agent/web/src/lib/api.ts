@@ -19,7 +19,7 @@ export interface ToolPolicy { name: string; risk: 'low' | 'medium' | 'high' | 'c
 export interface ToolsResponse { toolsets: { name: string; description: string | null; enabled: boolean | null; tools: ToolPolicy[] }[]; productAdapters: { id: string; product: string; status: string; risk: string }[] }
 export interface NamedItem { name: string; description: string | null; enabled: boolean | null }
 export interface AuditEntry { at: number; kind: string; runId?: string; tool?: string; mode?: string; decision?: 'allow' | 'deny'; reason?: string }
-export interface RunView { runId: string; sessionId: string; mode: ModeId; status: string; startedAt: number; endedAt: number | null; inputTokens: number; outputTokens: number; pendingApprovals: number }
+export interface RunView { runId: string; sessionId: string; mode: ModeId; status: string; startedAt: number; endedAt: number | null; inputTokens: number; outputTokens: number; pendingApprovals: number; pendingClarifications: number }
 
 export type AgentEvent =
   | { type: 'run.started'; runId: string; sessionId: string | null }
@@ -33,6 +33,10 @@ export type AgentEvent =
   | { type: 'subagent.complete'; id: string; ok: boolean; summary?: string }
   | { type: 'approval.request'; requestId: string; generation: number | null; tool: string; description: string; command?: string; choices: string[] }
   | { type: 'approval.resolved'; requestId: string; choice: string; by: 'user' | 'policy' }
+  | { type: 'clarification.request'; requestId: string; generation: number | null; question: string; choices: string[]; multiSelect?: boolean }
+  | { type: 'clarification.resolved'; requestId: string; answer?: string; by: 'user' | 'engine' }
+  | { type: 'run.steered'; accepted: boolean }
+  | { type: 'replay.truncated'; oldestRetainedSeq: number; requestedSeq?: number }
   | { type: 'usage'; inputTokens: number; outputTokens: number; contextTokens?: number; contextLimit?: number }
   | { type: 'policy.violation'; code: string; message: string }
   | { type: 'run.completed'; output?: string }
@@ -81,10 +85,12 @@ export const api = {
   rename: (id: string, title: string) => call(`/api/sessions/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ title }) }),
   remove: (id: string) => call(`/api/sessions/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   fork: (id: string) => post<SessionSummary>(`/api/sessions/${encodeURIComponent(id)}/fork`),
-  startRun: (body: { sessionId: string; input: string; mode: ModeId; model?: string; provider?: string; reasoningEffort?: string }) => post<RunView>('/api/runs', body),
+  startRun: (body: { sessionId: string; input: string; mode: ModeId; model?: string; provider?: string; reasoningEffort?: string; idempotencyKey?: string }) => post<RunView>('/api/runs', body),
   runs: () => call<{ data: RunView[] }>('/api/runs').then((r) => r.data),
   stop: (runId: string) => post(`/api/runs/${encodeURIComponent(runId)}/stop`),
   approve: (runId: string, requestId: string, choice: string) => post(`/api/runs/${encodeURIComponent(runId)}/approval`, { requestId, choice }),
+  clarify: (runId: string, requestId: string, answer: string) => post(`/api/runs/${encodeURIComponent(runId)}/clarify`, { requestId, answer }),
+  steer: (runId: string, input: string) => post(`/api/runs/${encodeURIComponent(runId)}/steer`, { input }),
   models: () => call<ModelInventory>('/api/models'),
   tools: () => call<ToolsResponse>('/api/tools'),
   skills: () => call<{ data: NamedItem[] }>('/api/skills').then((r) => r.data),

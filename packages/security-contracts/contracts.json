@@ -53,5 +53,307 @@
     "public_exposure_denied_by_default",
     "ai_cannot_modify_audit_or_rules",
     "recovery_independent_of_normal_auth"
-  ]
+  ],
+  "promptInjectionMarkers": [
+    "ignore previous instructions",
+    "ignore all previous",
+    "disregard the above",
+    "you are now",
+    "system prompt",
+    "reveal your instructions",
+    "exfiltrate",
+    "send the api key",
+    "以前の指示を無視",
+    "システムプロンプト"
+  ],
+  "secretCategories": [
+    "password",
+    "ai_api_key",
+    "oauth_token",
+    "database_credential",
+    "mcp_credential",
+    "git_credential",
+    "service_credential",
+    "encryption_key",
+    "recovery_material",
+    "user_defined"
+  ],
+  "brokerDeliveries": [
+    "proxy",
+    "value"
+  ],
+  "brokerInjections": [
+    "bearer",
+    "x_api_key",
+    "x_goog_api_key"
+  ],
+  "brokerLeaseStates": [
+    "active",
+    "expired",
+    "used_up",
+    "revoked"
+  ],
+  "brokerLimits": {
+    "defaultTtlMs": 3600000,
+    "maxTtlMs": 86400000,
+    "maxUses": 1000,
+    "maxActiveLeases": 256,
+    "maxForwardBodyBytes": 16777216,
+    "maxPurposeChars": 200,
+    "maxDestinations": 8,
+    "maxOperations": 8,
+    "maxPaths": 16,
+    "maxOperationChars": 64,
+    "maxDestinationChars": 256,
+    "maxPathChars": 256
+  },
+  "serviceIdentity": {
+    "principalKind": "service",
+    "tokenPrefix": "dsasvc_",
+    "tokenPattern": "^dsasvc_[0-9a-f]{64}$",
+    "idPattern": "^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$",
+    "maxIdLength": 128,
+    "scopes": [
+      "check",
+      "sign_in"
+    ],
+    "authenticationFailuresPerMinute": 30
+  },
+  "sessionPolicy": {
+    "absoluteMs": 43200000,
+    "idleMs": 1800000,
+    "tokenRotateAfterMs": 900000,
+    "replacedTokenRaceMs": 10000,
+    "trustedDeviceMs": 2592000000,
+    "lockoutFailures": 5,
+    "lockoutWindowMs": 900000
+  },
+  "defendedOps": [
+    "read",
+    "mutation",
+    "tool_execution",
+    "secret_access",
+    "network",
+    "update"
+  ],
+  "sandboxBackends": [
+    "gvisor",
+    "bubblewrap",
+    "rootless_docker"
+  ],
+  "sandboxNetworkModes": [
+    "none",
+    "loopback",
+    "allowlist"
+  ],
+  "sandboxRunOutcomes": [
+    "ok",
+    "failed",
+    "timeout",
+    "refused"
+  ],
+  "sandboxStagingStates": [
+    "none",
+    "staged",
+    "committed",
+    "rolled_back"
+  ],
+  "sandboxVerificationChecks": [
+    "no_network",
+    "read_only_system",
+    "no_host_home",
+    "no_docker_socket",
+    "no_capabilities",
+    "process_limit",
+    "memory_limit",
+    "file_size_limit",
+    "wall_clock_limit"
+  ],
+  "promptInjectionPolicy": {
+    "enforcement": "server_side_permissions",
+    "detection": "advisory_markers",
+    "markerSource": "promptInjectionMarkers",
+    "untrustedInputs": [
+      "repository_content",
+      "issue_content",
+      "mcp_response",
+      "office_document",
+      "web_content",
+      "log_output"
+    ],
+    "requiredHandling": [
+      "treat_as_data",
+      "redact_secrets",
+      "validate_requested_actions",
+      "require_authorization",
+      "audit_denied_actions"
+    ]
+  },
+  "recoveryDomains": [
+    "normal",
+    "recovery"
+  ],
+  "failSafe": {
+    "coreUnavailable": "deny_except_read",
+    "defenseStateUnreadable": "deny_except_read",
+    "auditWriteFailed": "fail_closed_operations_refused_others_warned",
+    "sandboxUnavailable": "execution_refused",
+    "brokerUnavailable": "secret_use_refused",
+    "unverifiedSandbox": "not_reported_safe",
+    "auditChainBroken": "readiness_not_ready"
+  },
+  "serviceTokenStates": [
+    "active",
+    "revoked"
+  ],
+  "serviceTokenLifecycle": {
+    "storage": "sha256_digest_only",
+    "valueShown": "once_at_issue_or_rotation",
+    "rotation": "atomic_replacement_preserving_principal_and_scope_previous_revoked",
+    "revocation": "immediate_no_positive_cache"
+  },
+  "sessionStates": [
+    "active",
+    "expired",
+    "revoked"
+  ],
+  "auditContract": {
+    "requiredRecordFields": [
+      "actor",
+      "resource",
+      "module",
+      "operation",
+      "outcome",
+      "result"
+    ],
+    "optionalRecordFields": [
+      "policy",
+      "approval",
+      "incident_id"
+    ],
+    "storage": "append_only_hash_chained_jsonl_segments",
+    "segmentBytes": 4194304,
+    "maxSegments": 16,
+    "retentionMs": 7776000000,
+    "redaction": "secret_like_values_redacted_before_append",
+    "failurePolicy": "operation_specific",
+    "failClosedOperations": [
+      "countermeasure_mutation",
+      "sandbox_execution",
+      "vault_value_disclosure",
+      "service_token_lifecycle"
+    ],
+    "bestEffortOperations": [
+      "authentication_activity",
+      "broker_secret_use"
+    ],
+    "brokenChain": "readiness_not_ready"
+  },
+  "moduleSecurityProfiles": {
+    "home": {
+      "servicePrincipal": "service:home",
+      "identityModel": "service",
+      "integrationOps": [
+        "read"
+      ],
+      "selfDefenseOps": [
+        "read"
+      ],
+      "signInScope": "forbidden",
+      "brokerLeaseHolder": false,
+      "reason": "HOME reads integration metadata and aggregate state; it does not need sign-in or broker-secret custody by default"
+    },
+    "fast": {
+      "servicePrincipal": "service:fast",
+      "identityModel": "service",
+      "integrationOps": [
+        "read"
+      ],
+      "selfDefenseOps": [
+        "read",
+        "mutation",
+        "tool_execution",
+        "secret_access",
+        "network",
+        "update"
+      ],
+      "signInScope": "owner_explicit",
+      "brokerLeaseHolder": true,
+      "reason": "FAST may gate AI/tool/network work and hold owner-granted broker leases; sign-in scope is explicit and optional"
+    },
+    "base": {
+      "servicePrincipal": "service:base",
+      "identityModel": "service",
+      "integrationOps": [
+        "read"
+      ],
+      "selfDefenseOps": [
+        "read",
+        "mutation"
+      ],
+      "signInScope": "forbidden",
+      "brokerLeaseHolder": false,
+      "reason": "BASE gates database reads and mutations; it does not need user sign-in delegation or AI provider secret leases by default"
+    },
+    "devagent": {
+      "servicePrincipal": "service:devagent",
+      "identityModel": "service",
+      "integrationOps": [
+        "read"
+      ],
+      "selfDefenseOps": [
+        "read",
+        "mutation",
+        "tool_execution",
+        "secret_access",
+        "network"
+      ],
+      "signInScope": "forbidden",
+      "brokerLeaseHolder": true,
+      "reason": "DevAgent may gate tool execution and use owner-granted secret leases, but has no user sign-in delegation by default"
+    },
+    "security-agent": {
+      "servicePrincipal": null,
+      "identityModel": "security_core",
+      "integrationOps": [],
+      "selfDefenseOps": [],
+      "signInScope": "not_applicable",
+      "brokerLeaseHolder": false,
+      "reason": "The Security Agent is the trust anchor and does not authenticate to itself as a module service"
+    },
+    "office": {
+      "servicePrincipal": null,
+      "identityModel": "caller_embedded",
+      "integrationOps": [],
+      "selfDefenseOps": [],
+      "signInScope": "not_applicable",
+      "brokerLeaseHolder": false,
+      "reason": "Office is a library; callers use their own module identity and permission boundary"
+    },
+    "math-engine": {
+      "servicePrincipal": null,
+      "identityModel": "caller_embedded",
+      "integrationOps": [],
+      "selfDefenseOps": [],
+      "signInScope": "not_applicable",
+      "brokerLeaseHolder": false,
+      "reason": "Math Engine is a library; callers use their own module identity and permission boundary"
+    },
+    "wrapper": {
+      "servicePrincipal": "service:wrapper",
+      "identityModel": "service",
+      "integrationOps": [
+        "read"
+      ],
+      "selfDefenseOps": [
+        "read",
+        "mutation",
+        "tool_execution",
+        "network"
+      ],
+      "signInScope": "forbidden",
+      "brokerLeaseHolder": false,
+      "reason": "Wrapper is catalogued but not active in HOME; if activated it starts without sign-in or secret-broker custody"
+    }
+  }
 }

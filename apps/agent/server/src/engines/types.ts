@@ -4,6 +4,8 @@ import type { AgentEvent } from '../events.ts';
 export interface EngineFrame {
   id: string | null;
   event: AgentEvent;
+  /** Set only by the authenticated engine for frames replayed at stream attachment. */
+  replayed?: boolean;
 }
 
 export interface SessionSummary {
@@ -71,6 +73,15 @@ export interface StartRunInput {
   model?: string;
   provider?: string;
   reasoningEffort?: 'low' | 'medium' | 'high';
+  /** Visible ASCII key forwarded to Hermes' native run idempotency store. */
+  idempotencyKey?: string;
+}
+
+export interface EngineRunStatus {
+  status: 'queued' | 'running' | 'stopping' | 'waiting_for_approval' | 'completed' | 'failed' | 'cancelled' | 'unknown';
+  output?: string;
+  error?: string;
+  lastEvent?: string;
 }
 
 export interface NamedItem {
@@ -93,7 +104,10 @@ export interface Engine {
   startRun(input: StartRunInput): Promise<{ runId: string }>;
   streamRun(runId: string, signal: AbortSignal, lastEventId?: string | null): AsyncIterable<EngineFrame>;
   stopRun(runId: string): Promise<void>;
+  getRun(runId: string): Promise<EngineRunStatus>;
+  steerRun(runId: string, input: string): Promise<void>;
   respondApproval(runId: string, requestId: string, generation: number | null, choice: string): Promise<void>;
+  respondClarification(runId: string, requestId: string, generation: number | null, answer: string): Promise<void>;
   listModels(): Promise<ModelInventory>;
   listSkills(): Promise<NamedItem[]>;
   listToolsets(): Promise<NamedItem[]>;

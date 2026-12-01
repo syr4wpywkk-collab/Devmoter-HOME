@@ -1,0 +1,24 @@
+{
+  "name": "@devmoter/office",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "scripts": {
+    "build": "tsc -p tsconfig.json",
+    "test": "vitest run"
+  },
+  "dependencies": {
+    "@devmoter/office-ooxml": "0.1.0",
+    "@devmoter/pdf": "0.1.0",
+    "@devmoter/pptx": "0.1.0",
+    "@devmoter/xlsx": "0.1.0",
+    "fast-xml-parser": "^5.12.1",
+    "jszip": "^3.10.1"
+  },
+  "devDependencies": {
+    "typescript": "^5.6.0",
+    "vitest": "^2.1.0"
+  }
+}
