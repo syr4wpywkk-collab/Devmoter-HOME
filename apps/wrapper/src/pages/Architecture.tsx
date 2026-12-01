@@ -66,7 +66,7 @@ export function Architecture({ boot, apps }: Shared) {
                 <tr><th scope="row">フロントエンド</th><td>{proposal.frontend}</td></tr>
                 <tr><th scope="row">バックエンド</th><td>{proposal.backend.framework}<div className="muted">{proposal.backend.reason}</div></td></tr>
                 <tr><th scope="row">データベース</th><td>{proposal.database.engine}<div className="muted">{proposal.database.reason}</div></td></tr>
-                <tr><th scope="row">Decision Engine</th><td><Yes value={proposal.decisionEngine.used} /> <span className="muted">{proposal.decisionEngine.package} / {proposal.decisionEngine.method}{!proposal.decisionEngine.used && "（重みがすべて 0 のため集計不能）"}</span></td></tr>
+                <tr><th scope="row">Decision Engine</th><td>{proposal.decisionEngine ? <><Yes value={proposal.decisionEngine.used} /> <span className="muted">{proposal.decisionEngine.package} / {proposal.decisionEngine.method}{!proposal.decisionEngine.used && "（重みがすべて 0 のため集計不能）"}</span></> : <span className="muted">未記録（旧バージョンの構成）</span>}</td></tr>
                 <tr><th scope="row">Jev / Decide</th><td><Yes value={proposal.jev.available} /> <span className="muted">{proposal.jev.reason}</span></td></tr>
               </tbody></table>
               <h3>構成の検証</h3>

@@ -75,6 +75,7 @@ export interface ArtifactRecord {
 }
 
 export interface AppView extends AppRecord {
+  generation: { mode: ApplicationManifest["mode"]; platforms: ApplicationManifest["platforms"]; frontend: ApplicationManifest["frontend"]["framework"]; backend: ApplicationManifest["backend"]["framework"]; database: ApplicationManifest["database"]["engine"] };
   status: string;
   running: RunningApp | null;
   pendingEscalations: PermissionChange[];
@@ -230,6 +231,7 @@ export class WrapperService {
     return {
       ...record,
       artifacts: record.artifacts ?? [],
+      generation: { mode: manifest.mode, platforms: [...manifest.platforms], frontend: manifest.frontend.framework, backend: manifest.backend.framework, database: manifest.database.engine },
       workflow,
       status: this.status(record),
       running: this.deployer.get(record.id),

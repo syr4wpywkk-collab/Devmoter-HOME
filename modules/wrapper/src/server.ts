@@ -274,6 +274,8 @@ export function createWrapperServer(service: WrapperService): WrapperServer {
     };
     const operation = defenseOperation[action];
     if (operation) await enforceDefense(operation);
+    // APK builds permit outbound Maven downloads; enforce network policy as well.
+    if (action === "apk") await enforceDefense("network");
     switch (action) {
       case "approve": return json(res, 200, service.approve(id, String(body.hash ?? "")));
       case "build": return json(res, 200, await service.build(id));

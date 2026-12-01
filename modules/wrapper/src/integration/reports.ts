@@ -1,3 +1,4 @@
+import { IMPLEMENTED_MODES } from "../../../../packages/wrapper-contracts/src/index.ts";
 import type { CapabilityDiscoveryReport, CapabilityEndpoint, ModuleAuthRequirement, ModuleHealthReport, ModuleOperationalSummary, ModuleReadinessReport, RuntimeCapability } from "../../../../packages/contracts/src/integration/index.ts";
 import { looksLikeSecretValue } from "../../../../packages/wrapper-contracts/src/index.ts";
 import type { HostCapabilities } from "../build/host.ts";
@@ -215,12 +216,8 @@ export function applicationState(app: AppView) {
     createdAt: app.createdAt,
     updatedAt: app.updatedAt,
     generation: {
-      mode: app.proposal.mode.mode,
-      implemented: app.proposal.mode.implemented,
-      platforms: app.proposal.selected,
-      frontend: app.proposal.frontend,
-      backend: app.proposal.backend.framework,
-      database: app.proposal.database.engine
+      ...app.generation,
+      implemented: IMPLEMENTED_MODES.includes(app.generation.mode)
     },
     approval: {
       state: approved ? "approved-current" : app.approvedHash ? "needs-reapproval" : "awaiting-approval",
