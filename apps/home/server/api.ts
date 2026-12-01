@@ -3,6 +3,7 @@ import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState,
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
 import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
+import { AGENT_WORKSPACE_PREFIX, createAgentWorkspaceGateway } from "./agent-workspace.ts";
 import { FAST_UI_API, createFastUiGateway } from "./fast-ui-gateway.ts";
 import { FAST_UI_MOUNT, createFastUiStatic } from "./fast-ui-static.ts";
 import { EventLog } from "./events.ts";
@@ -56,6 +57,7 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
 
   const auth = createHomeAuth(options.env, options.authFetch);
+  const agentWorkspace = createAgentWorkspaceGateway(options.env, auth);
   const fastUi = createFastUiGateway(options.env, auth);
   const fastStatic = createFastUiStatic(options.root, options.env, options.allowedHosts);
   const integrationRegistry = options.integrationRegistry ?? createModuleRegistry(catalogModules);
@@ -141,6 +143,10 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname.startsWith(AGENT_WORKSPACE_PREFIX + "/")) {
+      await agentWorkspace(req, res, new URL(req.url ?? "/", "http://localhost"));
+      return true;
+    }
     if (pathname === FAST_UI_API || pathname.startsWith(FAST_UI_API + "/")) {
       await fastUi(req, res);
       return true;
