@@ -1,5 +1,6 @@
 // Fixed first-party mount namespace for #275. No transport or auth bypass.
 export const FAST_HOME_MOUNT = "/apps/fast/";
+export const FAST_HOME_API = "/api/home/v1/workspaces/fast-ui/";
 
 export function isFastHomeMounted(pathname = globalThis.location?.pathname ?? "/") {
   return pathname === FAST_HOME_MOUNT.slice(0, -1) || pathname.startsWith(FAST_HOME_MOUNT);
@@ -18,6 +19,8 @@ export function fastAppPath(path, pathname = globalThis.location?.pathname ?? "/
   if (raw === FAST_HOME_MOUNT.slice(0, -1) || raw.startsWith(FAST_HOME_MOUNT)) {
     throw new TypeError("Expected an unmounted FAST path");
   }
+  if (raw.startsWith(FAST_HOME_API)) throw new TypeError("Expected an unmounted FAST API path");
+  if (raw.startsWith("/api/")) return FAST_HOME_API + path.slice("/api/".length);
   return FAST_HOME_MOUNT.slice(0, -1) + path;
 }
 
