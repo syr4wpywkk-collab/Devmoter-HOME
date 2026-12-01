@@ -1074,4 +1074,11 @@ fn destinations_parse_ipv6_with_and_without_port() {
     assert_eq!(Destination::parse("https://api.example.com").unwrap().port, 443);
     assert!(Destination::parse("https://[::1]x").is_none());
     assert!(Destination::parse("ftp://host").is_none());
+    assert!(Destination::parse("ftp://host:21").is_none());
+    assert!(Destination::parse("https://host:0").is_none());
+    assert!(Destination::parse("https://:443").is_none());
+    assert!(Destination::parse("https://exa mple.com").is_none());
+    assert!(Destination::parse("https://example.com\n").is_none());
+    assert!(Destination::parse("http://::1").is_none());
+    assert_eq!(Destination::parse("HTTPS://API.EXAMPLE.COM").unwrap().scheme, "https");
 }

@@ -26,6 +26,10 @@ pub enum DefendedOp {
     Update,
 }
 
+impl DefendedOp {
+    pub const ALL: [DefendedOp; 6] = [Self::Read, Self::Mutation, Self::ToolExecution, Self::SecretAccess, Self::Network, Self::Update];
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveMeasure {
     pub id: String,

@@ -159,7 +159,7 @@ pub fn check_listeners(listeners: &[Listener], public_allowed: &[&str]) -> Vec<F
     out
 }
 
-const INJECTION_MARKERS: &[&str] = &[
+pub const INJECTION_MARKERS: &[&str] = &[
     "ignore previous instructions",
     "ignore all previous",
     "disregard the above",

@@ -9,10 +9,10 @@ use crate::server::Response;
 use dsa_core::audit::{AuditLog, AuditRecord, Limits, Outcome};
 use dsa_core::crypto::{password_hash, password_verify};
 use dsa_core::defense::{DefendedOp, DefenseState};
-use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry, REPLACED_TOKEN_RACE_MS};
+use dsa_core::identity::{AuthMethod, Domain, Session, SessionPolicy, SessionRegistry, REPLACED_TOKEN_RACE_MS, TOKEN_ROTATE_AFTER_MS};
 
 /// A session token older than this is replaced on the next `/v1/auth/rotate`.
-const ROTATE_AFTER_MS: u64 = 15 * 60 * 1000;
+const ROTATE_AFTER_MS: u64 = TOKEN_ROTATE_AFTER_MS;
 use dsa_core::{totp, webauthn, Principal, PrincipalKind};
 use serde_json::{json, Value};
 use std::path::Path;
