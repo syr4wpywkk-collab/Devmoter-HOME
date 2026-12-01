@@ -7,7 +7,7 @@
     "node": ">=22.18"
   },
   "scripts": {
-    "audit": "node src/cli.ts audit --root .",
+    "audit": "node src/cli.ts audit --root ../..",
     "test": "node --test \"test/**/*.test.ts\""
   }
 }
