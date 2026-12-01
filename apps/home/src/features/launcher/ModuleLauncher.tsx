@@ -3,13 +3,14 @@ import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { routeHref } from "../../hooks/route.ts";
+import { localModuleLink, routeHref } from "../../hooks/route.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "./status.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
 import { readModuleIntegration } from "../integration/model.ts";
 
 export function ModuleCard({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
   const { t, text } = useI18n();
+  const localUrl = localModuleLink(report?.openUrl, location.hostname);
   const reason = t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" });
   const integration = readModuleIntegration(report);
   const stateKey = module.kind === "library" && report?.reason === "no-runtime" ? "state.library" as MessageKey : stateLabelKey(report, connection);
@@ -46,14 +47,14 @@ export function ModuleCard({ module, report, connection }: { module: ModuleDefin
           {t("launcher.version")} {report?.version ?? t("launcher.versionUnknown")}
         </span>
         <div className="dm-module-card__actions">
-          {report?.state === "running" && report.openUrl ? (
-            <a className="dm-button dm-button--primary" href={report.openUrl} target="_blank" rel="noopener noreferrer">
-              {t("launcher.open")}
+          {report?.state === "running" && localUrl ? (
+            <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
+              {t("launcher.openLocal")}
               <Icon name="external" size={16} />
             </a>
           ) : null}
           <a className="dm-button" href={routeHref(module.nav)}>
-            {t("launcher.details")}
+            {t("launcher.openInHome")}
             <Icon name="arrowRight" size={16} />
           </a>
         </div>
