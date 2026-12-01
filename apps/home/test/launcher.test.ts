@@ -46,7 +46,7 @@ test("install-command writes a devmoter wrapper and replaces only DevMoter-manag
 
   const help = spawnSync(target, ["--help"], { env: box.env, encoding: "utf8" });
   assert.equal(help.status, 0, help.stderr);
-  assert.match(help.stdout, /DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動/);
+  assert.match(help.stdout, /DevMoter HOME・Security Agent・FAST・BASE・Agent・Wrapper を再起動/);
 
   writeFileSync(target, "#!/bin/sh\necho mine\n");
   const refused = box.run("install-command.sh", "--user");
@@ -139,24 +139,25 @@ test("install-systemd-user adds the Security Agent unit once its binary is insta
   assert.match(refused.stderr, /devmoter-security\.service was not written by DevMoter HOME/);
 });
 
-test("install-systemd-user adds the FAST, BASE and Agent units listed in DEVMOTER_HOME_MODULES", () => {
+test("install-systemd-user adds the FAST, BASE, Agent and Wrapper units listed in DEVMOTER_HOME_MODULES", () => {
   const box = sandbox();
   const unitDir = path.join(box.home, ".config/systemd/user");
-  box.setEnv({ DEVMOTER_HOME_MODULES: "fast,base agent" });
+  box.setEnv({ DEVMOTER_HOME_MODULES: "fast,base agent wrapper" });
   const installed = box.run("install-systemd-user.sh");
   assert.equal(installed.status, 0, installed.stderr);
-  for (const unit of ["fast", "base", "hermes", "agent"]) {
+  for (const unit of ["fast", "base", "hermes", "agent", "wrapper"]) {
     assert.match(installed.stdout, new RegExp(`devmoter-home-${unit}\\.service: installed`));
   }
   const home = readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8");
   assert.match(home, /^Environment=DEVMOTER_HOME_FAST_URL=http:\/\/127\.0\.0\.1:8787$/m);
   assert.match(home, /^Environment=DEVMOTER_HOME_BASE_URL=http:\/\/127\.0\.0\.1:8796$/m);
   assert.match(home, /^Environment=DEVMOTER_HOME_AGENT_URL=http:\/\/127\.0\.0\.1:8650$/m);
+  assert.match(home, /^Environment=DEVMOTER_HOME_WRAPPER_URL=http:\/\/127\.0\.0\.1:8791$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=POCKET_PORT=8787$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-base.service"), "utf8"), /^Environment=DEVMOTER_BASE_CONFIG=.*\/devmoter-home\/base\.config\.json$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-hermes.service"), "utf8"), /^Environment=API_SERVER_HOST=127\.0\.0\.1$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^Environment=HERMES_API_URL=http:\/\/127\.0\.0\.1:8642$/m);
-  assert.match(home, /^After=.*devmoter-home-base\.service devmoter-home-fast\.service devmoter-home-hermes\.service devmoter-home-agent\.service$/m);
+  assert.match(home, /^After=.*devmoter-home-base\.service devmoter-home-fast\.service devmoter-home-hermes\.service devmoter-home-agent\.service devmoter-home-wrapper\.service$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^After=network-online\.target devmoter-home-base\.service$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=OPENCODE_PORT=49374$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=DEVMOTER_SECURITY_AGENT_URL=http:\/\/127\.0\.0\.1:8795$/m);
@@ -165,6 +166,8 @@ test("install-systemd-user adds the FAST, BASE and Agent units listed in DEVMOTE
   assert.doesNotMatch(readFileSync(path.join(unitDir, "devmoter-home-base.service"), "utf8"), /\/api-token$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^Environment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=.*\/service-tokens\/devagent\.token$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^After=network-online\.target devmoter-home-hermes\.service$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-wrapper.service"), "utf8"), /^Environment=DEVMOTER_WRAPPER_PORT=8791$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-wrapper.service"), "utf8"), /^Environment=DEVMOTER_WRAPPER_UI_DIST=.*\/apps\/wrapper\/dist$/m);
 
   box.setEnv({ DEVMOTER_HOME_MODULES: "office" });
   const unknown = box.run("install-systemd-user.sh");
@@ -188,6 +191,7 @@ test("runtime env file controls install-time ports and module selection without 
     "DEVMOTER_AGENT_PORT=9103",
     "DEVMOTER_HERMES_PORT=9104",
     "DEVMOTER_SECURITY_PORT=9105",
+    "DEVMOTER_WRAPPER_PORT=9107",
     "OPENCODE_PORT=9106",
     "DEVMOTER_HOME_MODULES=fast,base",
     "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=owner.name",
@@ -263,5 +267,5 @@ test("documented none selection renders HOME without optional module URLs", () =
   box.setEnv({ DEVMOTER_HOME_MODULES: "" });
   const result = box.run("install-systemd-user.sh", "--print");
   assert.equal(result.status, 0, result.stderr);
-  assert.doesNotMatch(result.stdout, /DEVMOTER_HOME_(FAST|BASE|AGENT)_URL/);
+  assert.doesNotMatch(result.stdout, /DEVMOTER_HOME_(FAST|BASE|AGENT|WRAPPER)_URL/);
 });

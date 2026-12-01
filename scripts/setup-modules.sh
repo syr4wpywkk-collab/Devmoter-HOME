@@ -5,6 +5,7 @@
 #   base   modules/base   (npm ci + SQLite engine; config in ~/.config/devmoter-home/base.config.json)
 #   agent  apps/agent     (npm ci + build) and its Hermes engine in modules/devagent
 #          (setup-hermes.sh --runtime-only, about 2.3 GB; needs 3 GB free)
+#   wrapper modules/wrapper service and apps/wrapper UI (npm ci + build)
 # Usage: bash scripts/setup-modules.sh MODULE...   Prints the modules that are ready
 # on stdout (one per line); progress and failures go to stderr. Exits 0 even when a
 # module fails, so HOME still starts without it.
@@ -89,6 +90,12 @@ setup_base() {
   node "$REPO/runtime/src/base-setup.ts" ensure-config "$config" "$data" "$BASE_PORT" >&2 || return 1
 }
 
+setup_wrapper() {
+  npm_ci modules/wrapper || return 1
+  npm_ci apps/wrapper || return 1
+  build apps/wrapper apps/wrapper/dist/.devmoter-source-fingerprint npm run build
+}
+
 setup_agent() {
   npm_ci apps/agent && build apps/agent apps/agent/web/dist/.devmoter-source-fingerprint npm run build || return 1
   local hermes="$REPO/modules/devagent/.hermes/bin/hermes"
@@ -118,8 +125,8 @@ base_ready=0
 for module in "$@"; do
   case "$module" in
     fast) fast_requested=1 ;;
-    base|agent) ;;
-    *) log "unknown module: $module (fast, base, agent)"; continue ;;
+    base|agent|wrapper) ;;
+    *) log "unknown module: $module (fast, base, agent, wrapper)"; continue ;;
   esac
   log "-- $module"
   if "setup_$module"; then

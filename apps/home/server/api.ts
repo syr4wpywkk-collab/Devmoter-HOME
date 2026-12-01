@@ -25,7 +25,7 @@ export interface HomeApiOptions {
   authFetch?: AuthFetcher;
   statusTtlMs?: number;
   eventWindowMs?: number;
-  /** Catalog used by the integration API; defaults to the shared catalog so Wrapper is probeable without changing HOME navigation. */
+  /** Catalog used by the integration API; defaults to the same active product catalog as HOME navigation. */
   integrationRegistry?: ModuleRegistry;
   now?: () => Date;
 }

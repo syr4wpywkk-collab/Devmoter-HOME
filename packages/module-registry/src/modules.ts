@@ -156,13 +156,7 @@ export const securityAgentModule: ModuleDefinition = {
   order: 60
 };
 
-/**
- * Wrapper is part of the module catalog but is not yet in builtinModules: its
- * service has no integration health endpoint yet, and HOME navigation ownership
- * belongs to the HOME UI/API tracks. It can be registered explicitly after those
- * integration seams land; until then this definition is the shared identifier,
- * capability and dependency inventory rather than a claim of HOME integration.
- */
+/** Wrapper is an active service module. Its protected operational state remains service-token gated. */
 export const wrapperModule: ModuleDefinition = {
   id: "wrapper",
   name: "DevMoter Wrapper",
@@ -175,11 +169,15 @@ export const wrapperModule: ModuleDefinition = {
   directory: "modules/wrapper",
   kind: "service",
   versionSource: { type: "package-json", file: "package.json" },
+  health: { urlEnv: "DEVMOTER_HOME_WRAPPER_URL", path: "/v1/integration/health", openPath: "/" },
   startHint: { cwd: "modules/wrapper", command: "npm ci && npm start" },
   capabilities: [
     { id: "app-generation", label: { ja: "アプリ生成（PWA / API Native）", en: "App generation (PWA / API Native)" }, status: "available" },
     { id: "local-runtime", label: { ja: "隔離されたローカル実行", en: "Isolated local runtime" }, status: "available" },
     { id: "binary-builds", label: { ja: "署名済みバイナリビルド", en: "Signed binary builds" }, status: "planned" }
+  ],
+  dependencies: [
+    { module: "security-agent", version: "^0.2.0", optional: true, reason: "Optional loopback countermeasure checks, HOME service-token validation and brokered secret delivery. Wrapper keeps its local approval controls when absent." }
   ],
   order: 70
 };
@@ -190,8 +188,9 @@ export const builtinModules: readonly ModuleDefinition[] = [
   baseModule,
   officeModule,
   mathEngineModule,
-  securityAgentModule
+  securityAgentModule,
+  wrapperModule
 ];
 
-/** Full product-module catalog, including definitions not yet active in HOME's navigation registry. */
-export const catalogModules: readonly ModuleDefinition[] = [...builtinModules, wrapperModule];
+/** Full product-module catalog active in HOME's navigation registry. */
+export const catalogModules: readonly ModuleDefinition[] = builtinModules;

@@ -99,7 +99,7 @@ Command shape:
 ```sh
 node packages/integration-qa/src/cli.ts probe \
   --module fast=http://127.0.0.1:8787 \
-  --module base=http://127.0.0.1:8791 \
+  --module base=http://127.0.0.1:8796 \
   --service-token-file /path/to/service-token \
   --require-live
 ```
