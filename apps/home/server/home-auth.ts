@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, HOME_API_PREFIX, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
@@ -232,6 +232,7 @@ export interface HomeAuth {
   /** For mode "required": the caller's valid session, "none" (401) or "unavailable" (503, fail closed). */
   check(req: IncomingMessage): Promise<HomeAuthSession | "none" | "unavailable">;
   mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }>;
+  mintFastSend(req: IncomingMessage, threadId: string, requestId: string, text: string): Promise<{ ticket: string } | { status: number }>;
   /** Handles `<prefix>/auth/*`; `sub` is the part after `/auth`. */
   handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void>;
 }
@@ -719,17 +720,22 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     sendJson(res, 404, { error: "not-found" });
   }
 
-  async function mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }> {
+  async function mintFastTicket(req: IncomingMessage, threadId: string, send?: { requestId: string; text: string }): Promise<{ ticket: string } | { status: number }> {
     const token = sessionToken(req), device = deviceId(req);
     if (mode !== "required" || !token || !device) return { status: 401 };
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) return { status: 400 };
-    const reply = await agent("POST", "/v1/auth/chat-delegation/mint", token,
-      JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId }), false, device);
+    if (send && (!/^[A-Za-z0-9_-]{1,128}$/.test(send.requestId) || !send.text.trim() || send.text.includes("\0") || Buffer.byteLength(send.text, "utf8") > 16384)) return { status: 400 };
+    const input = send ? { version: 1, backend: "codex", action: "send-message", threadId, requestId: send.requestId, textDigest: createHash("sha256").update(send.text, "utf8").digest("hex") }
+      : { version: 1, backend: "codex", action: "read-thread", threadId };
+    const reply = await agent("POST", "/v1/auth/chat-delegation/mint", token, JSON.stringify(input), false, device);
     if (reply === "not-connected" || reply.status === "unreachable") return { status: 503 };
     if (reply.status !== 200) return { status: [401, 403, 429].includes(reply.status) ? reply.status : 503 };
     const ticket = reply.body.ticket;
     return typeof ticket === "string" && /^dsachat_[0-9a-f]{64}$/.test(ticket) ? { ticket } : { status: 503 };
   }
 
-  return { mode, check, handle, mintFastRead };
+  return { mode, check, handle,
+    mintFastRead: (req, threadId) => mintFastTicket(req, threadId),
+    mintFastSend: (req, threadId, requestId, text) => mintFastTicket(req, threadId, { requestId, text })
+  };
 }
