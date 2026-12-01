@@ -150,7 +150,12 @@ async function probeEndpoint(
   if (!response.ok) {
     return { state: response.status === 404 ? "unavailable" : "error", status: response.status, error: `HTTP ${response.status}`, issues: [] };
   }
-  const body = await readCapped(response, options.maxBytes);
+  let body: string | null;
+  try {
+    body = await readCapped(response, options.maxBytes);
+  } catch {
+    return { state: "error", status: response.status, error: "response body could not be read", issues: [] };
+  }
   if (body === null) return { state: "error", status: response.status, error: "response exceeded the byte cap", issues: [] };
   try {
     const value = JSON.parse(body) as unknown;
