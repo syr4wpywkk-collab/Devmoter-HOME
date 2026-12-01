@@ -80,11 +80,14 @@ export function parseFastDeclineRequest(value: unknown): FastDeclineRequest | nu
       typeof v.approvalId !== "string" || !APPROVAL_ID.test(v.approvalId)) return null;
   return { version: 1, backend: "codex", action: "decline-approval", threadId: v.threadId, turnId: v.turnId, approvalId: v.approvalId };
 }
+export const FAST_APPROVAL_SAFETY = ["unavailable", "loop-paused", "high-risk", "review-required"] as const;
+export type FastApprovalSafety = (typeof FAST_APPROVAL_SAFETY)[number];
 export interface FastApprovalPreview {
   approvalId: string;
   turnId: string;
   kind: "command" | "file-change";
   description: string;
+  safety: FastApprovalSafety;
 }
 export function parseFastApprovalPreviews(value: unknown, turnId: string | null): FastApprovalPreview[] | null {
   if (!Array.isArray(value) || value.length > 10) return null;
@@ -95,9 +98,10 @@ export function parseFastApprovalPreviews(value: unknown, turnId: string | null)
     const v = item as Record<string, unknown>;
     if (typeof v.approvalId !== "string" || !APPROVAL_ID.test(v.approvalId) || seen.has(v.approvalId) ||
         !isId(v.turnId) || v.turnId !== turnId || (v.kind !== "command" && v.kind !== "file-change") ||
-        typeof v.description !== "string" || v.description.length > 2048) return null;
+        typeof v.description !== "string" || v.description.length > 2048 ||
+        (v.safety !== undefined && !FAST_APPROVAL_SAFETY.some(state => state === v.safety))) return null;
     seen.add(v.approvalId);
-    items.push({ approvalId: v.approvalId, turnId: v.turnId, kind: v.kind, description: v.description });
+    items.push({ approvalId: v.approvalId, turnId: v.turnId, kind: v.kind, description: v.description, safety: (v.safety ?? "unavailable") as FastApprovalSafety });
   }
   return items;
 }
