@@ -86,10 +86,10 @@ test("backend source remains intact, and the rollback flag still hides Devin", a
   assert.match(main, /const preserveHiddenDevin = !DEVIN_UI_ENABLED/);
   assert.match(main, /devinView.classList.toggle\("hidden", !DEVIN_UI_ENABLED/);
   assert.match(source, /DEVIN_UI_ENABLED \? '<option value="devin">Devin<\/option>'/);
-  assert.equal(restoredNavigation.isMainSurface("devin"), true);
-  assert.equal(restoredNavigation.initialMainSurface("?surface=devin"), "devin");
-  assert.equal(restoredNavigation.initialMainSurface("?backend=devin"), "devin");
-  assert.equal(restoredNavigation.isMainSurface("deepseek"), false);
+  assert.equal(disabledNavigation.isMainSurface("devin"), false);
+  assert.equal(disabledNavigation.initialMainSurface("?surface=devin"), "opencode");
+  assert.equal(disabledNavigation.initialMainSurface("?backend=devin"), "opencode");
+  assert.equal(disabledNavigation.isMainSurface("deepseek"), false);
 });
 
 test("re-enabled Devin appears in unified and legacy backend selectors", async () => {
