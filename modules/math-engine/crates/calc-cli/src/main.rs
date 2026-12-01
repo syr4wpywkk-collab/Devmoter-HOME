@@ -197,6 +197,7 @@ fn engine_error_result(index: usize, e: &EngineError) -> BatchEvalResult {
         EngineError::Parse(_) => "formula-parse-error",
         EngineError::Workbook(_) => "workbook-error",
         EngineError::Eval(calc_core::EvalError::StepBudgetExceeded) => "step-budget-exceeded",
+        EngineError::Eval(calc_core::EvalError::ArrayMemoryLimitExceeded) => "array-memory-limit-exceeded",
         EngineError::Eval(calc_core::EvalError::Timeout) => "evaluation-timeout",
         EngineError::Eval(calc_core::EvalError::Cancelled) => "evaluation-cancelled",
         EngineError::Eval(calc_core::EvalError::DepthExceeded) => "evaluation-depth-exceeded",

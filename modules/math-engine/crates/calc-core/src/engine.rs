@@ -256,7 +256,9 @@ impl CalcEngine {
 
     /// Add a sheet (thin wrapper kept for API symmetry with §9).
     pub fn add_sheet(&mut self, name: &str) -> Result<u32, EngineError> {
-        Ok(self.workbook.add_sheet(name)?)
+        let id = self.workbook.add_sheet(name)?;
+        self.volatile_stale = true;
+        Ok(id)
     }
 
     /// Store `input` at `address` on `sheet`, update the dependency graph

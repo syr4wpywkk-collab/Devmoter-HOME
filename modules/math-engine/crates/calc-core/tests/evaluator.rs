@@ -1034,3 +1034,28 @@ fn huge_overflowing_factorials_do_not_scan_their_input_magnitude() {
         CalcError::Num
     );
 }
+
+#[test]
+fn lifted_text_results_obey_memory_limit_and_engine_remains_usable() {
+    let mut e = engine();
+    e.set_evaluation_timeout(None);
+    let result = e.eval_formula("Sheet1", "SEQUENCE(3000)&REPT(\"a\",32767)");
+    assert!(matches!(
+        result,
+        Err(calc_core::EngineError::Eval(EvalError::ArrayMemoryLimitExceeded))
+    ));
+    assert_eq!(eval_num(&mut e, "1+1"), 2.0);
+    let small = eval(&mut e, "{1;2}&\"あ\"");
+    let Value::Array(a) = small else { panic!("expected array"); };
+    assert_eq!(a.get(0, 0), Some(&Value::Text("1あ".into())));
+    assert_eq!(a.get(1, 0), Some(&Value::Text("2あ".into())));
+}
+
+#[test]
+fn adding_sheet_invalidates_mixed_volatile_formula() {
+    let mut e = engine();
+    set(&mut e, "A1", "=ISERROR(INDIRECT(\"Data!B1\"))+RAND()*0");
+    assert_eq!(get(&mut e, "A1"), Value::Number(1.0));
+    e.add_sheet("Data").unwrap();
+    assert_eq!(get(&mut e, "A1"), Value::Number(0.0));
+}

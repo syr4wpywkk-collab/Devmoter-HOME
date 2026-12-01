@@ -33,6 +33,7 @@ Per plan §10.4, the engine enforces configurable limits; initial values:
 | Evaluation steps        | 1,000,000 (configurable) |
 | Evaluation wall clock   | 10 seconds (configurable; can be disabled) |
 | Dynamic array size      | 1,000,000 cells |
+| Element-wise array result storage | 64 MiB (value slots and owned text buffers) |
 | Sheet bounds            | 1,048,576 rows × 16,384 columns |
 | Recalculation passes    | 128           |
 | CLI batch payload       | 1 MiB         |
@@ -44,7 +45,12 @@ to the deterministic step budget. Iterative kernels whose input magnitude is
 unbounded must either terminate once overflow makes the result known or
 account iterations against those shared limits.
 
-Memory is constrained indirectly through input, AST, array, text-output, and
+Element-wise operators check the remaining step budget before reserving result
+storage, charge each element during construction, and enforce cancellation and
+deadlines during and after lifting. Concatenation charges UTF-8 bytes before
+copying text. This cap applies to each lifted result, not all workbook memory.
+
+Memory is also constrained indirectly through input, AST, array, text-output, and
 work budgets. Exact byte accounting for every workbook object is not yet
 implemented; hosts processing untrusted large workbooks must enforce memory
 at their process/container boundary. These values are tuned against real

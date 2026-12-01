@@ -14,6 +14,7 @@
 //! expression recursion is bounded by [`MAX_EVAL_DEPTH`]. Exceeding either
 //! returns [`EvalError`], never a hang or panic.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use std::sync::{
@@ -32,6 +33,10 @@ use crate::workbook::{DateSystem, Workbook};
 
 /// Evaluation step budget per recalculation (plan §10.4: 評価ステップ100万).
 pub const MAX_EVAL_STEPS: usize = 1_000_000;
+
+/// Maximum backing storage for one element-wise operator result, including
+/// its Value slots and owned text buffers. This is not a process memory cap.
+pub const MAX_LIFTED_ARRAY_BYTES: usize = 64 * 1024 * 1024;
 
 /// Maximum nested call/unary/binary depth during evaluation. Matches the
 /// parser's depth cap so a parsed formula can never exceed it.
@@ -121,6 +126,9 @@ pub enum EvalError {
     /// The [`MAX_EVAL_STEPS`] budget (or a configured tighter budget) was
     /// exhausted mid-evaluation.
     StepBudgetExceeded,
+    /// An element-wise array result exceeded its allocation limit, or a
+    /// fallible allocation could not be satisfied.
+    ArrayMemoryLimitExceeded,
     /// Expression nesting exceeded [`MAX_EVAL_DEPTH`]. Unreachable for
     /// parser-produced ASTs; kept for manually-constructed ones.
     DepthExceeded,
@@ -134,6 +142,7 @@ impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EvalError::StepBudgetExceeded => write!(f, "evaluation step budget exceeded"),
+            EvalError::ArrayMemoryLimitExceeded => write!(f, "array result memory limit exceeded"),
             EvalError::DepthExceeded => write!(f, "evaluation depth exceeded"),
             EvalError::Timeout => write!(f, "evaluation timed out"),
             EvalError::Cancelled => write!(f, "evaluation cancelled"),
@@ -546,17 +555,17 @@ impl<'a> EvalContext<'a> {
             )),
             Expr::Unary { op, operand } => {
                 let v = self.eval(operand)?;
-                self.charged(finite(lift_unary(&v, |x| unary_op(*op, x))))
+                lift_unary(self, &v, |x| finite(unary_op(*op, x))).map(ArgValue::Scalar)
             }
             Expr::Percent(operand) => {
                 let v = self.eval(operand)?;
-                self.charged(lift_unary(&v, |x| match x.error() {
+                lift_unary(self, &v, |x| match x.error() {
                     Some(e) => Value::Error(e),
                     None => match x.to_number() {
                         Ok(n) => finite(Value::Number(n / 100.0)),
                         Err(e) => Value::Error(e),
                     },
-                }))
+                }).map(ArgValue::Scalar)
             }
             Expr::Binary { op, left, right } => {
                 let l = self.eval(left)?;
@@ -567,7 +576,7 @@ impl<'a> EvalContext<'a> {
                         return Ok(ArgValue::Scalar(Value::Error(e)));
                     }
                 }
-                self.charged(finite(lift_binary(*op, &l, &r)))
+                lift_binary(self, *op, &l, &r).map(ArgValue::Scalar)
             }
             Expr::Call { name, args } => match self.registry.dispatch(name, self, args) {
                 Some(result) => result.map(|v| ArgValue::Scalar(finite(v))),
@@ -778,15 +787,23 @@ impl<'a> EvalContext<'a> {
         args.iter().map(|a| self.eval(a)).collect()
     }
 
-    /// Count each cell of an element-wise array result against the budget.
-    fn charged(&mut self, v: Value) -> Result<ArgValue, EvalError> {
-        if let Value::Array(a) = &v {
-            self.steps = self.steps.saturating_add(a.len());
-            if self.steps > self.max_steps {
-                return Err(EvalError::StepBudgetExceeded);
-            }
+    /// Preflight the complete result before reserving its backing storage.
+    /// Each element is still charged individually during construction.
+    fn prepare_lifted_array(&mut self, len: usize) -> Result<(Vec<Value>, usize), EvalError> {
+        self.check_limits()?;
+        if len > self.max_steps.saturating_sub(self.steps) {
+            return Err(EvalError::StepBudgetExceeded);
         }
-        Ok(ArgValue::Scalar(v))
+        let slot_size = std::mem::size_of::<Value>();
+        let bytes = len.checked_mul(slot_size).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        if bytes > MAX_LIFTED_ARRAY_BYTES {
+            return Err(EvalError::ArrayMemoryLimitExceeded);
+        }
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(len).map_err(|_| EvalError::ArrayMemoryLimitExceeded)?;
+        let reserved = cells.capacity().checked_mul(slot_size).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        let remaining = MAX_LIFTED_ARRAY_BYTES.checked_sub(reserved).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        Ok((cells, remaining))
     }
 
     /// Count one unit of work against the budget.
@@ -823,26 +840,72 @@ fn literal_value(l: &Literal) -> Value {
 }
 
 /// Apply a unary operator to each element of an array operand.
-fn lift_unary(v: &Value, f: impl Fn(&Value) -> Value) -> Value {
+fn lift_unary(
+    ctx: &mut EvalContext<'_>,
+    v: &Value,
+    f: impl Fn(&Value) -> Value,
+) -> Result<Value, EvalError> {
     match v {
         Value::Array(a) => {
-            let cells = a.iter().map(&f).collect();
-            match ArrayValue::new(a.rows(), a.cols(), cells) {
+            let (mut cells, _) = ctx.prepare_lifted_array(a.len())?;
+            for item in a.iter() {
+                ctx.step()?;
+                cells.push(f(item));
+            }
+            ctx.check_limits()?;
+            Ok(match ArrayValue::new(a.rows(), a.cols(), cells) {
                 Ok(array) => Value::Array(array),
                 Err(e) => Value::Error(e),
-            }
+            })
         }
-        other => f(other),
+        other => Ok(f(other)),
     }
+}
+
+/// Read a broadcast operand without cloning its text or nested values.
+fn lifted_operand_at(v: &Value, (vr, vc): (u32, u32), row: u32, col: u32) -> Option<&Value> {
+    let row = if vr == 1 { 0 } else { row };
+    let col = if vc == 1 { 0 } else { col };
+    match v {
+        Value::Array(a) => a.get(row, col),
+        other if row == 0 && col == 0 => Some(other),
+        _ => None,
+    }
+}
+
+fn borrowed_text(v: &Value) -> Result<Cow<'_, str>, CalcError> {
+    match v {
+        Value::Text(s) => Ok(Cow::Borrowed(s.as_str())),
+        other => other.to_text().map(Cow::Owned),
+    }
+}
+
+/// Charge the exact UTF-8 output size before copying any broadcast text.
+/// Numeric/boolean coercions allocate only their small scalar strings.
+fn concat_lifted(l: &Value, r: &Value, remaining: &mut usize) -> Result<Value, EvalError> {
+    let (a, b) = match (borrowed_text(l), borrowed_text(r)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Ok(Value::Error(e)),
+    };
+    let bytes = a.len().checked_add(b.len()).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+    if bytes > *remaining {
+        return Err(EvalError::ArrayMemoryLimitExceeded);
+    }
+    let mut text = String::new();
+    text.try_reserve_exact(bytes).map_err(|_| EvalError::ArrayMemoryLimitExceeded)?;
+    *remaining = remaining.checked_sub(text.capacity()).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+    text.push_str(&a);
+    text.push_str(&b);
+    Ok(Value::Text(text))
 }
 
 /// Apply a binary operator element-wise when either operand is an array.
 ///
 /// As in Excel, a scalar, a single row or a single column is repeated to the
 /// other operand's size; positions outside a smaller operand are `#N/A`.
-fn lift_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
+fn lift_binary(ctx: &mut EvalContext<'_>, op: BinaryOp, l: &Value, r: &Value) -> Result<Value, EvalError> {
     if !matches!(l, Value::Array(_)) && !matches!(r, Value::Array(_)) {
-        return binary_op(op, l, r);
+        return Ok(finite(binary_op(op, l, r)));
     }
     let dims = |v: &Value| match v {
         Value::Array(a) => (a.rows(), a.cols()),
@@ -852,35 +915,31 @@ fn lift_binary(op: BinaryOp, l: &Value, r: &Value) -> Value {
     let (rr, rc) = dims(r);
     let (rows, cols) = (lr.max(rr), lc.max(rc));
     if u64::from(rows) * u64::from(cols) > crate::array::MAX_ARRAY_CELLS as u64 {
-        return Value::Error(CalcError::Value);
+        return Ok(Value::Error(CalcError::Value));
     }
-    let at = |v: &Value, (vr, vc): (u32, u32), row: u32, col: u32| -> Option<Value> {
-        let row = if vr == 1 { 0 } else { row };
-        let col = if vc == 1 { 0 } else { col };
-        match v {
-            Value::Array(a) => a.get(row, col).cloned(),
-            other if row == 0 && col == 0 => Some(other.clone()),
-            _ => None,
-        }
-    };
-    let mut cells = Vec::with_capacity(rows as usize * cols as usize);
+    let (mut cells, mut remaining) = ctx.prepare_lifted_array(rows as usize * cols as usize)?;
     for row in 0..rows {
         for col in 0..cols {
-            cells.push(
-                match (at(l, (lr, lc), row, col), at(r, (rr, rc), row, col)) {
-                    (Some(a), Some(b)) => match (a.error(), b.error()) {
-                        (Some(e), _) | (None, Some(e)) => Value::Error(e),
-                        (None, None) => binary_op(op, &a, &b),
-                    },
-                    _ => Value::Error(CalcError::NA),
+            ctx.step()?;
+            let value = match (
+                lifted_operand_at(l, (lr, lc), row, col),
+                lifted_operand_at(r, (rr, rc), row, col),
+            ) {
+                (Some(a), Some(b)) => match (a.error(), b.error()) {
+                    (Some(e), _) | (None, Some(e)) => Value::Error(e),
+                    (None, None) if op == BinaryOp::Concat => concat_lifted(a, b, &mut remaining)?,
+                    (None, None) => finite(binary_op(op, a, b)),
                 },
-            );
+                _ => Value::Error(CalcError::NA),
+            };
+            cells.push(value);
         }
     }
-    match ArrayValue::new(rows, cols, cells) {
+    ctx.check_limits()?;
+    Ok(match ArrayValue::new(rows, cols, cells) {
         Ok(array) => Value::Array(array),
         Err(e) => Value::Error(e),
-    }
+    })
 }
 
 /// A number that has no finite double form (an overflow, or NaN) is `#NUM!`,
@@ -1011,4 +1070,65 @@ fn comparison(op: BinaryOp, l: &Value, r: &Value) -> Value {
         _ => unreachable!("comparison dispatch"),
     };
     Value::Boolean(result)
+}
+
+#[cfg(test)]
+mod lifted_resource_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct AdvancingClock(Cell<u64>);
+    impl MonotonicClock for AdvancingClock {
+        fn now_millis(&self) -> Option<u64> {
+            let now = self.0.get();
+            self.0.set(now + 1);
+            Some(now)
+        }
+    }
+
+    #[test]
+    fn lifted_operators_preflight_and_check_deadline_during_construction() {
+        let wb = Workbook::new();
+        let values = HashMap::new();
+        let clock = FixedClock(0);
+        let rng = SplitMix64::new(0);
+        let registry = crate::registry::EmptyRegistry;
+        let caller = CellId { sheet_id: 0, row: 0, col: 0 };
+        let input = Value::Array(ArrayValue::fill(256, 1, Value::Number(2.0)).unwrap());
+        let scalar = Value::Text("x".repeat(1000));
+
+        let mut ctx = EvalContext::new(&wb, &values, &clock, &rng, &registry, caller);
+        ctx.set_max_steps(255);
+        assert_eq!(lift_binary(&mut ctx, BinaryOp::Concat, &input, &scalar), Err(EvalError::StepBudgetExceeded));
+        assert_eq!(ctx.steps(), 0);
+
+        let mono = AdvancingClock::default();
+        ctx.set_max_steps(1000);
+        ctx.set_monotonic_clock(&mono);
+        ctx.set_deadline_millis(Some(2));
+        assert_eq!(lift_binary(&mut ctx, BinaryOp::Concat, &input, &scalar), Err(EvalError::Timeout));
+        assert!(ctx.steps() > 0 && ctx.steps() < 256);
+
+        let mut ctx = EvalContext::new(&wb, &values, &clock, &rng, &registry, caller);
+        let token = CancellationToken::new();
+        ctx.set_cancellation_token(Some(token.clone()));
+        assert_eq!(lift_unary(&mut ctx, &input, |_| {
+            token.cancel();
+            Value::Number(1.0)
+        }), Err(EvalError::Cancelled));
+        assert!(ctx.steps() < 256);
+    }
+
+    #[test]
+    fn concatenation_charges_utf8_before_allocating() {
+        let l = Value::Text("あ".into());
+        let r = Value::Text("b".into());
+        let mut remaining = 3;
+        assert_eq!(concat_lifted(&l, &r, &mut remaining), Err(EvalError::ArrayMemoryLimitExceeded));
+        assert_eq!(remaining, 3);
+        let mut remaining = 4;
+        assert_eq!(concat_lifted(&l, &r, &mut remaining), Ok(Value::Text("あb".into())));
+        assert_eq!(remaining, 0);
+    }
 }

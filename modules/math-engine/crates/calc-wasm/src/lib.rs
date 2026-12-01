@@ -297,15 +297,8 @@ impl WasmWorkbook {
     /// the deadline (the step budget still applies).
     #[wasm_bindgen(js_name = setEvaluationTimeoutMs)]
     pub fn set_evaluation_timeout_ms(&mut self, timeout_ms: f64) -> Result<(), JsError> {
-        if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
-            return Err(JsError::new(
-                "evaluation timeout must be a positive finite number of milliseconds",
-            ));
-        }
-        self.engine
-            .set_evaluation_timeout(Some(std::time::Duration::from_secs_f64(
-                timeout_ms / 1000.0,
-            )));
+        let timeout = parse_evaluation_timeout(timeout_ms).map_err(JsError::new)?;
+        self.engine.set_evaluation_timeout(Some(timeout));
         Ok(())
     }
 
@@ -347,6 +340,14 @@ pub fn function_names() -> Vec<String> {
     names
 }
 
+fn parse_evaluation_timeout(timeout_ms: f64) -> Result<std::time::Duration, &'static str> {
+    if !timeout_ms.is_finite() || timeout_ms <= 0.0 {
+        return Err("evaluation timeout must be a positive finite number of milliseconds");
+    }
+    std::time::Duration::try_from_secs_f64(timeout_ms / 1000.0)
+        .map_err(|_| "evaluation timeout exceeds the supported duration range")
+}
+
 fn engine_err(e: EngineError) -> JsError {
     JsError::new(&e.to_string())
 }
@@ -363,6 +364,14 @@ mod tests {
 
     fn cell_value(v: &Value) -> CellValue {
         value_to_cell(v)
+    }
+
+    #[test]
+    fn evaluation_timeout_rejects_unrepresentable_duration() {
+        assert_eq!(parse_evaluation_timeout(1000.0), Ok(std::time::Duration::from_secs(1)));
+        for invalid in [f64::MAX, f64::INFINITY, f64::NAN, 0.0, -1.0] {
+            assert!(parse_evaluation_timeout(invalid).is_err());
+        }
     }
 
     #[test]
