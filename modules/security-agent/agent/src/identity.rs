@@ -192,7 +192,7 @@ fn chat_delegation(paths: &AuthPaths, store: &IdentityStore, session: Option<&Se
     } else if let Some(value) = ticket {
         book.1
             .redeem(&view, &Principal::agent("fast-codex"), value, &binding, audit)
-            .map(|()| json!({ "allowed": true }))
+            .map(|()| json!({ "allowed": true, "owner": owner }))
     } else {
         return err(400, "invalid-chat-delegation");
     };
