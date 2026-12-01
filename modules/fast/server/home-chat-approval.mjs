@@ -9,6 +9,7 @@ const METHODS = new Map([
   ["item/fileChange/requestApproval", "file-change"]
 ]);
 const identities = new WeakMap();
+const inspected = new WeakSet();
 
 function instanceId(request) {
   let id = identities.get(request);
@@ -23,7 +24,36 @@ function matches(request, threadId, turnId) {
     request.params?.threadId === threadId && request.params?.turnId === turnId &&
     METHODS.has(request.method);
 }
-export function projectPendingApprovals(requests, threadId, turnId, redact) {
+/** Advisory only. Evaluate the original server-owned request, not the shortened
+ * preview or browser-provided claims. Never interpret an advisory scan as permission. */
+export function inspectApprovalSafety(request, safety) {
+  if (!safety || !request || !METHODS.has(request.method)) return "unavailable";
+  try {
+    const params = request.params;
+    if (!params || typeof params.threadId !== "string" || !ID.test(params.threadId)) return "unavailable";
+    const kind = METHODS.get(request.method);
+    const command = params.command;
+    if (kind === "command" && (typeof command !== "string" || !command.trim() || Buffer.byteLength(command, "utf8") > 16384)) return "unavailable";
+    const homeRun = "codex-home:" + params.threadId;
+    if (!inspected.has(request)) {
+      const action = kind === "command" ? command : String(params.grantRoot || "");
+      safety.loopDetector.record(homeRun, {
+        action, tool: request.method,
+        details: { cwd: params.cwd ?? null, grantRoot: params.grantRoot ?? null }
+      });
+      inspected.add(request);
+    }
+    const nativeLoop = safety.loopDetector.inspect("codex:" + params.threadId);
+    const homeLoop = safety.loopDetector.inspect(homeRun);
+    if (typeof nativeLoop?.paused !== "boolean" || typeof homeLoop?.paused !== "boolean") return "unavailable";
+    if (nativeLoop.paused || homeLoop.paused) return "loop-paused";
+    if (kind === "file-change") return "review-required";
+    const scan = safety.scanCommand(command);
+    if (typeof scan?.dangerous !== "boolean") return "unavailable";
+    return scan.dangerous ? "high-risk" : "review-required";
+  } catch { return "unavailable"; }
+}
+export function projectPendingApprovals(requests, threadId, turnId, redact, safety) {
   if (!(requests instanceof Map) || !ID.test(threadId) || typeof turnId !== "string" || !ID.test(turnId)) return [];
   const result = [];
   for (const request of requests.values()) {
@@ -32,7 +62,7 @@ export function projectPendingApprovals(requests, threadId, turnId, redact) {
     const command = typeof request.params.command === "string" ? request.params.command : "";
     const reason = typeof request.params.reason === "string" ? request.params.reason : "";
     const description = redact(kind === "command" ? command || reason : reason);
-    result.push({ approvalId: instanceId(request), turnId, kind, description: String(description || "").slice(0, 2048) });
+    result.push({ approvalId: instanceId(request), turnId, kind, description: String(description || "").slice(0, 2048), safety: inspectApprovalSafety(request, safety) });
     if (result.length >= 10) break;
   }
   return result;
