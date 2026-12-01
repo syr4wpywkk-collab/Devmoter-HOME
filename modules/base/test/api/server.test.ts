@@ -386,6 +386,9 @@ test('Security Agent countermeasures gate queries and commands before they reach
       asked.push({ principal, op });
       return op === 'mutation' && blockMutations ? { allowed: false, reason: 'enter_safe_mode is active' } : { allowed: true, reason: 'ok' };
     },
+    async ping() {
+      return { available: true, detail: 'test probe' };
+    },
   };
   const ran: string[] = [];
   const adapter = fakeAdapter(async (sql) => {
@@ -430,6 +433,9 @@ test('read-only PostgreSQL is checked as a mutation, and a caller gone while the
       asked.push(op);
       if (asked.length === 2) await new Promise<void>((resolve) => (answer = resolve));
       return { allowed: true, reason: 'ok' };
+    },
+    async ping() {
+      return { available: true, detail: 'test probe' };
     },
   };
   const ran: string[] = [];

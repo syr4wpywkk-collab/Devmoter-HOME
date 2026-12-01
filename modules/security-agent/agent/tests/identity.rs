@@ -914,8 +914,16 @@ fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
     );
     assert_eq!(confirmed.0, 200, "{}", confirmed.1);
     let home_mfa = confirmed.1["token"].as_str().unwrap().to_string();
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home), "", now + 11).0, 401, "the pre-MFA HOME token is replaced");
-    assert_eq!(service_status("/v1/auth/session", &fast, now + 12), 401, "the service's password-only session is revoked too");
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&home), "", now + 11).0,
+        401,
+        "the pre-MFA HOME token is replaced"
+    );
+    assert_eq!(
+        service_status("/v1/auth/session", &fast, now + 12),
+        401,
+        "the service's password-only session is revoked too"
+    );
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 13).0, 200);
 
     assert_eq!(service_login(None, now + 20).1["error"], "mfa-required");
@@ -924,10 +932,18 @@ fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
     assert_eq!(service_mfa.1["session"]["mfa"], true);
     let fast_mfa = service_mfa.1["token"].as_str().unwrap().to_string();
     assert_eq!(service_status("/v1/auth/session", &fast_mfa, now + 32_000), 200);
-    assert_eq!(service_status("/v1/auth/session", &home_mfa, now + 33_000), 401, "the service cannot inspect HOME's session");
+    assert_eq!(
+        service_status("/v1/auth/session", &home_mfa, now + 33_000),
+        401,
+        "the service cannot inspect HOME's session"
+    );
     assert_eq!(service_status("/v1/auth/logout", &fast_mfa, now + 34_000), 200);
     assert_eq!(service_status("/v1/auth/session", &fast_mfa, now + 35_000), 401);
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 36_000).0, 200, "service logout does not end HOME");
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 36_000).0,
+        200,
+        "service logout does not end HOME"
+    );
 
     let off = e.call(
         "POST",
@@ -940,5 +956,9 @@ fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
     assert_eq!(e.login(PW, now + 61_000).0, 200, "password sign-in is allowed again after MFA is disabled");
     let revoked = e.call("POST", "/v1/auth/revoke", Some(&home_mfa), r#"{"all":true}"#, now + 62_000);
     assert_eq!(revoked.0, 200);
-    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 63_000).0, 401, "explicit revocation is immediate");
+    assert_eq!(
+        e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 63_000).0,
+        401,
+        "explicit revocation is immediate"
+    );
 }

@@ -21,6 +21,7 @@ import {
   applyCellEdits,
   parseWorkbook,
   projectWorkbook,
+  XLSX_PARTIAL_WARNING,
   XLSX_STALE_WARNING,
   XLSX_WARNINGS,
 } from "./xlsx-model.mjs";
@@ -320,12 +321,19 @@ export function createOfficeStore({ rootDir }) {
     // for formula cells when it can run the workbook.
     if (meta.format === "excel" && parsed) {
       const computed = await recalcWorkbook(parsed);
+      const usable = computed?.status === "calculated" || computed?.status === "partial";
       return {
         ...meta,
         format: "xlsx",
-        ...projectWorkbook(parsed, computed),
-        calculated: computed !== null,
-        warnings: computed ? [...XLSX_WARNINGS] : [XLSX_STALE_WARNING, ...XLSX_WARNINGS.slice(1)],
+        ...projectWorkbook(parsed, usable ? computed : null),
+        calculated: usable,
+        calculationStatus: computed?.status ?? "unavailable",
+        calculationEngine: computed?.engineInterface ?? "unknown",
+        warnings: computed?.status === "calculated"
+          ? [...XLSX_WARNINGS]
+          : computed?.status === "partial"
+            ? [XLSX_PARTIAL_WARNING, ...XLSX_WARNINGS.slice(1)]
+            : [XLSX_STALE_WARNING, ...XLSX_WARNINGS.slice(1)],
       };
     }
     // PDF is a final-form format: the projection carries page info, metadata,

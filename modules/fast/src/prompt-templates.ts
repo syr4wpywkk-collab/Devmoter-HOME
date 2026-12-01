@@ -34,7 +34,7 @@ async function api<T>(path: string, init: RequestInit = {}): Promise<T> {
   if (deviceToken) headers.set("x-devmoter-device-token", deviceToken);
   const res = await fetch(path, { ...init, headers, cache: method === "GET" ? "no-store" : undefined });
   const payload = await res.json().catch(() => ({}));
-  if (!res.ok) throw responseError(res.status, apiErrorMessage(payload, res.status));
+  if (!res.ok) throw Object.assign(responseError(res.status, apiErrorMessage(payload, res.status)), { status: res.status });
   return payload as T;
 }
 
@@ -156,6 +156,13 @@ export function openPromptTemplates() {
     templates = (await api<{ templates: PromptTemplate[] }>("/api/prompt-templates?scope=all")).templates;
   }
 
+  function remember(saved: PromptTemplate) {
+    const index = templates.findIndex(item => item.id === saved.id);
+    if (index >= 0) templates[index] = saved;
+    else templates.push(saved);
+    templates.sort((a, b) => a.name.localeCompare(b.name) || a.id.localeCompare(b.id));
+  }
+
   function showList() {
     head.setTitle(t("promptTemplates.title"));
     body.replaceChildren();
@@ -249,8 +256,27 @@ export function openPromptTemplates() {
     const scopeControl = scopeSelect(template ? template.projectId ?? "" : scope, "ptEditScope", [template?.projectId ?? null]);
     const save = el("button", "pt-primary", t("common.save"));
     save.type = "submit";
+    let loadLatest: HTMLButtonElement | null = null;
+    if (template) {
+      const editing = template;
+      loadLatest = button(t("promptTemplates.loadLatest"), () => {
+        if (!loadLatest) return;
+        loadLatest.disabled = true;
+        void api<{ template: PromptTemplate }>(`/api/prompt-templates/${encodeURIComponent(editing.id)}`).then(payload => {
+          remember(payload.template);
+          say("");
+          showEditor(payload.template);
+        }).catch(error => {
+          if (loadLatest) loadLatest.disabled = false;
+          report(error, true);
+        });
+      });
+      loadLatest.hidden = true;
+    }
     const actions = el("div", "pt-footer");
-    actions.append(save, button(t("common.cancel"), showList));
+    actions.append(save);
+    if (loadLatest) actions.append(loadLatest);
+    actions.append(button(t("common.cancel"), showList));
     form.append(
       field(t("promptTemplates.nameLabel"), name),
       field(t("promptTemplates.descriptionLabel"), description),
@@ -259,22 +285,32 @@ export function openPromptTemplates() {
       field(t("promptTemplates.scopeLabel"), scopeControl),
       actions
     );
+    let saveInFlight = false;
     form.addEventListener("submit", event => {
       event.preventDefault();
+      if (saveInFlight) return;
+      saveInFlight = true;
       save.disabled = true;
       const projectId = scopeControl.value || null;
       const fields: Record<string, string | null> = { name: name.value, description: description.value, body: text.value };
       // An unchanged scope is not re-sent, so a template of an unregistered project can still be edited.
       if (!template || projectId !== (template.projectId || null)) fields.projectId = projectId;
+      if (template) fields.baseUpdatedAt = template.updatedAt;
       const payload = JSON.stringify(fields);
-      const request = template
-        ? api(`/api/prompt-templates/${encodeURIComponent(template.id)}`, { method: "PATCH", body: payload })
-        : api("/api/prompt-templates", { method: "POST", body: payload });
-      void request.then(reload).then(() => {
+      const request: Promise<{ template: PromptTemplate }> = template
+        ? api<{ template: PromptTemplate }>(`/api/prompt-templates/${encodeURIComponent(template.id)}`, { method: "PATCH", body: payload })
+        : api<{ template: PromptTemplate }>("/api/prompt-templates", { method: "POST", body: payload });
+      void request.then(({ template: saved }) => {
+        remember(saved);
         scope = scopeControl.value;
         say(t("common.saved"));
         showList();
-      }).catch(error => { save.disabled = false; report(error, true); });
+      }).catch(error => {
+        saveInFlight = false;
+        save.disabled = false;
+        if ((error as { status?: unknown })?.status === 409 && loadLatest) loadLatest.hidden = false;
+        report(error, true);
+      });
     });
     body.append(form);
     name.focus();

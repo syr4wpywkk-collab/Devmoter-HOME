@@ -15,9 +15,50 @@ const MAX_RESPONSE_CHARS = 64 * 1024;
 export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
 
 export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 1500, fetchImpl = fetch }) {
+  async function redeemChat(payload) {
+    const { ticket, threadId } = payload;
+      let target;
+      try { target = new URL("/v1/auth/chat-delegation/redeem", url); }
+      catch { return null; }
+      if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname) || !/^dsasvc_[0-9a-f]{64}$/.test(token || "")) return null;
+      if (!/^dsachat_[0-9a-f]{64}$/.test(ticket) || !/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) return null;
+      try {
+        const res = await fetchImpl(target, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.status !== 200) { await res.body?.cancel(); return null; }
+        const text = await res.text();
+        if (text.length > 2048) return null;
+        const result = JSON.parse(text);
+        return result?.allowed === true && typeof result.owner === "string" && result.owner.length <= 64 ? result.owner : null;
+      } catch { return null; }
+
+  }
   return {
     /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
     signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
+    /** Redeem a HOME-issued read ticket using FAST's own credential, never HOME's session. */
+    async redeemChatRead(ticket, threadId) {
+      return redeemChat({ version: 1, backend: "codex", action: "read-thread", threadId, ticket });
+    },
+    async redeemChatAccept(ticket, threadId, turnId, approvalId) {
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId) || typeof approvalId !== "string" || !/^[0-9a-f]{64}$/.test(approvalId)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "accept-approval", threadId, turnId, approvalId, ticket });
+    },
+    async redeemChatDecline(ticket, threadId, turnId, approvalId) {
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId) || typeof approvalId !== "string" || !/^[0-9a-f]{64}$/.test(approvalId)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "decline-approval", threadId, turnId, approvalId, ticket });
+    },
+    async redeemChatInterrupt(ticket, threadId, turnId) {
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "interrupt-turn", threadId, turnId, ticket });
+    },
+    async redeemChatSend(ticket, threadId, requestId, textDigest) {
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(requestId) || !/^[0-9a-f]{64}$/.test(textDigest)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "send-message", threadId, requestId, textDigest, ticket });
+    },
     /**
      * Base URL and API key that send a provider's requests through the
      * Agent's Secret Broker (`/v1/broker/forward/<lease>`); the key is FAST's
@@ -37,23 +78,31 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
       if (typeof leaseId !== "string" || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: "invalid lease id" };
       return { ok: true, baseUrl: `${base.origin}/v1/broker/forward/${leaseId}${upstream.pathname.replace(/\/+$/, "")}`, apiKey: token };
     },
-    /** Passive loopback liveness probe for readiness reporting; never sends FAST's service token. */
+    /** Authenticated connectivity/permission probe for readiness reporting. */
     async ping() {
       let target;
       try {
-        target = new URL("/v1/health", url);
+        target = new URL("/v1/check", url);
       } catch {
         return { available: false, reason: "invalid url" };
       }
       if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname)) return { available: false, reason: "the agent url must be loopback http" };
+      if (!token) return { available: false, reason: "no token" };
+      target.searchParams.set("principal", FAST_AGENT_PRINCIPAL);
+      target.searchParams.set("op", "read");
       try {
-        const response = await fetchImpl(target, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetchImpl(target, {
+          headers: { authorization: `Bearer ${token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (response.status === 401) return { available: false, reason: "service token rejected" };
+        if (response.status !== 200 && response.status !== 403) return { available: false, reason: `HTTP ${response.status}` };
         const text = await response.text();
         if (text.length > MAX_RESPONSE_CHARS) return { available: false, reason: "oversized response" };
         const body = JSON.parse(text);
-        return response.status === 200 && body?.ok === true
-          ? { available: true }
-          : { available: false, reason: "unexpected response" };
+        if (typeof body?.allowed !== "boolean" || body.allowed !== (response.status === 200)) return { available: false, reason: "malformed decision" };
+        return { available: true };
       } catch (error) {
         return { available: false, reason: error?.name === "TimeoutError" ? "timeout" : "unreachable" };
       }

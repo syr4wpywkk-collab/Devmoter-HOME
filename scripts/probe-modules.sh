@@ -11,7 +11,7 @@ fi
 for spec in "$@"; do
   module="${spec%%=*}"
   probe="${spec#*=}"
-  if [ "$module" = "$spec" ] || [[ ! "$module" =~ ^(fast|base|agent)$ ]] || [[ ! "$probe" =~ ^http://127\.0\.0\.1:[0-9]+/ ]]; then
+  if [ "$module" = "$spec" ] || [[ ! "$module" =~ ^(fast|base|agent|wrapper)$ ]] || [[ ! "$probe" =~ ^http://127\.0\.0\.1:[1-9][0-9]{0,4}/(api/health|v1/health|healthz|v1/integration/health)$ ]]; then
     echo "invalid module probe: $spec" >&2
     exit 2
   fi

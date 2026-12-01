@@ -25,6 +25,13 @@ fn vault_cli_round_trip_keeps_values_out_of_disk_and_audit() {
     std::fs::write(dir.join("pass"), "correct horse battery staple\n").unwrap();
     std::fs::write(dir.join("value"), "ghp_FAKEFAKEFAKEFAKEFAKE0123456789\n").unwrap();
 
+    let missing = cli(&dir, &["vault", "list"]);
+    assert!(!missing.status.success());
+    assert!(
+        String::from_utf8_lossy(&missing.stderr).contains("devmoter security vault init"),
+        "missing-vault error uses the installed wrapper command"
+    );
+
     ok(&cli(&dir, &["vault", "init"]));
     assert!(!cli(&dir, &["vault", "init"]).status.success(), "init twice");
     let id = ok(&cli(&dir, &["vault", "add", "--name", "github", "--category", "git_credential"]))

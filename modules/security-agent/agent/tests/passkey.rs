@@ -165,7 +165,7 @@ fn passkeys_register_sign_in_and_are_removed() {
     assert_eq!(login(1, ORIGIN, now + 4).0 .1["error"], "invalid-credentials", "counter went back");
     let (_, act) = e.call("/v1/auth/activity", Some(&pw_token), Value::Null, now + 5);
     assert!(act["activity"].as_array().unwrap().iter().any(|a| a["event"] == "passkey_cloned"));
-    let ((st, _), _) = login(5, ORIGIN, now + 6);
+    let ((st, _), _) = login(5, "http://localhost:8788", now + 6);
     assert_eq!(st, 200);
 
     let (st, b) = e.call("/v1/auth/passkeys/remove", Some(&pw_token), json!({ "id": id }), now + 7);
