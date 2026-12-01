@@ -16,7 +16,7 @@ function dash(value: number | null, unknown: string): string | number {
 }
 
 export function FastOperationsView({ summary }: { summary: OperationalSummaryWithExtensions | null }) {
-  const { t, formatTime } = useI18n();
+  const { t } = useI18n();
   const operations = fastOperations(summary);
   if (!operations) return <p className="dm-muted">{t("integration.noDetails")}</p>;
   const unknown = t("integration.unknownShort");
@@ -42,19 +42,6 @@ export function FastOperationsView({ summary }: { summary: OperationalSummaryWit
             </li>
           ))}
         </ul>
-      ) : null}
-      {operations.recentSessions.length ? (
-        <div>
-          <h4>{t("fast.recentSessions")}</h4>
-          <ol className="dm-events">
-            {operations.recentSessions.map((session) => (
-              <li key={`${session.backend ?? "unknown"}:${session.id}`}>
-                <time dateTime={session.updatedAt ?? undefined}>{session.updatedAt ? formatTime(session.updatedAt) : unknown}</time>
-                <span>{session.title ?? session.id} <span className="dm-muted">{session.backend ?? ""}{session.active ? ` · ${t("integration.active")}` : ""}</span></span>
-              </li>
-            ))}
-          </ol>
-        </div>
       ) : null}
     </div>
   );
