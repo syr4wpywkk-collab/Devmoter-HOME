@@ -129,6 +129,20 @@ test("required mode keeps the API closed until sign-in", async () => {
   assert.deepEqual([status.json.mode, status.json.agent, status.json.configured, status.json.session], ["required", "connected", true, null]);
 });
 
+test("FAST workspace requires a live HOME session and fails closed", async () => {
+  const route = `${P}/workspaces/fast/sessions`;
+  assert.equal((await call("GET", route)).status, 401);
+  assert.equal((await call("GET", route, { cookie })).status, 503, "FAST unavailable");
+  sessionValid = false;
+  try {
+    assert.equal((await call("GET", route, { cookie })).status, 401);
+  } finally { sessionValid = true; }
+  agentDown = true;
+  try {
+    assert.equal((await call("GET", route, { cookie })).status, 503);
+  } finally { agentDown = false; }
+});
+
 test("login sets HttpOnly SameSite=Strict cookies and never returns the token", async () => {
   const bad = await call("POST", `${P}/auth/login`, { body: JSON.stringify({ user: "owner", password: "nope" }) });
   assert.equal(bad.status, 401);
