@@ -24,7 +24,7 @@ Usage: devmoter [start|stop|restart|status|doctor|resources|config ...|logs|secu
   devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動します。
   devmoter start|stop|restart [all|modules|home|security|fast|base|agent]   管理対象だけを依存順に操作
   devmoter status [--json]  systemd・ヘルス・異常終了の要約 (--raw: systemctl 出力)
-  devmoter doctor    設定・ポート競合・systemd・実行環境を検査
+  devmoter doctor    設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path   統一ランタイム設定
   devmoter logs [home|security|fast|base|agent]   ログを表示し続けます (Ctrl+C で終了)
@@ -368,7 +368,7 @@ main() {
   fi
   systemctl --user enable --quiet "$UNIT"
   # HOME's start is queued before FAST is stopped: stopping FAST may kill this script when it runs
-  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=on-failure).
+  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=always).
   systemctl --user restart --no-block "$UNIT"
   if [ "$stop_fast" = 1 ]; then systemctl --user stop --no-block "$OLD_UNIT"; fi
   if [[ " $ready " == *" fast "* ]] && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then

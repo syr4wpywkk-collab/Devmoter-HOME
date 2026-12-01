@@ -4,11 +4,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, publicRuntimeConfig, validateRuntimeConfig, type RuntimeConfig } from "./config.ts";
-import { enabledServices, orderForAction, selectServices, type ManagedService } from "./model.ts";
+import { enabledServices, orderForAction, selectServices } from "./model.ts";
 import { collectPortDiagnostics, type PortDiagnostics } from "./ports.ts";
 import { architectureSupported, collectResources, collectServiceStatuses, controlServices, formatBytes, nodeVersionSupported } from "./runtime.ts";
 import { bindingsForRuntime, provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, type ServiceTokenBinding, type ServiceTokenResult } from "./service-tokens.ts";
-import { makeSpawnRunner, systemdUserAvailable, type CommandRunner } from "./systemd.ts";
+import { makeSpawnRunner, showUnit, systemdUserAvailable, unitAutoStartEnabled, userLingerState, type CommandRunner } from "./systemd.ts";
 
 interface Io {
   out: (text: string) => void;
@@ -26,7 +26,7 @@ function usage(): string {
   devmoter stop [同じ選択]                                      管理対象だけを逆順に停止
   devmoter restart [同じ選択]                                   管理対象だけを依存順に再起動
   devmoter status [--json] [選択]                               systemd・ヘルス・異常終了の要約
-  devmoter doctor [--json]                                      設定・ポート競合・systemd・実行環境を検査
+  devmoter doctor [--json]                                      設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources [--json]                                   CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path                           統一ランタイム設定の表示・検査
 管理対象外のプロセスは停止しません。unit の導入・更新は devmoter (引数なし) が行います。`;
@@ -178,14 +178,39 @@ function doctorChecks(config: RuntimeConfig, env: NodeJS.ProcessEnv, preflight: 
   for (const conflict of ports.conflicts) checks.push({ id: conflict.assignment, state: conflict.severity === "error" ? "error" : "warning", message: conflict.message });
   if (!ports.conflicts.some((conflict) => conflict.severity === "error")) checks.push({ id: "ports", state: ports.available ? "ok" : "warning", message: ports.available ? "no unmanaged listener conflicts on configured ports" : "live port inspection unavailable" });
   if (!preflight) {
-    checks.push({ id: "systemd", state: systemdUserAvailable(runner) ? "ok" : "error", message: systemdUserAvailable(runner) ? "systemd user manager is available" : "systemd user manager is unavailable" });
+    const systemdAvailable = systemdUserAvailable(runner);
+    checks.push({ id: "systemd", state: systemdAvailable ? "ok" : "error", message: systemdAvailable ? "systemd user manager is available" : "systemd user manager is unavailable" });
     const unitDir = path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || homedir(), ".config"), "systemd", "user");
-    for (const service of enabledServices(config)) {
+    const services = enabledServices(config);
+    for (const service of services) {
       checks.push({
         id: service.unit,
         state: existsSync(path.join(unitDir, service.unit)) ? "ok" : "warning",
         message: existsSync(path.join(unitDir, service.unit)) ? `${service.unit} is installed` : `${service.unit} is not installed; run devmoter`
       });
+    }
+    if (systemdAvailable) {
+      if (!config.boot.autostart.value) {
+        checks.push({ id: "boot-autostart", state: "warning", message: "boot autostart verification is disabled by DEVMOTER_BOOT_AUTOSTART=off; existing lingering and unit enablement are not validated" });
+      } else {
+        const user = env.USER || env.LOGNAME || "";
+        const linger = userLingerState(user, runner);
+        checks.push({
+          id: "boot-linger",
+          state: linger === "enabled" ? "ok" : "error",
+          message: linger === "enabled"
+            ? "user lingering is enabled for boot-time service startup"
+            : `user lingering is ${linger}; run loginctl enable-linger ${user || "<user>"} so user services start after boot`
+        });
+        const disabled = services.filter((service) => !unitAutoStartEnabled(showUnit(service.unit, runner).properties.unitFileState));
+        checks.push({
+          id: "boot-autostart",
+          state: disabled.length === 0 ? "ok" : "error",
+          message: disabled.length === 0
+            ? "all enabled services are enabled for systemd user startup"
+            : `units not enabled for startup: ${disabled.map((service) => service.unit).join(", ")}; run devmoter to install and enable the managed units`
+        });
+      }
     }
   }
   return checks;

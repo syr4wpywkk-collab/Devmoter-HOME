@@ -11,6 +11,7 @@
     "build": "npm run build:office && tsc --noEmit && vite build",
     "start": "node server.mjs",
     "test": "node --test \"test/**/*.test.mjs\"",
+    "test:office-paths": "node scripts/verify-office-paths.mjs",
     "test:opencode-navigation": "node scripts/test-opencode-navigation.mjs",
     "test:coverage": "c8 --reporter=text --reporter=lcov npm test",
     "cli": "node cli/devmoter.mjs",
@@ -67,6 +68,6 @@
     "image-size": "^2.0.3"
   },
   "engines": {
-    "node": ">=22"
+    "node": ">=22.18"
   }
 }

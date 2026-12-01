@@ -12,7 +12,8 @@
 # HOME's DEVMOTER_HOME_*_URL at them.
 # DEVMOTER_HOME_PORT (default 8788), DEVMOTER_SECURITY_PORT (default 8795),
 # DEVMOTER_SECURITY_BIN_DIR and DEVMOTER_HOME_NODE (default: node on PATH) are
-# read at install time. Per-machine settings go in the env file
+# read at install time. DEVMOTER_BOOT_AUTOSTART=off skips the loginctl linger
+# mutation, at the cost of no pre-login boot startup. Per-machine settings go in the env file
 # (~/.config/devmoter-home/env), which overrides the unit's Environment=.
 # Refuses to replace a unit it did not write.
 set -Eeuo pipefail
@@ -31,6 +32,7 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 UNIT_DIR="$CONFIG_HOME/systemd/user"
 ENV_DIR="$CONFIG_HOME/devmoter-home"
 ENV_FILE="$ENV_DIR/env"
+FAST_BASE_ENV="$ENV_DIR/fast-base.env"
 BANNER="# Managed by DevMoter HOME (scripts/install-systemd-user.sh); put local settings in $ENV_FILE"
 SECURITY_BIN="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}/devmoter-security"
 SERVICE_TOKEN_DIR="$ENV_DIR/service-tokens"
@@ -68,6 +70,38 @@ setting() {
   fi
   if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
   printf '%s' "${value:-$fallback}"
+}
+
+ensure_boot_persistence() {
+  if [ "$(setting DEVMOTER_BOOT_AUTOSTART on)" = "off" ]; then
+    echo "DEVMOTER_BOOT_AUTOSTART=off: user lingering was not changed."
+    return 0
+  fi
+  if ! command -v loginctl >/dev/null 2>&1; then
+    echo "warning: loginctl is unavailable; user services cannot be started before login without lingering." >&2
+    return 0
+  fi
+  local user linger
+  user="${USER:-$(id -un 2>/dev/null || true)}"
+  if [ -z "$user" ]; then
+    echo "warning: could not determine the user; run loginctl enable-linger <user> for boot startup." >&2
+    return 0
+  fi
+  linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+  if [ "$linger" = "yes" ]; then
+    echo "boot autostart: user lingering is enabled"
+    return 0
+  fi
+  if loginctl enable-linger "$user" 2>/dev/null; then
+    linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+    if [ "$linger" = "yes" ]; then
+      echo "boot autostart: user lingering enabled"
+    else
+      echo "warning: loginctl accepted the request but lingering could not be confirmed; run devmoter doctor after login." >&2
+    fi
+  else
+    echo "warning: could not enable user lingering; run: sudo loginctl enable-linger $user" >&2
+  fi
 }
 
 PORT="$(setting DEVMOTER_HOME_PORT 8788)"
@@ -150,6 +184,7 @@ render() {
   printf '%s\n' "$BANNER"
   sed -e "s#@WORKDIR@#$REPO#g" -e "s#@PORT@#$PORT#g" -e "s#@NODE@#$NODE#g" -e "s#@ENVFILE@#$ENV_FILE#g" \
       -e "s#@NODEDIR@#${NODE%/*}#g" -e "s#@CONFIGDIR@#$ENV_DIR#g" -e "s#@BASE_CONFIG@#$ENV_DIR/base.config.json#g" \
+      -e "s#@FAST_BASE_ENV@#$FAST_BASE_ENV#g" \
       -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
       -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
       -e "s#@HOME_AFTER@#$HOME_AFTER#g" -e "s#@HOME_WANTS@#$HOME_WANTS#g" \
@@ -266,6 +301,7 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_SECURITY_DIR=$HOME/.devmoter/security"
       echo "# DEVMOTER_SECURITY_BIN_DIR=$HOME/.local/share/devmoter-home/bin"
       echo "# Optional FAST owner sign-in account: DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=NAME"
+      echo "# DEVMOTER_BOOT_AUTOSTART=off   (do not manage loginctl user lingering; existing lingering is unchanged)"
       echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
       echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
@@ -300,7 +336,10 @@ for unit in "${UNITS[@]}"; do
     changed+=("$unit:$state")
   fi
 done
-if [ "${#changed[@]}" -eq 0 ]; then exit 0; fi
+if [ "${#changed[@]}" -eq 0 ]; then
+  ensure_boot_persistence
+  exit 0
+fi
 command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; no service changes made." >&2; exit 1; }
 mkdir -p "$UNIT_DIR"
 staged=""
@@ -319,3 +358,4 @@ for entry in "${changed[@]}"; do
   fi
 done
 systemctl --user daemon-reload
+ensure_boot_persistence

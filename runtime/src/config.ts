@@ -31,6 +31,9 @@ export interface RuntimeConfig {
     enabled: RuntimeSetting<boolean>;
     port: RuntimeSetting<number>;
   };
+  boot: {
+    autostart: RuntimeSetting<boolean>;
+  };
   modules: {
     fast: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number>; opencodePort: RuntimeSetting<number> };
     base: { enabled: RuntimeSetting<boolean>; port: RuntimeSetting<number> };
@@ -62,6 +65,7 @@ export const RUNTIME_ENV_KEYS = [
   "DEVMOTER_SECURITY_DIR",
   "DEVMOTER_SECURITY_BIN_DIR",
   "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER",
+  "DEVMOTER_BOOT_AUTOSTART",
   "DEVMOTER_FAST_PORT",
   "DEVMOTER_BASE_PORT",
   "DEVMOTER_AGENT_PORT",
@@ -186,6 +190,9 @@ export function loadRuntimeConfig(options: LoadRuntimeConfigOptions): RuntimeCon
       enabled: securityEnabled,
       port: portSetting("DEVMOTER_SECURITY_PORT", 8795)
     },
+    boot: {
+      autostart: boolSetting("DEVMOTER_BOOT_AUTOSTART", true)
+    },
     modules: {
       fast: {
         enabled: moduleEnabled("fast"),
@@ -281,6 +288,10 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (securityRaw !== "" && !["on", "off"].includes(securityRaw)) {
     issues.push({ severity: "error", key: "DEVMOTER_SECURITY_AGENT", message: "DEVMOTER_SECURITY_AGENT must be on or off" });
   }
+  const bootRaw = rawPort(config, "DEVMOTER_BOOT_AUTOSTART").trim().toLowerCase();
+  if (bootRaw !== "" && !["on", "off"].includes(bootRaw)) {
+    issues.push({ severity: "error", key: "DEVMOTER_BOOT_AUTOSTART", message: "DEVMOTER_BOOT_AUTOSTART must be on or off" });
+  }
   if (config.home.allowedHosts.value.trim() !== "" && config.home.auth.value !== "required") {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_ALLOWED_HOSTS", message: "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required" });
   }
@@ -305,6 +316,9 @@ export function publicRuntimeConfig(config: RuntimeConfig): Record<string, unkno
     securityAgent: {
       enabled: config.security.enabled.value,
       port: config.security.port.value
+    },
+    boot: {
+      autostart: config.boot.autostart.value
     },
     modules: {
       fast: {

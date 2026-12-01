@@ -431,6 +431,8 @@ export function fastOperations(summary: OperationalSummaryWithExtensions | null 
 export interface DevAgentTaskState {
   active: number | null;
   waitingForApproval: number | null;
+  /** True only when at least one run-count field was present and valid; zero is a valid reported count. */
+  runsReported: boolean;
   engineKind: string | null;
   engineReachable: boolean | null;
   securityConfigured: boolean | null;
@@ -443,15 +445,18 @@ export function devAgentTaskState(summary: OperationalSummaryWithExtensions | nu
   const runs = isObject(summary.runs) ? summary.runs : null;
   const engine = isObject(summary.engine) ? summary.engine : null;
   const security = isObject(summary.security) ? summary.security : null;
+  const active = numberValue(runs?.active);
+  const waitingForApproval = numberValue(runs?.waitingForApproval);
   const result: DevAgentTaskState = {
-    active: numberValue(runs?.active),
-    waitingForApproval: numberValue(runs?.waitingForApproval),
+    active,
+    waitingForApproval,
+    runsReported: active !== null || waitingForApproval !== null,
     engineKind: textValue(engine?.kind, 80),
     engineReachable: booleanValue(engine?.reachable),
     securityConfigured: booleanValue(security?.configured),
     securityAvailable: booleanValue(security?.available)
   };
-  return Object.values(result).some((value) => value !== null) ? result : null;
+  return Object.entries(result).some(([key, value]) => key === "runsReported" ? value === true : value !== null) ? result : null;
 }
 
 export interface WrapperAppItem {

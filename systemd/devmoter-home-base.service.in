@@ -9,7 +9,7 @@ WorkingDirectory=@WORKDIR@/modules/base
 Environment=DEVMOTER_BASE_CONFIG=@BASE_CONFIG@
 @BASE_SECURITY_ENV@
 ExecStart=@NODE@ @WORKDIR@/modules/base/src/main.ts
-Restart=on-failure
+Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 UMask=0077
