@@ -99,7 +99,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
   return (
     <div className={`dm-app${preferences.sidebarCollapsed ? " is-collapsed" : ""}`}>
       <a className="dm-skip" href="#dm-main" onClick={(e) => { e.preventDefault(); document.getElementById("dm-main")?.focus(); }}>{t("app.skip")}</a>
-      <Header auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
+      <Header route={route} modules={modules} reports={overview.data?.modules} auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onSelectRoute={navigate} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
       <main id="dm-main" className="dm-main" tabIndex={-1}>{page}</main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />

@@ -1,4 +1,5 @@
-import type { HomeAuthStatus } from "@devmoter/contracts";
+import type { HomeAuthStatus, ModuleStatusReport, NavSection, SecurityPosture } from "@devmoter/contracts";
+import type { ModuleDefinition } from "@devmoter/module-registry";
 import { useCallback, useRef, useState } from "react";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
@@ -6,9 +7,9 @@ import { useDismiss } from "../hooks/useDismiss.ts";
 import { routeHref } from "../hooks/route.ts";
 import type { Notice } from "../features/notifications/notifications.ts";
 import type { Connection } from "../hooks/useOverview.ts";
-import type { SecurityPosture } from "@devmoter/contracts";
 import type { MessageKey } from "../i18n/messages.ts";
 import { securitySummary, securityTone } from "../features/security/summary.ts";
+import { AppPicker } from "../features/app-picker/AppPicker.tsx";
 
 function Popover({ id, label, icon, badge, children }: { id: string; label: string; icon: "bell" | "user"; badge?: number; children: React.ReactNode }) {
   const [open, setOpen] = useState(false);
@@ -39,11 +40,15 @@ const CHIP: Record<ReturnType<typeof securitySummary>, MessageKey> = {
   ok: "security.chip.ok"
 };
 
-export function Header({ auth, connection, security, notices, onOpenPalette, onOpenDrawer }: {
+export function Header({ route, modules, reports, auth, connection, security, notices, onSelectRoute, onOpenPalette, onOpenDrawer }: {
+  route: NavSection;
+  modules: readonly ModuleDefinition[];
+  reports: readonly ModuleStatusReport[] | undefined;
   auth: HomeAuthStatus | null;
   connection: Connection;
   security?: SecurityPosture;
   notices: Notice[];
+  onSelectRoute: (route: NavSection) => void;
   onOpenPalette: (query?: string) => void;
   onOpenDrawer: () => void;
 }) {
@@ -56,10 +61,7 @@ export function Header({ auth, connection, security, notices, onOpenPalette, onO
       <button type="button" className="dm-icon-button dm-header__menu" onClick={onOpenDrawer} aria-label={t("nav.open")} aria-controls="dm-sidebar">
         <Icon name="menu" />
       </button>
-      <a className="dm-logo" href={routeHref("home")} aria-label="DevMoter HOME">
-        <svg className="dm-logo__mark" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 11l8-7 8 7v9H4z" /><path d="M9 20v-5h6v5" /></svg>
-        <span>DevMoter <b>HOME</b></span>
-      </a>
+      <AppPicker route={route} modules={modules} reports={reports} connection={connection} onSelect={onSelectRoute} />
       <button type="button" className="dm-search" onClick={() => onOpenPalette("")} aria-label={t("header.search")} aria-keyshortcuts="/">
         <Icon name="search" size={16} />
         <span>{t("header.searchPlaceholder")}</span>
