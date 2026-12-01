@@ -77,15 +77,19 @@ test("#468 server lists each backend as connected / failed / unknown with its ch
   const make = getBackendHealth => createSystemFeatures({ stateDir, appRoot: stateDir, distDir: join(stateDir, "dist"), version: "test", getProjects: async () => [], getBackendHealth });
 
   const mixed = await make(async () => ({
-    opencode: { online: true, directory: "/home/me/secret-project" },
-    codex: { online: false, error: "spawn codex ENOENT", code: "not_installed", cwd: "/home/me" }
+    opencode: { online: true, directory: "/home/me/secret-project", version: "0.6.1" },
+    codex: { online: false, status: 503, error: "spawn codex ENOENT", code: "not_installed", cwd: "/home/me" }
   })).diagnostics();
   assert.match(mixed.generatedAt, /^\d{4}-\d{2}-\d{2}T/);
   assert.deepEqual(mixed.connections, [
     { id: "opencode", state: "connected", failure: null, httpStatus: null, checkedAt: mixed.generatedAt },
-    { id: "codex", state: "failed", failure: "offline", httpStatus: null, checkedAt: mixed.generatedAt }
+    { id: "codex", state: "failed", failure: "offline", httpStatus: 503, checkedAt: mixed.generatedAt }
   ]);
-  assert.doesNotMatch(JSON.stringify(mixed.connections), /secret-project|ENOENT|\/home/);
+  assert.deepEqual(mixed.backends, {
+    opencode: { online: true, version: "0.6.1" },
+    codex: { online: false, status: 503, code: "not_installed" }
+  });
+  assert.doesNotMatch(JSON.stringify(mixed), /secret-project|ENOENT|\/home\/me|spawn codex/);
 
   // A health probe that throws or returns nothing is unknown, never "connected" or "offline".
   for (const probe of [async () => { throw new Error("boom"); }, async () => ({}), async () => ({ opencode: { online: "yes" } })]) {

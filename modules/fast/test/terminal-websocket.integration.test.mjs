@@ -117,6 +117,19 @@ test("WebSocket PTY requires same Origin and a single-use authenticated ticket",
 
     const replay = await openSocket(url, freshTicket, origin);
     assert.equal(await waitForRejectedSocket(replay), 403);
+
+    const resetTicketResponse = response();
+    await terminal.issueSocketTicket(request({ origin, "x-devmoter-terminal-token": created.token }), resetTicketResponse, id);
+    const resetTicket = JSON.parse(resetTicketResponse.body).ticket;
+    const resetSocket = await openSocket(`ws://127.0.0.1:${address.port}/api/terminal/sessions/${id}/socket?after=99`, resetTicket, origin);
+    const resetMessages = [];
+    resetSocket.on("message", data => resetMessages.push(JSON.parse(data.toString("utf8"))));
+    await once(resetSocket, "open");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(resetMessages.map(item => item.seq), [1, 2], "a cursor ahead of the server sequence falls back to full resynchronization");
+    const resetClosed = once(resetSocket, "close");
+    resetSocket.close();
+    await resetClosed;
   } finally {
     terminal.shutdown();
     endpoint.close();

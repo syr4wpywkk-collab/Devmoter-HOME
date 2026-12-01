@@ -1,6 +1,7 @@
 import type { SubagentRun } from "./subagent-runtime.mjs";
 import { DeviceAuthError, responseError } from "./device-gate.mjs";
 import { t, translateServerMessage } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 type FleetSnapshot = {
   id: string;
@@ -29,6 +30,7 @@ export class HostAgentRuntime {
   private listeners = new Set<(run: SubagentRun) => void>();
   private events: EventSource | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private refreshInFlight: Promise<AgentState> | null = null;
   // Set when the server refuses this browser (401/403); cleared once it is trusted.
   private deviceBlocked = false;
@@ -84,6 +86,9 @@ export class HostAgentRuntime {
     if (this.events || this.deviceBlocked || !navigator.onLine || document.visibilityState === "hidden") return;
     const source = new EventSource("/api/agent-runs/events");
     this.events = source;
+    source.onopen = () => {
+      this.reconnectAttempts = 0;
+    };
     source.addEventListener("state", event => {
       try {
         this.applyState(JSON.parse((event as MessageEvent).data));
@@ -96,13 +101,15 @@ export class HostAgentRuntime {
       if (this.events === source) this.events = null;
       if (this.reconnectTimer !== null || !navigator.onLine) return;
       // EventSource hides the status, so probe with a plain request before reconnecting.
+      const delay = reconnectDelay(this.reconnectAttempts, { baseMs: 1500, maxMs: 15000 });
+      this.reconnectAttempts += 1;
       this.reconnectTimer = window.setTimeout(() => {
         this.reconnectTimer = null;
         void this.refresh().then(
           () => this.connectEvents(),
           () => this.connectEvents()
         );
-      }, 1500);
+      }, delay);
     };
   }
 

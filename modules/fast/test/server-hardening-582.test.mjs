@@ -322,6 +322,24 @@ test("every console.error and console.warn call in server.mjs routes dynamic err
   }
 });
 
+test("startup output redacts credentials embedded in configured paths and upstream URLs", async () => {
+  const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+  for (const pattern of [
+    /OpenCode upstream: \$\{redactLog\(OPENCODE_URL\)\}/,
+    /OpenCode directory: \$\{redactLog\(OPENCODE_DIRECTORY\)\}/,
+    /Codex binary: \$\{redactLog\(process\.env\.CODEX_BIN \|\| "codex"\)\}/,
+    /Codex cwd: \$\{redactLog\(process\.env\.CODEX_CWD \|\| process\.cwd\(\)\)\}/,
+    /Devin binary: \$\{redactLog\(process\.env\.DEVIN_BIN \|\| "devin"\)\}/
+  ]) {
+    assert.match(source, pattern);
+  }
+
+  const password = "upstream-url-password-123";
+  const redacted = redactLogText(`http://devmoter:${password}@127.0.0.1:4096`);
+  assert.equal(redacted.includes(password), false);
+  assert.match(redacted, /\[REDACTED\]@127\.0\.0\.1:4096/);
+});
+
 test("multi-API provider test and chat mask plaintext apiKey values in errors and responses", async t => {
   const home = await mkdtemp(join(tmpdir(), "devmoter-multiapi-redact-"));
   const projectPath = join(home, "workspace");
