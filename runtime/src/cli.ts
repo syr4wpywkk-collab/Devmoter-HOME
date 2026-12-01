@@ -102,8 +102,7 @@ function portGate(config: RuntimeConfig, io: Io, allowLegacyFast: boolean, runne
 
 async function controlCommand(action: "start" | "stop" | "restart", args: readonly string[], env: NodeJS.ProcessEnv, io: Io): Promise<number> {
   const config = load(env);
-  const errors = configErrors(config);
-  if (errors.length > 0) {
+  if (action !== "stop" && configErrors(config).length > 0) {
     printIssues(io, validateRuntimeConfig(config));
     return 1;
   }

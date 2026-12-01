@@ -350,10 +350,16 @@ main() {
   local stop_fast=0
   local fast_listen_port
   fast_listen_port="$(setting DEVMOTER_FAST_PORT 8787)"
-  if fast_uses_port "$fast_listen_port"; then
+  local legacy_conflict_port=""
+  if fast_uses_port "$port"; then
+    legacy_conflict_port="$port"
+  elif [[ " $ready " == *" fast "* ]] && fast_uses_port "$fast_listen_port"; then
+    legacy_conflict_port="$fast_listen_port"
+  fi
+  if [ -n "$legacy_conflict_port" ]; then
     if systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
       systemctl --user disable --quiet "$OLD_UNIT"
-      echo "旧 DevMoter FAST ($fast_listen_port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
+      echo "旧 DevMoter FAST ($legacy_conflict_port 番を使用) の自動起動を止めました。戻すには: systemctl --user disable --now $UNIT && systemctl --user enable --now $OLD_UNIT"
     fi
     if systemctl --user is-active --quiet "$OLD_UNIT" 2>/dev/null; then
       stop_fast=1

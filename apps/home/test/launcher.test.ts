@@ -231,3 +231,14 @@ test("devmoter security needs the built Security Agent", () => {
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Security Agent をビルドしてください/);
 });
+
+test("documented none selection renders HOME without optional module URLs", () => {
+  const box = sandbox();
+  const configDir = path.join(box.home, ".config/devmoter-home");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(path.join(configDir, "env"), "DEVMOTER_HOME_MODULES=none\n");
+  box.setEnv({ DEVMOTER_HOME_MODULES: "" });
+  const result = box.run("install-systemd-user.sh", "--print");
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /DEVMOTER_HOME_(FAST|BASE|AGENT)_URL/);
+});

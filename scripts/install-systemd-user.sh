@@ -86,6 +86,7 @@ if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT
 fi
 MODULES=()
 DEVMOTER_HOME_MODULES="$(setting DEVMOTER_HOME_MODULES "")"
+if [ "$DEVMOTER_HOME_MODULES" = "none" ]; then DEVMOTER_HOME_MODULES=""; fi
 DEVMOTER_HOME_MODULES="${DEVMOTER_HOME_MODULES//,/ }"
 for module in ${DEVMOTER_HOME_MODULES:-}; do
   case "$module" in

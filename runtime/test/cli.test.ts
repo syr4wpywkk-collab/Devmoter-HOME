@@ -62,3 +62,12 @@ test("config print is JSON and contains no secret-like unknown settings", async 
   assert.equal(printed.home.port, 9100);
   assert.equal(JSON.stringify(printed).includes("do-not-print"), false);
 });
+
+test("an invalid port configuration blocks start but not an explicit HOME stop", async () => {
+  const b = box();
+  b.env.DEVMOTER_FAST_PORT = "8788";
+  assert.equal(await runCli(["start", "home"], b.env, b.io), 1);
+  assert.equal(b.log(), "");
+  assert.equal(await runCli(["stop", "home"], b.env, b.io), 0);
+  assert.equal(b.log().trim(), "--user stop devmoter-home.service");
+});
