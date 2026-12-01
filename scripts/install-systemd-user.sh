@@ -225,6 +225,8 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_PORT=$PORT"
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
+      echo "# Canonical FAST capabilities/summary use a service:home credential, never the owner token:"
+      echo "#   bash scripts/setup-integration-service-auth.sh   # explicit owner action; writes 0600 service-token files"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
       echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
