@@ -80,6 +80,14 @@ export function parseFastDeclineRequest(value: unknown): FastDeclineRequest | nu
       typeof v.approvalId !== "string" || !APPROVAL_ID.test(v.approvalId)) return null;
   return { version: 1, backend: "codex", action: "decline-approval", threadId: v.threadId, turnId: v.turnId, approvalId: v.approvalId };
 }
+export type FastAcceptRequest = Omit<FastDeclineRequest, "action"> & { action: "accept-approval" };
+export function parseFastAcceptRequest(value: unknown): FastAcceptRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v.action !== "accept-approval") return null;
+  const parsed = parseFastDeclineRequest({ ...v, action: "decline-approval" });
+  return parsed ? { ...parsed, action: "accept-approval" } : null;
+}
 export const FAST_APPROVAL_SAFETY = ["unavailable", "loop-paused", "high-risk", "review-required"] as const;
 export type FastApprovalSafety = (typeof FAST_APPROVAL_SAFETY)[number];
 export interface FastApprovalPreview {
@@ -88,6 +96,7 @@ export interface FastApprovalPreview {
   kind: "command" | "file-change";
   description: string;
   safety: FastApprovalSafety;
+  review?: { command: string; cwd: string; reason: string; itemId: string };
 }
 export function parseFastApprovalPreviews(value: unknown, turnId: string | null): FastApprovalPreview[] | null {
   if (!Array.isArray(value) || value.length > 10) return null;
@@ -100,8 +109,18 @@ export function parseFastApprovalPreviews(value: unknown, turnId: string | null)
         !isId(v.turnId) || v.turnId !== turnId || (v.kind !== "command" && v.kind !== "file-change") ||
         typeof v.description !== "string" || v.description.length > 2048 ||
         (v.safety !== undefined && !FAST_APPROVAL_SAFETY.some(state => state === v.safety))) return null;
+    let review: FastApprovalPreview["review"];
+    if (v.review !== undefined) {
+      if (!v.review || typeof v.review !== "object" || Array.isArray(v.review) || v.kind !== "command" || v.safety !== "review-required") return null;
+      const r = v.review as Record<string, unknown>;
+      if (!exactKeys(r, ["command", "cwd", "reason", "itemId"]) ||
+          typeof r.command !== "string" || !r.command.trim() || r.command.length > 2048 ||
+          typeof r.cwd !== "string" || !r.cwd.startsWith("/") || r.cwd.length > 2048 ||
+          typeof r.reason !== "string" || r.reason.length > 2048 || !isId(r.itemId)) return null;
+      review = { command: r.command, cwd: r.cwd, reason: r.reason, itemId: r.itemId };
+    }
     seen.add(v.approvalId);
-    items.push({ approvalId: v.approvalId, turnId: v.turnId, kind: v.kind, description: v.description, safety: (v.safety ?? "unavailable") as FastApprovalSafety });
+    items.push({ approvalId: v.approvalId, turnId: v.turnId, kind: v.kind, description: v.description, safety: (v.safety ?? "unavailable") as FastApprovalSafety, ...(review ? { review } : {}) });
   }
   return items;
 }
