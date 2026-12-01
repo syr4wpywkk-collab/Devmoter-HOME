@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FAST_CHAT_MAX_TEXT_BYTES, HOME_API_PREFIX, isObject } from "@devmoter/contracts";
+import { FAST_CHAT_MAX_TEXT_BYTES, HOME_API_PREFIX, isObject, parseFastExecution, isFastTurnFinished, type FastExecution } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import type { projectFastWorkspace } from "../../../server/fast-workspace.ts";
@@ -88,10 +88,38 @@ export function FastWorkspace() {
 
 function ThreadHistory({ threadId, sendEnabled, onClose }: { threadId: string; sendEnabled: boolean; onClose: () => void }) {
   const { t } = useI18n();
-  const [result, setResult] = useState<{ messages: { role: "user" | "assistant"; text: string }[]; truncated: boolean } | null>(null);
+  const [result, setResult] = useState<{ messages: { role: "user" | "assistant"; text: string }[]; truncated: boolean; execution: FastExecution | null } | null>(null);
   const [status, setStatus] = useState<"loading" | "unavailable" | "unauthorized" | "ready">("loading");
   const [revision, setRevision] = useState(0);
+  const [watch, setWatch] = useState<{ until: number; turnId: string | null } | null>(null);
   const refresh = () => { setResult(null); setStatus("loading"); setRevision(n => n + 1); };
+  const startWatch = (turnId: string | null) => {
+    if (document.visibilityState !== "visible") return;
+    setWatch({ until: Date.now() + 30000, turnId });
+    setStatus("loading");
+    setRevision(n => n + 1);
+  };
+  useEffect(() => {
+    const onVisibility = () => {
+      if (document.visibilityState !== "visible") setWatch(null);
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, []);
+  useEffect(() => {
+    if (!watch) return;
+    const remaining = watch.until - Date.now();
+    if (remaining <= 0 || document.visibilityState !== "visible" || status === "unauthorized" || status === "unavailable" ||
+        (status === "ready" && watch.turnId && isFastTurnFinished(result?.execution ?? null, watch.turnId))) {
+      setWatch(null);
+      return;
+    }
+    const timer = setTimeout(() => {
+      if (document.visibilityState !== "visible" || Date.now() >= watch.until) { setWatch(null); return; }
+      if (status === "ready") { setStatus("loading"); setRevision(n => n + 1); }
+    }, status === "ready" ? Math.min(3000, remaining) : remaining);
+    return () => clearTimeout(timer);
+  }, [watch, status, result]);
   useEffect(() => {
     const controller = new AbortController();
     let disposed = false;
@@ -104,7 +132,7 @@ function ThreadHistory({ threadId, sendEnabled, onClose }: { threadId: string; s
           body: JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId })
         });
         if (disposed) return;
-        if (reply.status === 401 || reply.status === 403) { setStatus("unauthorized"); return; }
+        if (reply.status === 401 || reply.status === 403) { setResult(null); setStatus("unauthorized"); return; }
         if (!reply.ok) throw new Error("unavailable");
         const data: unknown = await reply.json();
         if (!isObject(data) || data.threadId !== threadId || data.version !== 1 || data.backend !== "codex" ||
@@ -117,22 +145,27 @@ function ThreadHistory({ threadId, sendEnabled, onClose }: { threadId: string; s
           if (total > 65536) throw new Error("invalid");
           messages.push({ role: item.role, text: item.text });
         }
-        if (!disposed) { setResult({ messages, truncated: data.truncated }); setStatus("ready"); }
-      } catch { if (!disposed) setStatus("unavailable"); }
+        const execution = data.execution === undefined ? null : parseFastExecution(data.execution);
+        if (data.execution !== undefined && !execution) throw new Error("invalid execution");
+        if (!disposed) { setResult({ messages, truncated: data.truncated, execution }); setStatus("ready"); }
+      } catch { if (!disposed) { setResult(null); setStatus("unavailable"); } }
       finally { clearTimeout(timeout); }
     })();
     return () => { disposed = true; clearTimeout(timeout); controller.abort(); };
   }, [threadId, revision]);
   return <section aria-label={t("workspace.fast.history")}>
     <div className="dm-card-title-row"><h3>{t("workspace.fast.history")}</h3><button className="dm-button" type="button" disabled={status === "loading"} onClick={refresh}>{t("workspace.fast.refresh")}</button><button className="dm-button" type="button" onClick={onClose}>{t("workspace.fast.closeHistory")}</button></div>
+    <button type="button" className="dm-button" disabled={!watch && status !== "ready"} onClick={() => watch ? setWatch(null) : startWatch(null)}>{t(watch ? "workspace.fast.stopWatch" : "workspace.fast.startWatch")}</button>
+    {watch ? <p className="dm-muted" role="status">{t("workspace.fast.watching")}</p> : null}
+    {result?.execution ? <p role="status">{t(`workspace.fast.execution.${result.execution.state}` as MessageKey)}</p> : null}
     {status !== "ready" ? <p role="status">{t(`workspace.fast.${status}` as MessageKey)}</p> : null}
     {result?.truncated ? <p className="dm-muted">{t("workspace.fast.historyTruncated")}</p> : null}
     {result?.messages.map((m, i) => <div className="dm-card" key={i}><strong>{m.role === "user" ? t("workspace.fast.you") : "Codex"}</strong><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</pre></div>)}
-    {sendEnabled ? <ChatComposer threadId={threadId} ready={status === "ready"} onAccepted={refresh} /> : null}
+    {sendEnabled ? <ChatComposer threadId={threadId} ready={status === "ready" && !watch && !["running", "waiting_for_approval", "waiting_for_input"].includes(result?.execution?.state ?? "")} onSettled={(turnId) => turnId ? startWatch(turnId) : refresh()} /> : null}
   </section>;
 }
 
-function ChatComposer({ threadId, ready, onAccepted }: { threadId: string; ready: boolean; onAccepted: () => void }) {
+function ChatComposer({ threadId, ready, onSettled }: { threadId: string; ready: boolean; onSettled: (turnId: string | null) => void }) {
   const { t } = useI18n();
   const [draft, setDraft] = useState("");
   const [outcome, setOutcome] = useState<SendOutcome | "idle" | "sending">("idle");
@@ -149,21 +182,24 @@ function ChatComposer({ threadId, ready, onAccepted }: { threadId: string; ready
     setOutcome("sending");
     const timeout = setTimeout(() => controller.abort(), 55000);
     let next: SendOutcome = "unknown";
+    let acceptedTurn: string | null = null;
     try {
       const reply = await fetch(`${HOME_API_PREFIX}/workspaces/fast/chat/send`, {
         method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
         headers: { "content-type": "application/json" },
         body: JSON.stringify({ version: 1, backend: "codex", action: "send-message", threadId, requestId, text: draft })
       });
-      next = classifySendReply(reply.status, await reply.json(), requestId);
+      const value: unknown = await reply.json();
+      next = classifySendReply(reply.status, value, requestId);
+      if (next === "accepted" && isObject(value) && typeof value.turnId === "string") acceptedTurn = value.turnId;
     } catch { /* Unknown delivery: never automatically resend. */ }
     finally { clearTimeout(timeout); }
     if (pending.current !== controller) return;
     pending.current = null;
     setOutcome(next);
-    if (next === "accepted") { setDraft(""); onAccepted(); }
+    if (next === "accepted") setDraft("");
     if (next === "unknown") setUncertainId(requestId);
-    if (next !== "accepted") onAccepted(); // Revalidate the history/session after any failure, too.
+    onSettled(acceptedTurn); // Revalidate session and refresh; never repeat a send.
   }
   return <form onSubmit={event => { event.preventDefault(); void send(); }}>
     <label>{t("workspace.fast.prompt")}<textarea value={draft} onChange={e => setDraft(e.target.value)} disabled={outcome === "sending" || outcome === "unknown" || !ready} rows={4} /></label>
