@@ -21,6 +21,7 @@ test("send gateway checks origin, enable flags and live auth; never retries an u
     mode: "required",
     handle: async () => {},
     mintFastRead: async () => ({ status: 403 }),
+    mintFastInterrupt: async () => ({ status: 403 }),
     mintFastSend: async (_req, thread, request, text) => {
       mintCount++;
       assert.deepEqual([thread, request, text], [input.threadId, input.requestId, input.text]);
