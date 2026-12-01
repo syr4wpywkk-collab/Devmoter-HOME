@@ -111,7 +111,8 @@ test("src/main.ts consults the shared gate to fall back without deleting stored 
   assert.match(mainSource, /if \(isVisibleChatBackend\(deepLinkBackend\)\)/);
   assert.match(mainSource, /const preserveHiddenQwen = !QWEN_UI_ENABLED && localStorage\.getItem\("opencode-pocket-backend"\) === "qwen"/);
   assert.match(mainSource, /qwenView\.classList\.toggle\("hidden", !QWEN_UI_ENABLED \|\| resolved !== "qwen"\)/);
-  assert.match(mainSource, /const qwenRemote = QWEN_UI_ENABLED\s*\?\s*mountQwenChat\(/);
+  assert.match(mainSource, /if \(QWEN_UI_ENABLED && resolved === "qwen"\) await qwenRemote\.refresh\(\)/);
+  assert.match(mainSource, /import\("\.\/qwen-chat"\)/);
 });
 
 test("all Qwen UI code and i18n dictionaries remain intact and flipping QWEN_UI_ENABLED restores Qwen UI", async () => {
