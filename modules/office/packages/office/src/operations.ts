@@ -63,7 +63,7 @@ export async function readOfficeDocument(
         pageInfo: await getPageInfo(data),
         metadata: await getMetadata(data),
       };
-      if (options.includePdfText) result.text = await extractText(data);
+      if (options.includePdfText) result.text = await extractText(new Uint8Array(data));
       if (options.includePdfFormFields) {
         try {
           result.formFields = await listFields(data);
