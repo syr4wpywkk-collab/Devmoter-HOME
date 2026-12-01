@@ -38,6 +38,7 @@ function encodedDataSize(value: unknown): number | null {
 
 function validEvent(value: unknown, expectedModule: string): ModuleEvent | null {
   if (!value || typeof value !== "object") return null;
+  if (jsonDepth(value) > 13) return null;
   const event = value as ModuleEvent;
   if (event.source !== moduleEventSource(expectedModule) && !event.source?.startsWith(`${moduleEventSource(expectedModule)}/`)) return null;
   const core = MODULE_EVENT_TYPES.includes(event.type as (typeof MODULE_EVENT_TYPES)[number]);
@@ -76,7 +77,7 @@ export function parseSseEvents(text: string, expectedModule: string, maxEvents =
   let invalid = 0;
   let truncated = false;
   for (const frame of text.replace(/\r\n/g, "\n").split("\n\n")) {
-    if (!frame.trim() || frame.trimStart().startsWith(":")) continue;
+    if (!frame.trim()) continue;
     if (events.length >= maxEvents) {
       truncated = true;
       break;
@@ -188,7 +189,7 @@ async function fetchEventStream(plan: EndpointPlan, moduleId: string, fetcher: F
   }
   try {
     if (!response.ok) {
-      const body = await readCapped(response, 64 * 1024);
+      const body = await readCapped(response, 64 * 1024).catch(() => null);
       if (body !== null) {
         try {
           const fromModule = upstreamModuleError(JSON.parse(body), response.status);
