@@ -80,6 +80,10 @@ export function recalculateWorkbook(
   for (const sheet of workbook.sheets) cellCount += sheet.cells.size;
   if (cellCount > maxCells) return { status: "too_large", cellCount, maxCells };
 
+  // The adapter cannot represent literal error cells in the engine. Do not calculate incorrect dependent values.
+  if (workbook.sheets.some(sheet => [...sheet.cells.values()].some(cell => cell.error && !cell.formula))) {
+    return { status: "unavailable", reason: "evaluation_failed" };
+  }
   let calc: CalculationWorkbook;
   try {
     calc = createWorkbook();
@@ -99,6 +103,8 @@ export function recalculateWorkbook(
     }
 
     let skippedCells = 0;
+    const rejected = new Map<string, Set<string>>();
+    const cached = (cell: WorkbookCell): WorkbookCell => ({ ...(cell.value !== undefined ? { value: cell.value } : {}), ...(cell.error ? { error: true } : {}) });
     for (const { model: sheet, name } of sheets) {
       for (const [ref, cell] of sheet.cells) {
         try {
@@ -108,6 +114,9 @@ export function recalculateWorkbook(
           }
         } catch {
           skippedCells += 1;
+          const refs = rejected.get(name) ?? new Set<string>();
+          refs.add(ref);
+          rejected.set(name, refs);
         }
       }
     }
@@ -122,11 +131,15 @@ export function recalculateWorkbook(
     const bySheet = new Map<string, Map<string, WorkbookCell>>();
     for (const { model: sheet, name } of sheets) {
       const values = new Map<string, WorkbookCell>();
-      for (const ref of sheet.cells.keys()) {
+      for (const [ref, cell] of sheet.cells) {
+        if (rejected.get(name)?.has(ref)) {
+          values.set(ref, cached(cell));
+          continue;
+        }
         try {
           values.set(ref, scalar(calc.getValue(name, ref)));
         } catch {
-          values.set(ref, {});
+          values.set(ref, cached(cell));
           skippedCells += 1;
         }
       }
