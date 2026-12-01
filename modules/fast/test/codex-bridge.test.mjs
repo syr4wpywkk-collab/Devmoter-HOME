@@ -135,6 +135,13 @@ test("Codex bridge rejects pending turns on exit and restarts cleanly without do
   bridge.on("offline", () => { offlineCount += 1; });
 
   const pendingTurn = bridge.request("turn/start", { threadId: "th1" });
+  // Let request() finish registering the pending entry before the exit lands.
+  // A real process exit is delivered as a macrotask and cannot interleave
+  // into request()'s microtask chain, so the fake must wait for the write.
+  for (let i = 0; i < 50 && !writtenByChild[0].some(msg => msg.method === "turn/start"); i += 1) {
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  assert.ok(writtenByChild[0].some(msg => msg.method === "turn/start"), "turn/start was written before exit");
   children[0].emit("exit", 1, null);
   children[0].stdout.end();
 
