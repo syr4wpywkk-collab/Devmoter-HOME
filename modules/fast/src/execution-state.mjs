@@ -29,7 +29,7 @@ export function codexTurnStatusToExecutionState(status) {
     case "in-progress":
       return "running";
     default:
-      return "completed";
+      return "idle";
   }
 }
 
