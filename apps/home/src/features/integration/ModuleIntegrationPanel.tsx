@@ -190,17 +190,18 @@ function OperationalSummary({ module, report }: { module: ModuleDefinition; repo
   );
 }
 
-export function ModuleIntegrationPanel({ module, report, modules, reports, connection }: {
+export function ModuleIntegrationPanel({ module, report, modules, reports, connection, includeOperations = true }: {
   module: ModuleDefinition;
   report: ModuleStatusReport | undefined;
   modules: readonly ModuleDefinition[];
   reports: readonly ModuleStatusReport[] | undefined;
   connection: Connection;
+  includeOperations?: boolean;
 }) {
   return (
     <>
       <IntegrationStatus module={module} report={report} connection={connection} />
-      <OperationalSummary module={module} report={report} />
+      {includeOperations ? <OperationalSummary module={module} report={report} /> : null}
       <Capabilities module={module} report={report} />
       <ReadinessChecks report={report} />
       <Dependencies module={module} modules={modules} reports={reports} />

@@ -39,13 +39,6 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           </a>
         ) : null}
       </div>
-      {module.nav === "projects" ? (
-        <div className="dm-card dm-empty">
-          <Icon name="folder" size={28} />
-          <p>{t("projects.body")}</p>
-          <span className="dm-pill">{t("actions.planned")}</span>
-        </div>
-      ) : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       {module.startHint ? (
         <div className="dm-card">

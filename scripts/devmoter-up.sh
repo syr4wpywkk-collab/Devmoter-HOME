@@ -12,7 +12,7 @@ UNIT="devmoter-home.service"
 SECURITY_UNIT="devmoter-security.service"
 SECURITY_BIN_DIR="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}"
 OLD_UNIT="devmoter-fast.service"
-MODULE_UNITS=(devmoter-home-fast.service devmoter-home-base.service devmoter-home-agent.service devmoter-home-hermes.service)
+MODULE_UNITS=(devmoter-home-fast.service devmoter-home-base.service devmoter-home-agent.service devmoter-home-hermes.service devmoter-home-wrapper.service)
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/devmoter-home/env"
 
 say() { printf '\n== %s\n' "$*"; }
@@ -21,13 +21,13 @@ fail() { printf '\n失敗: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'USAGE'
 Usage: devmoter [start|stop|restart|status|doctor|resources|config ...|logs|security ...|recovery ...|--help]
-  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動します。
-  devmoter start|stop|restart [all|modules|home|security|fast|base|agent]   管理対象だけを依存順に操作
+  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent・Wrapper を再起動します。
+  devmoter start|stop|restart [all|modules|home|security|fast|base|agent|wrapper]   管理対象だけを依存順に操作
   devmoter status [--json]  systemd・ヘルス・異常終了の要約 (--raw: systemctl 出力)
   devmoter doctor    設定・ポート競合・systemd・実行環境を検査
   devmoter resources CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path   統一ランタイム設定
-  devmoter logs [home|security|fast|base|agent]   ログを表示し続けます (Ctrl+C で終了)
+  devmoter logs [home|security|fast|base|agent|wrapper]   ログを表示し続けます (Ctrl+C で終了)
   devmoter stop     DevMoter HOME と Security Agent・モジュールを停止します (次に devmoter start または devmoter で再起動)
   devmoter security ...   Security Agent のコマンド (例: devmoter security identity init --user NAME)
   devmoter recovery ...   独立復旧 CLI (例: devmoter recovery guide)
@@ -172,7 +172,7 @@ main() {
         home) exec journalctl --user -u "$UNIT" -n 100 -f ;;
         security) exec journalctl --user -u "$SECURITY_UNIT" -n 100 -f ;;
         agent) exec journalctl --user -u devmoter-home-agent.service -u devmoter-home-hermes.service -n 100 -f ;;
-        fast|base) exec journalctl --user -u "devmoter-home-$2.service" -n 100 -f ;;
+        fast|base|wrapper) exec journalctl --user -u "devmoter-home-$2.service" -n 100 -f ;;
         *) usage >&2; return 2 ;;
       esac ;;
     stop)
@@ -292,15 +292,15 @@ main() {
     fi
   fi
 
-  say "6/9 モジュール (FAST・BASE・Agent)"
+  say "6/9 モジュール (FAST・BASE・Agent・Wrapper)"
   local wanted ready="" module_units=() m
-  wanted="$(setting DEVMOTER_HOME_MODULES "fast base agent")"
+  wanted="$(setting DEVMOTER_HOME_MODULES "fast base agent wrapper")"
   if [ "$wanted" = "none" ]; then wanted=""; fi
   if [ -n "$wanted" ]; then
     ready="$(bash scripts/setup-modules.sh ${wanted//,/ } | tr '\n' ' ')"
   fi
   echo "起動するモジュール: ${ready:-なし}"
-  for m in fast base agent; do
+  for m in fast base agent wrapper; do
     local units=("devmoter-home-$m.service")
     if [ "$m" = agent ]; then units=(devmoter-home-hermes.service devmoter-home-agent.service); fi
     if [[ " $ready " == *" $m "* ]]; then
@@ -403,6 +403,7 @@ main() {
       fast) probe="http://127.0.0.1:$(setting DEVMOTER_FAST_PORT 8787)/api/health" ;;
       base) probe="http://127.0.0.1:$(setting DEVMOTER_BASE_PORT 8796)/v1/health" ;;
       agent) probe="http://127.0.0.1:$(setting DEVMOTER_AGENT_PORT 8650)/healthz" ;;
+      wrapper) probe="http://127.0.0.1:$(setting DEVMOTER_WRAPPER_PORT 8791)/v1/integration/health" ;;
     esac
     code=""
     for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do

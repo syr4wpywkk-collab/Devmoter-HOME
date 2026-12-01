@@ -21,7 +21,7 @@ const defaultIo: Io = {
 
 function usage(): string {
   return `Usage: devmoter <command> [options]
-  devmoter start [all|modules|home|security|fast|base|agent]     管理対象を依存順に起動
+  devmoter start [all|modules|home|security|fast|base|agent|wrapper]     管理対象を依存順に起動
   devmoter stop [同じ選択]                                      管理対象だけを逆順に停止
   devmoter restart [同じ選択]                                   管理対象だけを依存順に再起動
   devmoter status [--json] [選択]                               systemd・ヘルス・異常終了の要約

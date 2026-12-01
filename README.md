@@ -37,9 +37,11 @@ npm run start          # serves UI + API on http://127.0.0.1:8790
 | `DEVMOTER_HOME_PORT` | `8790` | Chosen so it does not collide with FAST / BASE (`8787`). |
 | `DEVMOTER_HOME_FAST_URL` | unset | Loopback base URL of a running FAST, e.g. `http://127.0.0.1:8787`. HOME probes `GET /api/health`. |
 | `DEVMOTER_HOME_BASE_URL` | unset | Loopback base URL of a running BASE. HOME probes `GET /v1/health`. Give BASE its own port if FAST already uses 8787. |
+| `DEVMOTER_HOME_WRAPPER_URL` | unset | Loopback base URL of a running Wrapper (default service port `8791`). HOME probes `GET /v1/integration/health` and reads declared integration endpoints. |
 | `DEVMOTER_HOME_SECURITY_URL` | unset | Loopback base URL of `devmoter-security serve` (default `http://127.0.0.1:8795`). HOME reads `GET /v1/posture`. |
 | `DEVMOTER_HOME_AUTH` | `off` | `required` makes every API call except `/health` and `/auth/*` need a sign-in with a Security Agent account (`devmoter-security identity init --user U`). The session token lives only in an `HttpOnly; SameSite=Strict` cookie; POSTs need a same-origin JSON request. If the agent is unreachable, signed-in requests get 503 (fail closed). |
 | `DEVMOTER_HOME_SECURITY_TOKEN_FILE` | `$DEVMOTER_SECURITY_DIR/api-token` (default `~/.devmoter/security/api-token`) | Owner-only API token created by `devmoter-security serve`; sent as `Authorization: Bearer` to `/v1/posture` and never forwarded to the UI. |
+| `DEVMOTER_HOME_SERVICE_TOKEN_FILE` | unset | Owner-issued `service:home` token file (0600), used only server-side when a module declares service-token-protected integration reads. Without it HOME reports those reads as unavailable instead of using owner or module credentials. |
 | `DEVMOTER_HOME_ALLOWED_HOSTS` | unset | Comma-separated exact DNS names (e.g. your Tailscale Serve name `pc.tailnet.ts.net`) accepted in the `Host` header besides loopback names. Wildcards, IPs and ports are refused at startup. The server still binds to loopback only. |
 
 To use HOME from another device, forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 host`); do not expose it publicly.
@@ -86,7 +88,7 @@ tailscale serve --bg http://127.0.0.1:8788        # https://your-pc.your-tailnet
 
 ### Modules started with HOME
 
-`devmoter` also prepares and starts FAST, BASE and Agent (`scripts/setup-modules.sh`, which reinstalls
+`devmoter` also prepares and starts FAST, BASE, Agent and Wrapper (`scripts/setup-modules.sh`, which reinstalls
 or rebuilds a module only when its lockfile or sources changed). A module that cannot be prepared is
 skipped with a message; HOME still starts. Office and Math Engine are libraries, not services: Office's
 engines are built into FAST, so they run inside FAST.
@@ -97,10 +99,11 @@ engines are built into FAST, so they run inside FAST.
 | `devmoter-home-base.service` | 8796 | `modules/base` with the SQLite engine; config `~/.config/devmoter-home/base.config.json`, data in `~/.local/share/devmoter-home/base/`. |
 | `devmoter-home-hermes.service` | 8642 | Hermes API server from `modules/devagent` (`setup-hermes.sh --runtime-only`, about 2.3 GB; skipped below 3 GB free). |
 | `devmoter-home-agent.service` | 8650 | `apps/agent` control plane, talking to Hermes with a random key in `~/.config/devmoter-home/{hermes,agent}.env`. |
+| `devmoter-home-wrapper.service` | 8791 | `modules/wrapper` service plus the prebuilt `apps/wrapper` operator UI; generated-app data stays in `~/.local/share/devmoter-home/wrapper/`. |
 
-All bind to 127.0.0.1, and HOME's `DEVMOTER_HOME_{FAST,BASE,AGENT}_URL` point at them. Choose modules
+All bind to 127.0.0.1, and HOME's `DEVMOTER_HOME_{FAST,BASE,AGENT,WRAPPER}_URL` point at them. Choose modules
 with `DEVMOTER_HOME_MODULES=fast,base` (or `none`) in `~/.config/devmoter-home/env`;
-`devmoter logs fast|base|agent` shows one module's log.
+`devmoter logs fast|base|agent|wrapper` shows one module's log.
 
 ## Layout
 
@@ -140,8 +143,9 @@ Module states come from facts, never from guesses:
 | DevMoter Office | `modules/office` | Library (format engines); shown as Unavailable as a standalone runtime. |
 | Math Engine | `modules/math-engine` | Rust library / CLI / WASM; shown as Unavailable as a standalone runtime. |
 | Security Agent | `modules/security-agent` | Probed via `DEVMOTER_HOME_SECURITY_URL` → `/v1/health`; HOME reads `/v1/posture` (scan coverage, findings without secret values, audit chain, recovery keys). |
+| DevMoter Wrapper | `modules/wrapper` | Probed via `DEVMOTER_HOME_WRAPPER_URL` → `/v1/integration/health`; service-token-protected summary/application state is read only when the owner configures `service:home` credentials. |
 
-HOME never starts, stops or executes modules; module pages show the manual start command as guidance.
+The HOME UI/API never starts, stops or executes modules; module pages show the manual start command as guidance. The separate `devmoter` orchestrator can install and control the systemd user units listed above.
 
 ## Integration QA and target topology
 
@@ -194,6 +198,6 @@ The integration CI workflow runs HOME/contract/QA checks on x86_64 and ARM64 run
 
 ## Not implemented yet
 
-Per-user authorization beyond the current owner sign-in model, project / AI-session / agent-task history, most quick actions (shown disabled as "Planned"), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from HOME. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
+Per-user authorization beyond the current owner sign-in model, stable cross-module project / AI-session / agent-task references, most quick actions (shown disabled as "Planned"), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from the HOME UI. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
 
 See `docs/integration-phase-0.md` for the source import process.

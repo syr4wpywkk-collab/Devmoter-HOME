@@ -9,7 +9,7 @@ import { parseSystemctlShow } from "../src/systemd.ts";
 const config = loadRuntimeConfig({ envFile: "/missing", processEnv: {}, exists: () => false, readFile: () => "" });
 
 test("runtime start order matches the shared dependency graph with Hermes inserted before Agent", () => {
-  const shared = dependencyOrder(catalogModules).filter((id) => ["security-agent", "base", "fast", "devagent"].includes(id));
+  const shared = dependencyOrder(catalogModules).filter((id) => ["security-agent", "base", "fast", "devagent", "wrapper"].includes(id));
   const runtime = START_ORDER.filter((id) => id !== "hermes" && id !== "home");
   assert.deepEqual(runtime, shared);
   assert.ok(START_ORDER.indexOf("hermes") < START_ORDER.indexOf("devagent"));
@@ -20,7 +20,8 @@ test("selection expands agent and stop uses reverse dependency order", () => {
   const selection = selectServices(["agent", "fast"], config);
   assert.deepEqual(selection.services.map((service) => service.id), ["fast", "hermes", "devagent"]);
   assert.deepEqual(orderForAction(selection.services, "stop").map((service) => service.id), ["devagent", "hermes", "fast"]);
-  assert.deepEqual(selectServices(["modules"], config).services.map((service) => service.id), ["base", "fast", "hermes", "devagent"]);
+  assert.deepEqual(selectServices(["modules"], config).services.map((service) => service.id), ["base", "fast", "hermes", "devagent", "wrapper"]);
+  assert.deepEqual(selectServices(["wrapper"], config).services.map((service) => service.id), ["wrapper"]);
   assert.equal(enabledServices(config).at(-1)?.id, "home");
 });
 

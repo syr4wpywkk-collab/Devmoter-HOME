@@ -26,7 +26,7 @@
     },
     "summary": {
       "endpoint": "/api/home/summary",
-      "auth": "agent-session",
+      "auth": "module-session",
       "fields": [
         "state",
         "engine",

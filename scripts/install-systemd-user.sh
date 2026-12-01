@@ -6,10 +6,11 @@
 #   (no args)  write the units when they changed and run daemon-reload
 #   --check    report installed / missing / outdated / custom, change nothing
 #   --print    print the rendered units, change nothing
-# DEVMOTER_HOME_MODULES (space/comma list of fast, base, agent; default none) adds
+# DEVMOTER_HOME_MODULES (space/comma list of fast, base, agent, wrapper; default none when this
+# installer is run directly, while devmoter passes its documented default) adds
 # devmoter-home-fast.service (8787), devmoter-home-base.service (8796),
-# devmoter-home-hermes.service (8642) + devmoter-home-agent.service (8650) and points
-# HOME's DEVMOTER_HOME_*_URL at them.
+# devmoter-home-hermes.service (8642) + devmoter-home-agent.service (8650),
+# devmoter-home-wrapper.service (8791) and points HOME's DEVMOTER_HOME_*_URL at them.
 # DEVMOTER_HOME_PORT (default 8788), DEVMOTER_SECURITY_PORT (default 8795),
 # DEVMOTER_SECURITY_BIN_DIR and DEVMOTER_HOME_NODE (default: node on PATH) are
 # read at install time. Per-machine settings go in the env file
@@ -70,18 +71,19 @@ FAST_PORT="$(setting DEVMOTER_FAST_PORT 8787)"
 BASE_PORT="$(setting DEVMOTER_BASE_PORT 8796)"
 AGENT_PORT="$(setting DEVMOTER_AGENT_PORT 8650)"
 HERMES_PORT="$(setting DEVMOTER_HERMES_PORT 8642)"
+WRAPPER_PORT="$(setting DEVMOTER_WRAPPER_PORT 8791)"
 OPENCODE_PORT="$(setting OPENCODE_PORT 49374)"
 for pair in "DEVMOTER_HOME_PORT=$PORT" "DEVMOTER_SECURITY_PORT=$SECURITY_PORT" "DEVMOTER_FAST_PORT=$FAST_PORT" \
             "DEVMOTER_BASE_PORT=$BASE_PORT" "DEVMOTER_AGENT_PORT=$AGENT_PORT" "DEVMOTER_HERMES_PORT=$HERMES_PORT" \
-            "OPENCODE_PORT=$OPENCODE_PORT"; do
+            "DEVMOTER_WRAPPER_PORT=$WRAPPER_PORT" "OPENCODE_PORT=$OPENCODE_PORT"; do
   value="${pair#*=}"
   if ! [[ "$value" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$value" -gt 65535 ]; then
     echo "$pair is not a valid TCP port." >&2
     exit 1
   fi
 done
-if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT_PORT" "$HERMES_PORT" "$OPENCODE_PORT" | sort -u | wc -l)" -ne 7 ]; then
-  echo "DEVMOTER_HOME_PORT and DEVMOTER_SECURITY_PORT must differ from each other and from the module ports ($PORT, $SECURITY_PORT, $FAST_PORT, $BASE_PORT, $AGENT_PORT, $HERMES_PORT, $OPENCODE_PORT)." >&2
+if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT_PORT" "$HERMES_PORT" "$WRAPPER_PORT" "$OPENCODE_PORT" | sort -u | wc -l)" -ne 8 ]; then
+  echo "DEVMOTER_HOME_PORT and DEVMOTER_SECURITY_PORT must differ from each other and from the module ports ($PORT, $SECURITY_PORT, $FAST_PORT, $BASE_PORT, $AGENT_PORT, $HERMES_PORT, $WRAPPER_PORT, $OPENCODE_PORT)." >&2
   exit 1
 fi
 MODULES=()
@@ -90,8 +92,8 @@ if [ "$DEVMOTER_HOME_MODULES" = "none" ]; then DEVMOTER_HOME_MODULES=""; fi
 DEVMOTER_HOME_MODULES="${DEVMOTER_HOME_MODULES//,/ }"
 for module in ${DEVMOTER_HOME_MODULES:-}; do
   case "$module" in
-    fast|base|agent) MODULES+=("$module") ;;
-    *) echo "DEVMOTER_HOME_MODULES: unknown module $module (fast, base, agent)." >&2; exit 1 ;;
+    fast|base|agent|wrapper) MODULES+=("$module") ;;
+    *) echo "DEVMOTER_HOME_MODULES: unknown module $module (fast, base, agent, wrapper)." >&2; exit 1 ;;
   esac
 done
 has_module() { local m; for m in "${MODULES[@]}"; do [ "$m" = "$1" ] && return 0; done; return 1; }
@@ -119,16 +121,18 @@ render() {
     if has_module fast; then urls+="Environment=DEVMOTER_HOME_FAST_URL=http://127.0.0.1:$FAST_PORT\n"; fi
     if has_module base; then urls+="Environment=DEVMOTER_HOME_BASE_URL=http://127.0.0.1:$BASE_PORT\n"; fi
     if has_module agent; then urls+="Environment=DEVMOTER_HOME_AGENT_URL=http://127.0.0.1:$AGENT_PORT\n"; fi
+    if has_module wrapper; then urls+="Environment=DEVMOTER_HOME_WRAPPER_URL=http://127.0.0.1:$WRAPPER_PORT\n"; fi
   fi
   printf '%s\n' "$BANNER"
   sed -e "s#@WORKDIR@#$REPO#g" -e "s#@PORT@#$PORT#g" -e "s#@NODE@#$NODE#g" -e "s#@ENVFILE@#$ENV_FILE#g" \
       -e "s#@NODEDIR@#${NODE%/*}#g" -e "s#@CONFIGDIR@#$ENV_DIR#g" -e "s#@BASE_CONFIG@#$ENV_DIR/base.config.json#g" \
       -e "s#@SECURITY_TOKEN@#$SECURITY_TOKEN#g" -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
-      -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
+      -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@WRAPPER_PORT@#$WRAPPER_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
       -e "s#@HOME_AFTER@#$HOME_AFTER#g" -e "s#@HOME_WANTS@#$HOME_WANTS#g" \
       -e "s#@FAST_AFTER@#$FAST_AFTER#g" -e "s#@FAST_WANTS@#$FAST_WANTS#g" \
       -e "s#@BASE_AFTER@#$BASE_AFTER#g" -e "s#@BASE_WANTS@#$BASE_WANTS#g" \
       -e "s#@AGENT_AFTER@#$AGENT_AFTER#g" -e "s#@AGENT_WANTS@#$AGENT_WANTS#g" \
+      -e "s#@WRAPPER_AFTER@#$WRAPPER_AFTER#g" -e "s#@WRAPPER_WANTS@#$WRAPPER_WANTS#g" \
       -e "s#@SECURITY_PORT@#$SECURITY_PORT#g" -e "s#@SECURITY_BIN@#$SECURITY_BIN#g" "$REPO/systemd/$1.in" |
     awk -v urls="$urls" '{ print } /^Environment=DEVMOTER_HOME_SECURITY_URL=/ && urls != "" { printf "%s", urls }' | sed 's/[[:space:]]*$//'
 }
@@ -139,20 +143,22 @@ if [ -x "$SECURITY_BIN" ]; then UNITS=(devmoter-security.service devmoter-home.s
 if has_module fast; then UNITS+=(devmoter-home-fast.service); fi
 if has_module base; then UNITS+=(devmoter-home-base.service); fi
 if has_module agent; then UNITS+=(devmoter-home-hermes.service devmoter-home-agent.service); fi
+if has_module wrapper; then UNITS+=(devmoter-home-wrapper.service); fi
 
 in_units() { local candidate; for candidate in "${UNITS[@]}"; do [ "$candidate" = "$1" ] && return 0; done; return 1; }
 
 # Ordering follows the shared dependency graph: Security Agent before BASE/FAST/Agent,
 # BASE before FAST, Hermes before the Agent control plane, and HOME last. These are
 # Wants/After relationships, not Requires: optional module failures must not stop HOME.
-HOME_AFTER="" HOME_WANTS="" FAST_AFTER="" FAST_WANTS="" BASE_AFTER="" BASE_WANTS="" AGENT_AFTER="" AGENT_WANTS=""
-for unit in devmoter-home-base.service devmoter-home-fast.service devmoter-home-hermes.service devmoter-home-agent.service; do
+HOME_AFTER="" HOME_WANTS="" FAST_AFTER="" FAST_WANTS="" BASE_AFTER="" BASE_WANTS="" AGENT_AFTER="" AGENT_WANTS="" WRAPPER_AFTER="" WRAPPER_WANTS=""
+for unit in devmoter-home-base.service devmoter-home-fast.service devmoter-home-hermes.service devmoter-home-agent.service devmoter-home-wrapper.service; do
   if in_units "$unit"; then HOME_AFTER+="$unit "; HOME_WANTS+="$unit "; fi
 done
 if in_units devmoter-security.service; then
   FAST_AFTER+="devmoter-security.service "; FAST_WANTS+="devmoter-security.service "
   BASE_AFTER+="devmoter-security.service "; BASE_WANTS+="devmoter-security.service "
   AGENT_AFTER+="devmoter-security.service "; AGENT_WANTS+="devmoter-security.service "
+  WRAPPER_AFTER+="devmoter-security.service "; WRAPPER_WANTS+="devmoter-security.service "
 fi
 if in_units devmoter-home-base.service; then
   FAST_AFTER+="devmoter-home-base.service "; FAST_WANTS+="devmoter-home-base.service "
@@ -161,6 +167,7 @@ HOME_AFTER="${HOME_AFTER% }" HOME_WANTS="${HOME_WANTS% }"
 FAST_AFTER="${FAST_AFTER% }" FAST_WANTS="${FAST_WANTS% }"
 BASE_AFTER="${BASE_AFTER% }" BASE_WANTS="${BASE_WANTS% }"
 AGENT_AFTER="${AGENT_AFTER% }" AGENT_WANTS="${AGENT_WANTS% }"
+WRAPPER_AFTER="${WRAPPER_AFTER% }" WRAPPER_WANTS="${WRAPPER_WANTS% }"
 
 if [ "$MODE" = "print" ]; then
   for unit in "${UNITS[@]}"; do
@@ -219,13 +226,17 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DevMoter HOME runtime settings (KEY=value per line, no shell expansion, no secrets)."
       echo "# Run devmoter after editing. Orchestration ports: DEVMOTER_HOME_PORT,"
       echo "# DEVMOTER_SECURITY_PORT, DEVMOTER_FAST_PORT, DEVMOTER_BASE_PORT,"
-      echo "# DEVMOTER_AGENT_PORT, DEVMOTER_HERMES_PORT, OPENCODE_PORT."
+      echo "# DEVMOTER_AGENT_PORT, DEVMOTER_HERMES_PORT, DEVMOTER_WRAPPER_PORT, OPENCODE_PORT."
       echo "# DEVMOTER_HOME_PORT=$PORT"
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
+      echo "# DEVMOTER_HOME_WRAPPER_URL=http://127.0.0.1:8791"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
+      echo "# Service-to-service integration reads (paths only, never token values):"
+      echo "# DEVMOTER_HOME_SERVICE_TOKEN_FILE=$ENV_DIR/service-home-token"
+      echo "# DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$ENV_DIR/service-wrapper-token"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
-      echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
-      echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
+      echo "# Modules devmoter also starts (default: fast,base,agent,wrapper; none: DEVMOTER_HOME_MODULES=none):"
+      echo "# DEVMOTER_HOME_MODULES=fast,base,agent,wrapper"
       echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
       echo "# DEVMOTER_HOME_AUTH=required"
       echo "# Tailscale Serve: allowing this name lets every device on the tailnet reach HOME;"
