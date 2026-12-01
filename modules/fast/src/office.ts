@@ -1536,14 +1536,55 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
   });
 
   // ------------------------------------------------------------- shell ---
-  const createNewDocument = () =>
+  const createNewDocument = (format: OfficeFormat) =>
     void task(async () => {
       if (!(await settle())) return;
-      showDoc(await api<Doc>("/api/office/documents", "POST", { blank: true, name: t("office.untitledDocx") }));
+      const extension = format === "excel" ? "xlsx" : format;
+      const name = `${t("office.untitledDocx").replace(/\.docx$/i, "")}.${extension}`;
+      showDoc(await api<Doc>("/api/office/documents", "POST", { blank: true, name }));
+      if (formatFilter && formatFilter !== format) {
+        formatFilter = "";
+        get<HTMLSelectElement>("[data-format-filter]").value = "";
+      }
       setPane("editor");
       await library();
-      editor.focus();
+      if (format === "docx") editor.focus();
     });
+  const newPicker = document.createElement("dialog");
+  newPicker.id = "office-new-format";
+  newPicker.dataset.newFormatPicker = "";
+  newPicker.setAttribute("aria-label", t("office.aiFormatLabel"));
+  const pickerForm = document.createElement("form");
+  const formatLabel = node("label", t("office.aiFormatLabel"));
+  const formatSelect = document.createElement("select");
+  formatSelect.dataset.blankFormat = "";
+  for (const format of ["docx", "pptx", "pdf", "excel"] as const) {
+    const option = document.createElement("option");
+    option.value = format;
+    option.textContent = t(`office.format.${format}`);
+    formatSelect.append(option);
+  }
+  formatLabel.append(formatSelect);
+  const create = node("button", t("office.createNew"), "office-primary") as HTMLButtonElement;
+  create.type = "submit";
+  create.dataset.blankCreate = "";
+  const cancel = button(t("common.cancel"), () => newPicker.close());
+  cancel.dataset.blankCancel = "";
+  pickerForm.append(formatLabel, create, cancel);
+  pickerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const format = formatSelect.value as OfficeFormat;
+    if (busy || !(["docx", "pptx", "pdf", "excel"] as const).includes(format)) return;
+    newPicker.close();
+    createNewDocument(format);
+  });
+  newPicker.append(pickerForm);
+  root.append(newPicker);
+  const openNewPicker = () => {
+    if (busy || newPicker.open) return;
+    formatSelect.value = "docx";
+    newPicker.showModal();
+  };
   const openDocxPicker = () => get<HTMLInputElement>("[data-upload]").click();
   get<HTMLSelectElement>("[data-format-filter]").addEventListener("change", (e) => {
     formatFilter = (e.target as HTMLSelectElement).value as OfficeFormat | "";
@@ -1562,8 +1603,12 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     controls();
     get<HTMLTextAreaElement>("[data-goal]").focus();
   });
-  get("[data-new]").addEventListener("click", createNewDocument);
-  get("[data-empty-new]").addEventListener("click", createNewDocument);
+  for (const selector of ["[data-new]", "[data-empty-new]"]) {
+    const trigger = get<HTMLButtonElement>(selector);
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", newPicker.id);
+    trigger.addEventListener("click", openNewPicker);
+  }
   get<HTMLInputElement>("[data-upload]").addEventListener("change", (e) =>
     void task(async () => {
       const input = e.target as HTMLInputElement;
@@ -1590,6 +1635,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     else void save();
   });
   root.addEventListener("close", () => {
+    if (newPicker.open) newPicker.close();
     pollGeneration++;
     if (poll) window.clearTimeout(poll);
     poll = undefined;

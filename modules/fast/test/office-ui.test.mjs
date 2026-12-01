@@ -17,6 +17,7 @@ import { readFile } from "node:fs/promises";
 import ts from "typescript-legacy";
 import { JSDOM } from "jsdom";
 import * as apiModelLabelModule from "../src/api-model-label.mjs";
+import * as homeMountPaths from "../src/home-mount-paths.mjs";
 
 const compile = async (path) =>
   ts.transpileModule(await readFile(new URL(path, import.meta.url), "utf8"), {
@@ -34,7 +35,7 @@ function mount(t, fetch, initialStorage = {}) {
   w.exports = {};
   w.eval(editorJs);
   const editorModule = w.exports;
-  w.require = (name) => (name === "./api-model-label.mjs" ? apiModelLabelModule : name === "./office-editor" ? editorModule : name === "./i18n" ? jaI18n : {});
+  w.require = (name) => (name === "./home-mount-paths.mjs" ? homeMountPaths : name === "./api-model-label.mjs" ? apiModelLabelModule : name === "./office-editor" ? editorModule : name === "./i18n" ? jaI18n : {});
   w.exports = {};
   w.fetch = fetch;
   w.confirm = () => true;
@@ -397,6 +398,9 @@ test("Office zero-document empty state shows icon and CTAs, hides history and AI
 
   // Primary CTA creates the first document via the same path as 新規 and transitions all regions.
   newCta.click();
+  assert.equal(q("[data-new-format-picker]").open, true);
+  assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+  q("[data-new-format-picker] form").dispatchEvent(new w.Event("submit", { cancelable: true }));
   await tick();
   assert.ok(calls.some((c) => c.method === "POST" && c.path === "/api/office/documents" && c.body?.blank === true));
   assert.equal(empty.hidden, true);
@@ -570,4 +574,47 @@ test("Office AI selector changes take effect on subsequent requests, persist acr
   assert.deepEqual([...dom2.window.document.querySelector("[data-provider]").options].map((o) => o.value), ["gemini", "anthropic"]);
   assert.equal(dom2.window.document.querySelector("[data-provider]").value, "gemini");
   assert.equal(dom2.window.document.querySelector("[data-model]").value, "models/gemini-2.5-pro");
+});
+
+test("Office New selects all four local formats; cancel does not create a file", async (t) => {
+  for (const [format, ext] of [["docx", "docx"], ["pptx", "pptx"], ["pdf", "pdf"], ["excel", "xlsx"]]) {
+    await t.test(format, async (t) => {
+      const calls = [];
+      const dom = mount(t, async (path, options = {}) => {
+        const body = options.body ? JSON.parse(options.body) : undefined;
+        calls.push({ path, method: options.method || "GET", body });
+        if (path.endsWith("/context")) return response({ projects: [], providers: [] });
+        if (path === "/api/office/documents" && options.method === "POST") {
+          // This is a UI transport test. The separate store/HTTP tests verify
+          // the genuine document projection and bytes for each format.
+          return response({ ...doc, name: body.name });
+        }
+        if (path === "/api/office/documents") return response([]);
+        return response(doc);
+      });
+      const w = dom.window;
+      const q = (s) => w.document.querySelector(s);
+      w.exports.openOffice();
+      await tick();
+      q("[data-new]").click();
+      const picker = q("[data-new-format-picker]");
+      const select = q("[data-blank-format]");
+      assert.equal(picker.open, true);
+      assert.deepEqual([...select.options].map((o) => o.value), ["docx", "pptx", "pdf", "excel"]);
+      select.value = format;
+      q("[data-blank-cancel]").click();
+      assert.equal(picker.open, false);
+      assert.equal(calls.filter((c) => c.method === "POST").length, 0);
+      q("[data-new]").click();
+      select.value = format;
+      picker.querySelector("form").dispatchEvent(new w.Event("submit", { cancelable: true }));
+      await tick();
+      assert.equal(picker.open, false);
+      const posts = calls.filter((c) => c.method === "POST");
+      assert.equal(posts.length, 1);
+      assert.equal(posts[0].path, "/api/office/documents");
+      assert.equal(posts[0].body.blank, true);
+      assert.equal(posts[0].body.name, `無題の文書.${ext}`);
+    });
+  }
 });

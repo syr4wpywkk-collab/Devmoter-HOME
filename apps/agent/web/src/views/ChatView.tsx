@@ -79,6 +79,9 @@ export function ChatView({ status }: { status: Status | null }) {
   const [mode, setMode] = useState<ModeId>(status?.settings.defaultMode ?? 'chat');
   const modeTouched = useRef(!!status);
   const openGeneration = useRef(0);
+  const runGeneration = useRef(0);
+  const listGeneration = useRef(0);
+  const [opening, setOpening] = useState(false);
   const defaultMode = status?.settings.defaultMode;
   useEffect(() => {
     // Status arrives after mount; apply the saved default once unless the user already picked a mode.
@@ -104,12 +107,19 @@ export function ChatView({ status }: { status: Status | null }) {
   const messagesRef = useRef<HTMLDivElement>(null);
   const followerRef = useRef<ReturnType<typeof createTranscriptFollower> | null>(null);
   if (!followerRef.current) followerRef.current = createTranscriptFollower();
-  const activeRef = useRef(activeId);
-  activeRef.current = activeId;
+  const queryRef = useRef(query);
+  queryRef.current = query;
 
-  const loadSessions = useCallback((q = query) => {
-    api.sessions(q || undefined).then(setSessions).catch((e: Error) => setError(e.message));
-  }, [query]);
+  const loadSessions = useCallback((q = queryRef.current) => {
+    const request = ++listGeneration.current;
+    const view = openGeneration.current;
+    const current = () => request === listGeneration.current && q === queryRef.current;
+    api.sessions(q || undefined).then((items) => {
+      if (current()) setSessions(items);
+    }).catch((e: Error) => {
+      if (current() && view === openGeneration.current) setError(e.message);
+    });
+  }, []);
 
   useEffect(() => {
     api.modes().then(setModes).catch(() => {});
@@ -125,21 +135,30 @@ export function ChatView({ status }: { status: Status | null }) {
 
   const openSession = useCallback(async (id: string | null) => {
     const generation = ++openGeneration.current;
+    ++runGeneration.current;
     unsub.current?.();
+    unsub.current = null;
     followerRef.current?.pin();
     setLive(null);
+    setMessages([]);
+    setError(null);
+    setSending(false);
+    setSteering(false);
+    setOpening(id !== null);
     setActiveId(id);
     setListOpen(false);
     history.replaceState(null, '', id ? `#/chat/${encodeURIComponent(id)}` : '#/chat');
-    if (!id) return setMessages([]);
+    if (!id) return;
     try {
       const msgs = await api.messages(id);
       if (generation !== openGeneration.current) return;
       setMessages(msgs);
       const running = (await api.runs()).find((r) => r.sessionId === id && ['running', 'waiting_for_approval', 'stopping'].includes(r.status));
-      if (running && generation === openGeneration.current) attach(running.runId, id);
+      if (running && generation === openGeneration.current) attach(running.runId, id, generation);
     } catch (e) {
       if (generation === openGeneration.current) setError((e as Error).message);
+    } finally {
+      if (generation === openGeneration.current) setOpening(false);
     }
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
@@ -148,7 +167,13 @@ export function ChatView({ status }: { status: Status | null }) {
     if (activeId) void openSession(activeId);
   // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
-  useEffect(() => () => unsub.current?.(), []);
+  useEffect(() => () => {
+    ++openGeneration.current;
+    ++runGeneration.current;
+    ++listGeneration.current;
+    unsub.current?.();
+    unsub.current = null;
+  }, []);
   useEffect(() => {
     const box = messagesRef.current;
     const follower = followerRef.current;
@@ -162,19 +187,28 @@ export function ChatView({ status }: { status: Status | null }) {
     if (box) followerRef.current?.reconcile(box);
   }, [messages, live?.text, live?.items.length]);
 
-  const attach = (runId: string, sessionId: string) => {
+  const attach = (runId: string, sessionId: string, generation: number) => {
+    if (generation !== openGeneration.current) return;
+    const runEpoch = ++runGeneration.current;
+    const current = () => generation === openGeneration.current && runEpoch === runGeneration.current;
     unsub.current?.();
     setLive({ runId, status: 'running', text: '', items: [], inputTokens: 0, outputTokens: 0 });
     unsub.current = subscribeRun(
       runId,
-      (e) => setLive((r) => (r && r.runId === runId ? reduce(r, e) : r)),
+      (e) => {
+        if (!current()) return;
+        setLive((r) => (current() && r && r.runId === runId ? reduce(r, e) : r));
+      },
       () => {
-        if (activeRef.current !== sessionId) return;
+        if (!current()) return;
         api.messages(sessionId).then((m) => {
-          if (activeRef.current !== sessionId) return;
+          if (!current()) return;
           setMessages(m);
-          setLive((r) => (r && r.runId === runId && (r.items.length > 0 || r.status !== 'completed') ? { ...r, text: '' } : null));
-        }).catch(() => setLive((r) => (r && r.runId === runId && ACTIVE.has(r.status) ? { ...r, status: 'failed' } : r)));
+          setLive((r) => !current() || !r || r.runId !== runId ? r :
+            (r.items.length > 0 || r.status !== 'completed' ? { ...r, text: '' } : null));
+        }).catch(() => {
+          if (current()) setLive((r) => (current() && r && r.runId === runId && ACTIVE.has(r.status) ? { ...r, status: 'failed' } : r));
+        });
         loadSessions();
       },
     );
@@ -187,7 +221,12 @@ export function ChatView({ status }: { status: Status | null }) {
 
   const send = async (text = draft) => {
     const input = text.trim();
-    if (!input || busy || externalBlocked) return;
+    if (!input || busy || opening || externalBlocked) return;
+    const generation = openGeneration.current;
+    const current = () => generation === openGeneration.current;
+    ++runGeneration.current;
+    unsub.current?.();
+    unsub.current = null;
     setError(null);
     const localId = `local-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
     setSending(true);
@@ -195,6 +234,7 @@ export function ChatView({ status }: { status: Status | null }) {
       let sessionId = activeId;
       if (!sessionId) {
         const s = await api.createSession();
+        if (!current()) return;
         sessionId = s.id;
         setActiveId(s.id);
         history.replaceState(null, '', `#/chat/${encodeURIComponent(s.id)}`);
@@ -208,35 +248,49 @@ export function ChatView({ status }: { status: Status | null }) {
         ...(effort && selectedModel?.reasoning ? { reasoningEffort: effort } : {}),
         idempotencyKey: localId,
       });
-      attach(run.runId, sessionId);
+      if (!current()) return;
+      attach(run.runId, sessionId, generation);
       loadSessions();
     } catch (e) {
+      if (!current()) return;
       setMessages((m) => m.filter((x) => x.id !== localId));
       setDraft(input);
       setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
     } finally {
-      setSending(false);
+      if (current()) setSending(false);
     }
   };
 
   const steer = async () => {
     const input = draft.trim();
-    if (!live || !input || steering) return;
+    if (!live || !ACTIVE.has(live.status) || !input || steering) return;
+    const generation = openGeneration.current;
+    const runEpoch = runGeneration.current;
+    const current = () => generation === openGeneration.current && runEpoch === runGeneration.current;
     setSteering(true);
     setError(null);
     try {
       followerRef.current?.pin();
       await api.steer(live.runId, input);
-      setDraft('');
+      if (current()) setDraft('');
     } catch (e) {
-      setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
+      if (current()) setError(e instanceof ApiError ? `${e.code}: ${e.message}` : (e as Error).message);
     } finally {
-      setSteering(false);
+      if (current()) setSteering(false);
     }
   };
 
   const stop = () => {
-    if (live && busy) void api.stop(live.runId).then(() => setLive((r) => (r ? { ...r, status: 'stopping' } : r)));
+    if (!live || !ACTIVE.has(live.status)) return;
+    const generation = openGeneration.current;
+    const runEpoch = runGeneration.current;
+    const runId = live.runId;
+    const current = () => generation === openGeneration.current && runEpoch === runGeneration.current;
+    void api.stop(runId).then(() => {
+      if (current()) setLive((r) => (current() && r?.runId === runId && ACTIVE.has(r.status) ? { ...r, status: 'stopping' } : r));
+    }).catch((e: Error) => {
+      if (current()) setError(e.message);
+    });
   };
 
   useEffect(() => {
@@ -279,15 +333,25 @@ export function ChatView({ status }: { status: Status | null }) {
   };
   const remove = async () => {
     if (!active || !confirm(t('chat.deleteConfirm'))) return;
-    await api.remove(active.id);
-    await openSession(null);
-    loadSessions();
+    const generation = openGeneration.current;
+    try {
+      await api.remove(active.id);
+      if (generation === openGeneration.current) await openSession(null);
+      loadSessions();
+    } catch (e) {
+      if (generation === openGeneration.current) setError((e as Error).message);
+    }
   };
   const fork = async () => {
     if (!activeId) return;
-    const s = await api.fork(activeId);
-    loadSessions();
-    await openSession(s.id);
+    const generation = openGeneration.current;
+    try {
+      const s = await api.fork(activeId);
+      if (generation === openGeneration.current) await openSession(s.id);
+      loadSessions();
+    } catch (e) {
+      if (generation === openGeneration.current) setError((e as Error).message);
+    }
   };
 
   const statusKey = live ? ({ running: 'run.running', waiting: 'run.waiting', stopping: 'run.stopping', completed: 'run.completed', failed: 'run.failed', cancelled: 'run.cancelled' } as const)[live.status] : null;
@@ -325,7 +389,8 @@ export function ChatView({ status }: { status: Status | null }) {
           {active && <button className="btn ghost sm danger" onClick={() => void remove()}>{t('chat.delete')}</button>}
         </div>
         <div className="messages" aria-live="polite" ref={messagesRef}>
-          {messages.length === 0 && !live && <p className="empty">{t('chat.empty')}</p>}
+          {opening && <p className="empty" role="status">{t('common.loading')}</p>}
+          {!opening && messages.length === 0 && !live && <p className="empty">{t('chat.empty')}</p>}
           {messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => (
             <article key={m.id} className={`msg ${m.role}`}>
               {m.role === 'assistant' ? <Markdown text={m.content} /> : <p className="plain">{m.content}</p>}
@@ -388,7 +453,7 @@ export function ChatView({ status }: { status: Status | null }) {
                 <button className="btn danger" onClick={stop} title="Esc">{t('chat.stop')}</button>
               </>
             ) : (
-              <button className="btn primary" onClick={() => void send()} disabled={!draft.trim() || externalBlocked}>{t('chat.send')}</button>
+              <button className="btn primary" onClick={() => void send()} disabled={opening || !draft.trim() || externalBlocked}>{t('chat.send')}</button>
             )}
           </div>
         </div>
