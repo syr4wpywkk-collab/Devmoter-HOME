@@ -11,7 +11,7 @@ const NOFOLLOW = fsConstants.O_NOFOLLOW || 0;
  * to open (ELOOP) instead of being followed.
  */
 export async function withOpenFile(path, { noFollow = false } = {}, use) {
-  const handle = await open(path, fsConstants.O_RDONLY | (noFollow ? NOFOLLOW : 0));
+  const handle = await open(path, fsConstants.O_RDONLY | fsConstants.O_NONBLOCK | (noFollow ? NOFOLLOW : 0));
   try {
     const info = await handle.stat();
     return await use(handle, info);
