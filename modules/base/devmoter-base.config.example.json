@@ -6,5 +6,6 @@
     { "name": "analytics", "engine": "duckdb", "file": "data/analytics.duckdb" }
   ],
   "auth": { "keysFile": "data/api-keys.json" },
-  "audit": { "file": "data/audit.log" }
+  "audit": { "file": "data/audit.log" },
+  "data": { "file": "data/shared.sqlite", "backupDir": "data/backups" }
 }

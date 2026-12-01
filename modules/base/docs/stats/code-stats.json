@@ -2,32 +2,32 @@
   "schemaVersion": 1,
   "summary": {
     "own": {
-      "files": 31,
-      "lines": 4409,
-      "blank": 384,
-      "comment": 546,
-      "code": 3479
+      "files": 36,
+      "lines": 5954,
+      "blank": 525,
+      "comment": 605,
+      "code": 4824
     },
     "tests": {
-      "files": 23,
-      "lines": 3499,
-      "blank": 360,
-      "comment": 50,
-      "code": 3089
+      "files": 28,
+      "lines": 4004,
+      "blank": 413,
+      "comment": 52,
+      "code": 3539
     },
     "docs": {
-      "files": 7,
-      "lines": 625,
-      "blank": 150,
+      "files": 8,
+      "lines": 707,
+      "blank": 171,
       "comment": 0,
-      "code": 475
+      "code": 536
     },
     "config": {
-      "files": 10,
-      "lines": 240,
+      "files": 11,
+      "lines": 353,
       "blank": 8,
       "comment": 4,
-      "code": 228
+      "code": 341
     },
     "vendored": {
       "files": 30721,
@@ -37,29 +37,29 @@
       "code": 7662981
     },
     "total": {
-      "files": 30792,
-      "lines": 9883121,
-      "blank": 1124857,
-      "comment": 1088012,
-      "code": 7670252
+      "files": 30804,
+      "lines": 9885366,
+      "blank": 1125072,
+      "comment": 1088073,
+      "code": 7672221
     }
   },
   "categories": {
     "own": {
       "total": {
-        "files": 31,
-        "lines": 4409,
-        "blank": 384,
-        "comment": 546,
-        "code": 3479
+        "files": 36,
+        "lines": 5954,
+        "blank": 525,
+        "comment": 605,
+        "code": 4824
       },
       "languages": {
         "TypeScript": {
-          "files": 25,
-          "lines": 4223,
-          "blank": 373,
-          "comment": 505,
-          "code": 3345
+          "files": 30,
+          "lines": 5768,
+          "blank": 514,
+          "comment": 564,
+          "code": 4690
         },
         "Shell": {
           "files": 5,
@@ -79,55 +79,55 @@
     },
     "tests": {
       "total": {
-        "files": 23,
-        "lines": 3499,
-        "blank": 360,
-        "comment": 50,
-        "code": 3089
+        "files": 28,
+        "lines": 4004,
+        "blank": 413,
+        "comment": 52,
+        "code": 3539
       },
       "languages": {
         "TypeScript": {
-          "files": 23,
-          "lines": 3499,
-          "blank": 360,
-          "comment": 50,
-          "code": 3089
+          "files": 28,
+          "lines": 4004,
+          "blank": 413,
+          "comment": 52,
+          "code": 3539
         }
       }
     },
     "docs": {
       "total": {
-        "files": 7,
-        "lines": 625,
-        "blank": 150,
+        "files": 8,
+        "lines": 707,
+        "blank": 171,
         "comment": 0,
-        "code": 475
+        "code": 536
       },
       "languages": {
         "Markdown": {
-          "files": 7,
-          "lines": 625,
-          "blank": 150,
+          "files": 8,
+          "lines": 707,
+          "blank": 171,
           "comment": 0,
-          "code": 475
+          "code": 536
         }
       }
     },
     "config": {
       "total": {
-        "files": 10,
-        "lines": 240,
+        "files": 11,
+        "lines": 353,
         "blank": 8,
         "comment": 4,
-        "code": 228
+        "code": 341
       },
       "languages": {
         "JSON": {
-          "files": 4,
-          "lines": 116,
+          "files": 5,
+          "lines": 229,
           "blank": 0,
           "comment": 0,
-          "code": 116
+          "code": 229
         },
         "YAML": {
           "files": 3,

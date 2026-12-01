@@ -20,7 +20,8 @@
     "stats:check": "node scripts/stats/code-stats.ts --check",
     "build:engines": "node scripts/build/build.ts",
     "build:engines:container": "scripts/build/container.sh",
-    "check": "npm run typecheck && npm test && npm run deps:check && npm run upstream:verify && npm run stats:check"
+    "check": "npm run typecheck && npm test && npm run deps:check && npm run upstream:verify && npm run stats:check",
+    "data": "node src/cli/data.ts"
   },
   "devDependencies": {
     "@types/node": "26.6.6",
