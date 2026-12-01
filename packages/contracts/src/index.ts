@@ -5,8 +5,10 @@
 export type Locale = "ja" | "en";
 export type LocalizedText = Readonly<Record<Locale, string>>;
 
-export const MODULE_STATES = ["running", "stopped", "unavailable", "error", "not-integrated"] as const;
-export type ModuleState = (typeof MODULE_STATES)[number];
+import type { ModuleState, ModuleStateReason } from "./integration/module-state.ts";
+
+export { MODULE_STATES, MODULE_STATE_REASONS } from "./integration/module-state.ts";
+export type { ModuleState, ModuleStateReason } from "./integration/module-state.ts";
 
 /** How a module exists inside HOME today. */
 export type ModuleKind =
@@ -30,21 +32,6 @@ export type NavSection =
   | "settings";
 
 export type ModuleId = string;
-
-/** Why a module has the state it has. Codes, never free text from upstream. */
-export type ModuleStateReason =
-  | "healthy"
-  | "auth-required"
-  | "endpoint-not-configured"
-  | "endpoint-rejected"
-  | "connection-refused"
-  | "timeout"
-  | "health-slow"
-  | "bad-response"
-  | "probe-failed"
-  | "no-runtime"
-  | "sources-only"
-  | "not-in-checkout";
 
 export interface ModuleStatusReport {
   id: ModuleId;
@@ -484,3 +471,7 @@ export interface HomeLoginActivity {
   success: boolean;
   event: string;
 }
+
+// Integration-wide module contracts (identity, health, readiness,
+// capabilities, errors, events, API versions and dependency declarations).
+export * from "./integration/index.ts";

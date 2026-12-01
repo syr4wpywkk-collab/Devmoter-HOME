@@ -1,0 +1,55 @@
+{
+  "title": "DevMoter module event (CloudEvents 1.0 profile)",
+  "type": "object",
+  "required": [
+    "specversion",
+    "id",
+    "source",
+    "type",
+    "time",
+    "datacontenttype"
+  ],
+  "properties": {
+    "specversion": {
+      "const": "1.0"
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._:-]{1,128}$"
+    },
+    "source": {
+      "type": "string",
+      "pattern": "^/modules/[a-z][a-z0-9-]{1,31}(/[A-Za-z0-9._~-]{1,80}){0,4}$",
+      "allOf": [
+        {
+          "not": {
+            "pattern": "(^|/)\\.\\.?(/|$)"
+          }
+        }
+      ]
+    },
+    "type": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]*(\\.[a-z0-9-]+)*\\.v[1-9][0-9]*$",
+      "maxLength": 120
+    },
+    "time": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "subject": {
+      "type": "string",
+      "maxLength": 200
+    },
+    "datacontenttype": {
+      "const": "application/json"
+    },
+    "data": {
+      "description": "JSON data, maximum encoded size 64 KiB; core payloads and secret-field rejection are enforced by the reference validator"
+    }
+  },
+  "additionalProperties": true,
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devmoter.local/schemas/module-event.schema.json",
+  "$comment": "Forward-compatible wire schema: unknown properties are ignored by consumers; the TypeScript reference validators also enforce cross-field rules that JSON Schema cannot express here."
+}

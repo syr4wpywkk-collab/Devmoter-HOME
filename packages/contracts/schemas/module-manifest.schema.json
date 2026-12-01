@@ -1,0 +1,461 @@
+{
+  "title": "DevMoter module integration manifest",
+  "type": "object",
+  "required": [
+    "schemaVersion",
+    "id",
+    "name",
+    "version",
+    "kind",
+    "boundary",
+    "capabilities",
+    "dependencies"
+  ],
+  "properties": {
+    "schemaVersion": {
+      "const": 1
+    },
+    "id": {
+      "type": "string",
+      "pattern": "^[a-z][a-z0-9-]{1,31}$"
+    },
+    "name": {
+      "$ref": "#/$defs/localized"
+    },
+    "description": {
+      "$ref": "#/$defs/localized"
+    },
+    "version": {
+      "type": "string",
+      "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+    },
+    "kind": {
+      "enum": [
+        "service",
+        "library",
+        "sources-only"
+      ]
+    },
+    "boundary": {
+      "type": "object",
+      "required": [
+        "process",
+        "inbound",
+        "egress",
+        "authentication",
+        "secrets",
+        "telemetry"
+      ],
+      "properties": {
+        "process": {
+          "enum": [
+            "separate",
+            "embedded",
+            "library"
+          ]
+        },
+        "inbound": {
+          "enum": [
+            "none",
+            "loopback",
+            "private-network"
+          ]
+        },
+        "egress": {
+          "enum": [
+            "none",
+            "user-configured",
+            "required"
+          ]
+        },
+        "authentication": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "none",
+              "own-session",
+              "security-agent"
+            ]
+          }
+        },
+        "secrets": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "none",
+              "module-owned",
+              "security-agent-broker",
+              "environment"
+            ]
+          }
+        },
+        "telemetry": {
+          "const": "disabled"
+        }
+      },
+      "additionalProperties": true
+    },
+    "endpoints": {
+      "type": "object",
+      "properties": {
+        "health": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "readiness": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "capabilities": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "events": {
+          "$ref": "#/$defs/endpoint"
+        },
+        "summary": {
+          "$ref": "#/$defs/endpoint"
+        }
+      },
+      "additionalProperties": true
+    },
+    "api": {
+      "type": "array",
+      "maxItems": 10,
+      "items": {
+        "type": "object",
+        "required": [
+          "basePath",
+          "major",
+          "state"
+        ],
+        "properties": {
+          "basePath": {
+            "type": "string",
+            "pattern": "^/[^\\u0000-\\u0020\\u007f?#\\\\%]{0,239}$",
+            "allOf": [
+              {
+                "not": {
+                  "pattern": "^//"
+                }
+              },
+              {
+                "not": {
+                  "pattern": "(^|/)\\.\\.?(/|$)"
+                }
+              }
+            ]
+          },
+          "major": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 99
+          },
+          "state": {
+            "enum": [
+              "current",
+              "deprecated",
+              "retired"
+            ]
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "capabilities": {
+      "type": "array",
+      "maxItems": 200,
+      "items": {
+        "type": "object",
+        "required": [
+          "id",
+          "status"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{0,63}(\\.[a-z][a-z0-9-]{0,63})*$",
+            "maxLength": 80
+          },
+          "status": {
+            "enum": [
+              "available",
+              "not-integrated",
+              "planned"
+            ]
+          },
+          "version": {
+            "type": "string",
+            "pattern": "^(0|[1-9]\\d*)\\.(0|[1-9]\\d*)\\.(0|[1-9]\\d*)(?:-((?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*)(?:\\.(?:0|[1-9]\\d*|\\d*[A-Za-z-][0-9A-Za-z-]*))*))?(?:\\+([0-9A-Za-z-]+(?:\\.[0-9A-Za-z-]+)*))?$"
+          },
+          "label": {
+            "$ref": "#/$defs/localized"
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "dependencies": {
+      "type": "array",
+      "maxItems": 50,
+      "items": {
+        "type": "object",
+        "required": [
+          "module",
+          "version"
+        ],
+        "properties": {
+          "module": {
+            "type": "string",
+            "pattern": "^[a-z][a-z0-9-]{1,31}$"
+          },
+          "version": {
+            "type": "string",
+            "description": "*, exact, =, >=, ^ or ~ followed by a semantic version; exact grammar enforced by reference validator"
+          },
+          "optional": {
+            "type": "boolean"
+          },
+          "capabilities": {
+            "type": "array",
+            "maxItems": 20,
+            "uniqueItems": true,
+            "items": {
+              "type": "string",
+              "pattern": "^[a-z][a-z0-9-]{0,63}(\\.[a-z][a-z0-9-]{0,63})*$",
+              "maxLength": 80
+            }
+          },
+          "reason": {
+            "type": "string",
+            "maxLength": 200
+          }
+        },
+        "additionalProperties": true
+      }
+    },
+    "upstream": {
+      "type": "object",
+      "properties": {
+        "repository": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "license": {
+          "type": "string",
+          "maxLength": 300
+        },
+        "copyright": {
+          "type": "string",
+          "maxLength": 300
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "additionalProperties": true,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "const": "service"
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "required": [
+          "endpoints"
+        ],
+        "properties": {
+          "endpoints": {
+            "required": [
+              "health",
+              "readiness",
+              "capabilities"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "kind": {
+            "enum": [
+              "library",
+              "sources-only"
+            ]
+          }
+        },
+        "required": [
+          "kind"
+        ]
+      },
+      "then": {
+        "not": {
+          "anyOf": [
+            {
+              "required": [
+                "endpoints"
+              ]
+            },
+            {
+              "required": [
+                "api"
+              ]
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "localized": {
+      "type": "object",
+      "required": [
+        "ja",
+        "en"
+      ],
+      "properties": {
+        "ja": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        },
+        "en": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 300
+        }
+      },
+      "additionalProperties": true
+    },
+    "endpoint": {
+      "type": "object",
+      "required": [
+        "path",
+        "methods",
+        "auth"
+      ],
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/[^\\u0000-\\u0020\\u007f?#\\\\%]{0,239}$",
+          "allOf": [
+            {
+              "not": {
+                "pattern": "^//"
+              }
+            },
+            {
+              "not": {
+                "pattern": "(^|/)\\.\\.?(/|$)"
+              }
+            }
+          ]
+        },
+        "methods": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "GET",
+              "HEAD"
+            ]
+          }
+        },
+        "apiVersion": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 99
+        },
+        "auth": {
+          "type": "object",
+          "required": [
+            "scheme"
+          ],
+          "properties": {
+            "scheme": {
+              "enum": [
+                "none",
+                "owner-session",
+                "service-token",
+                "module-session"
+              ]
+            },
+            "authorization": {
+              "type": "object",
+              "required": [
+                "principal",
+                "action",
+                "resource"
+              ],
+              "properties": {
+                "principal": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[^\\s:\\u0000-\\u001f\\u007f]{1,128}$"
+                    }
+                  },
+                  "additionalProperties": true
+                },
+                "action": {
+                  "type": "string",
+                  "pattern": "^[a-z][a-z0-9_]{0,39}$"
+                },
+                "resource": {
+                  "type": "object",
+                  "required": [
+                    "kind",
+                    "id"
+                  ],
+                  "properties": {
+                    "kind": {
+                      "type": "string",
+                      "pattern": "^[a-z][a-z0-9_]{0,31}$"
+                    },
+                    "id": {
+                      "type": "string",
+                      "pattern": "^[^\\s:\\u0000-\\u001f\\u007f]{1,128}$"
+                    },
+                    "module": {
+                      "type": "string",
+                      "pattern": "^[^\\s:\\u0000-\\u001f\\u007f]{1,128}$"
+                    },
+                    "project": {
+                      "type": "string",
+                      "pattern": "^[^\\s:\\u0000-\\u001f\\u007f]{1,128}$"
+                    }
+                  },
+                  "additionalProperties": true
+                }
+              },
+              "additionalProperties": true
+            }
+          },
+          "additionalProperties": true
+        }
+      },
+      "additionalProperties": true
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://devmoter.local/schemas/module-manifest.schema.json",
+  "$comment": "Forward-compatible wire schema: unknown properties are ignored by consumers; the TypeScript reference validators also enforce cross-field rules that JSON Schema cannot express here."
+}
