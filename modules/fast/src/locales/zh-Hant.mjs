@@ -2058,6 +2058,7 @@ export const zhHant = {
   "qwen.chat.otherChatReplying": "另一個對話正在回覆",
   "qwen.chat.runningTool": "正在執行工具：{tool}",
   "qwen.chat.replying": "正在回覆",
+  "qwen.chat.stopping": "正在停止",
   "qwen.chat.statusWithSeconds": "{what} · {seconds} 秒",
   "qwen.chat.searchHistory": "搜尋聊天",
   "qwen.chat.noHistoryMatches": "沒有符合「{query}」的聊天。",

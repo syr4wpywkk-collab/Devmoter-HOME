@@ -2058,6 +2058,7 @@ export const ja = {
   "qwen.chat.otherChatReplying": "別のチャットが応答中",
   "qwen.chat.runningTool": "ツールを実行中: {tool}",
   "qwen.chat.replying": "応答中",
+  "qwen.chat.stopping": "停止処理中",
   "qwen.chat.statusWithSeconds": "{what} · {seconds}秒",
   "qwen.chat.searchHistory": "チャットを検索",
   "qwen.chat.noHistoryMatches": "「{query}」に一致するチャットはありません。",

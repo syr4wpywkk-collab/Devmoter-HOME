@@ -2058,6 +2058,7 @@ export const en = {
   "qwen.chat.otherChatReplying": "Another chat is replying",
   "qwen.chat.runningTool": "Running tool: {tool}",
   "qwen.chat.replying": "Replying",
+  "qwen.chat.stopping": "Stopping",
   "qwen.chat.statusWithSeconds": "{what} · {seconds}s",
   "qwen.chat.searchHistory": "Search chats",
   "qwen.chat.noHistoryMatches": "No chats match \"{query}\".",
