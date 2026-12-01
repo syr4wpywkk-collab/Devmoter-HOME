@@ -50,6 +50,9 @@ export declare class WasmWorkbook {
   /** Create a workbook containing a single `Sheet1`. */
   constructor();
 
+  /** Create an empty workbook for importing sheets in their original order. */
+  static empty(): WasmWorkbook;
+
   /** Add a sheet; throws on duplicate or invalid names. */
   addSheet(name: string): void;
 
@@ -78,6 +81,9 @@ export declare class WasmWorkbook {
    * Recalculates dirty cells first.
    */
   getValue(sheet: string, address: string): CellValue;
+
+  /** Read the last successful calculation snapshot without recalculation. */
+  getCalculatedValue(sheet: string, address: string): CellValue;
 
   /**
    * Evaluate a formula against the current sheet without storing it.

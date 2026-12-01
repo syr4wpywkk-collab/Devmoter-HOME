@@ -1,7 +1,9 @@
 import { PDFDocument } from "pdf-lib";
+import { assertPdfInput } from "./guard.js";
 
 /** Load an existing PDF; shared by all manipulation modules. */
 export async function loadPdf(data: Uint8Array): Promise<PDFDocument> {
+  assertPdfInput(data);
   return PDFDocument.load(data);
 }
 

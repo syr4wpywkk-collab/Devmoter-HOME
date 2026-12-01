@@ -11,6 +11,8 @@ import {
 } from "pdf-lib";
 import { getDocument } from "pdfjs-dist/legacy/build/pdf.mjs";
 import { loadPdf, savePdf } from "./internal/io.js";
+import { standardFontDataUrl } from "./extract.js";
+import { assertPdfInput } from "./internal/guard.js";
 
 /**
  * Self-contained CLI driver for the pdf package.
@@ -314,20 +316,30 @@ async function cmdExtractText(
   outPath: string,
 ): Promise<Record<string, unknown>> {
   const raw = await io.readFile(inPath);
+  assertPdfInput(new Uint8Array(raw));
   // pdfjs-dist rejects Node Buffers; hand it a plain Uint8Array.
-  const doc = await getDocument({ data: new Uint8Array(raw) }).promise;
+  const loadingTask = getDocument({
+    data: new Uint8Array(raw),
+    isEvalSupported: false,
+    standardFontDataUrl,
+    disableFontFace: true,
+  });
+  const doc = await loadingTask.promise;
   const pageTexts: string[] = [];
-  for (let p = 1; p <= doc.numPages; p++) {
-    const page = await doc.getPage(p);
-    const content = await page.getTextContent();
-    const text = content.items
-      .map((item) => ("str" in item ? item.str : ""))
-      .join(" ")
-      .replace(/\s+/g, " ")
-      .trim();
-    pageTexts.push(text);
+  try {
+    for (let p = 1; p <= doc.numPages; p++) {
+      const page = await doc.getPage(p);
+      const content = await page.getTextContent();
+      const text = content.items
+        .map((item) => ("str" in item ? item.str : ""))
+        .join(" ")
+        .replace(/\s+/g, " ")
+        .trim();
+      pageTexts.push(text);
+    }
+  } finally {
+    await loadingTask.destroy();
   }
-  await doc.destroy();
   const full = pageTexts.join("\n\n");
   await io.writeFile(outPath, full + "\n");
   return {

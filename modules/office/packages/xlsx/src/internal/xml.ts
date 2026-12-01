@@ -1,4 +1,5 @@
 import { XMLParser } from "fast-xml-parser";
+import { assertXmlWithinLimits } from "@devmoter/office-ooxml";
 
 /**
  * Shared XML parser for .xlsx parts.
@@ -20,6 +21,7 @@ const parser = new XMLParser({
 
 /** Parse an XML part into a plain JS object tree. */
 export function parseXml(xml: string): Record<string, unknown> {
+  assertXmlWithinLimits(xml);
   return parser.parse(xml) as Record<string, unknown>;
 }
 

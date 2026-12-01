@@ -111,11 +111,16 @@ fn cell_ids_a1(ids: &[CellId]) -> Vec<String> {
     ids.iter().map(CellId::to_a1).collect()
 }
 
-fn build_engine() -> CalcEngine {
+fn build_empty_engine() -> CalcEngine {
     let mut engine = CalcEngine::new();
     engine.set_registry(Box::new(calc_functions::default_registry()));
     engine.set_clock(platform_clock());
     install_platform_monotonic_clock(&mut engine);
+    engine
+}
+
+fn build_engine() -> CalcEngine {
+    let mut engine = build_empty_engine();
     engine
         .add_sheet("Sheet1")
         .expect("fresh engine accepts Sheet1");
@@ -185,6 +190,13 @@ impl WasmWorkbook {
     pub fn new() -> WasmWorkbook {
         WasmWorkbook {
             engine: build_engine(),
+        }
+    }
+
+    /// Create an empty workbook for importing an exact sheet topology.
+    pub fn empty() -> WasmWorkbook {
+        WasmWorkbook {
+            engine: build_empty_engine(),
         }
     }
 
@@ -260,6 +272,16 @@ impl WasmWorkbook {
     #[wasm_bindgen(js_name = getValue)]
     pub fn get_value(&mut self, sheet: &str, address: &str) -> Result<JsValue, JsError> {
         let v = self.engine.get_value(sheet, address).map_err(engine_err)?;
+        to_js(&value_to_cell(&v))
+    }
+
+    /// Read the last calculated snapshot without recalculating volatile cells.
+    #[wasm_bindgen(js_name = getCalculatedValue)]
+    pub fn get_calculated_value(&self, sheet: &str, address: &str) -> Result<JsValue, JsError> {
+        let v = self
+            .engine
+            .get_calculated_value(sheet, address)
+            .map_err(engine_err)?;
         to_js(&value_to_cell(&v))
     }
 
@@ -574,6 +596,22 @@ mod tests {
         assert_eq!(names, sorted);
         assert!(names.contains(&"SUM".to_owned()));
         assert!(names.contains(&"REDUCE".to_owned()));
+    }
+
+    #[test]
+    fn empty_workbook_preserves_topology_and_snapshot() {
+        let mut wb = WasmWorkbook::empty();
+        assert!(wb.sheet_names().is_empty());
+        wb.add_sheet("Data").unwrap();
+        wb.add_sheet("Sheet1").unwrap();
+        assert_eq!(wb.sheet_names(), vec!["Data", "Sheet1"]);
+        wb.set_cell("Data", "A1", "=RAND()").unwrap();
+        wb.set_cell("Data", "B1", "=A1").unwrap();
+        wb.engine.recalculate().unwrap();
+        let a = wb.engine.get_calculated_value("Data", "A1").unwrap();
+        let b = wb.engine.get_calculated_value("Data", "B1").unwrap();
+        assert_eq!(a, b);
+        assert_eq!(a, wb.engine.get_calculated_value("Data", "A1").unwrap());
     }
 
     #[test]

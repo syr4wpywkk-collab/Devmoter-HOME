@@ -404,6 +404,25 @@ impl CalcEngine {
             .unwrap_or(Value::Blank))
     }
 
+    /// Read the current calculation snapshot without triggering evaluation.
+    /// Call recalculate() successfully before reading a batch of cells.
+    pub fn get_calculated_value(&self, sheet: &str, address: &str) -> Result<Value, EngineError> {
+        let sheet_id = self
+            .workbook
+            .sheet_id(sheet)
+            .ok_or(WorkbookError::SheetNotFound)?;
+        let r = CellRef::from_a1(address).map_err(WorkbookError::BadAddress)?;
+        Ok(self
+            .values
+            .get(&CellId {
+                sheet_id,
+                row: r.row,
+                col: r.col,
+            })
+            .cloned()
+            .unwrap_or(Value::Blank))
+    }
+
     /// Evaluate a formula against the current sheet contents *without*
     /// storing it in a cell (scratch evaluation, e.g. fixture/CLI use).
     /// References resolve against the latest recalculated values.
