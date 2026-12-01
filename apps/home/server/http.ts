@@ -31,9 +31,28 @@ export function sendJson(res: ServerResponse, status: number, body: unknown): vo
   res.end(JSON.stringify(body));
 }
 
+/** Canonical error envelope for new integration API routes; legacy HOME routes keep their existing wire shape. */
+export function sendModuleError(
+  res: ServerResponse,
+  status: number,
+  code: string,
+  message: string,
+  options: { retryable?: boolean; details?: Record<string, string | number | boolean | null> } = {}
+): void {
+  sendJson(res, status, {
+    error: {
+      code,
+      message,
+      ...(options.retryable === undefined ? {} : { retryable: options.retryable }),
+      ...(options.details === undefined ? {} : { details: options.details })
+    }
+  });
+}
+
 /** Rejects requests whose Host header is not a loopback name (DNS rebinding guard). */
-export function rejectForeignHost(req: IncomingMessage, res: ServerResponse, allowedHosts?: ReadonlySet<string>): boolean {
+export function rejectForeignHost(req: IncomingMessage, res: ServerResponse, allowedHosts?: ReadonlySet<string>, errorStyle: "legacy" | "module" = "legacy"): boolean {
   if (isAllowedHostHeader(req.headers.host, allowedHosts)) return false;
-  sendJson(res, 421, { error: "misdirected-request" });
+  if (errorStyle === "module") sendModuleError(res, 421, "misdirected_request", "The request Host is not an allowed HOME host");
+  else sendJson(res, 421, { error: "misdirected-request" });
   return true;
 }
