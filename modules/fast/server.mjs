@@ -91,6 +91,7 @@ import { createKnowledgeApi } from "./server/knowledge-api.mjs";
 import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
+import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -3496,6 +3497,33 @@ const server = http.createServer(async (req, res) => {
     if ((req.method === "GET" || req.method === "HEAD") && PUBLIC_STATIC_PATHS.has(url.pathname)) {
       res.setHeader("cache-control", "no-store");
       await serveStatic(req, res, { allowSpaFallback: false });
+      return;
+    }
+
+    if (url.pathname === HOME_CHAT_READ_PATH) {
+      if (process.env.DEVMOTER_HOME_FAST_CHAT !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (req.method !== "POST") { json(res, 405, { error: "method-not-allowed" }); return; }
+      if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host) || req.headers.origin ||
+          req.headers["x-forwarded-host"] || req.headers["x-forwarded-for"] || req.headers.cookie ||
+          String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase() !== "application/json") {
+        json(res, 403, { error: "local-service-only" }); return;
+      }
+      // Keep the existing FAST passkey step-up intact. Delegation does not yet carry
+      // a verified FAST-compatible passkey assurance, so refuse rather than bypass it.
+      if (await stepUpRequired(req, null)) { json(res, 403, { error: "fast-passkey-required" }); return; }
+      const owner = String(process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim();
+      if (!owner || !securityAgentGate) { json(res, 503, { error: "delegation-unavailable" }); return; }
+      const serviceAuth = await homeIntegrationAuth.authenticate(req);
+      if (!serviceAuth.ok) { json(res, serviceAuth.status || 403, { error: "service-denied" }); return; }
+      let payload;
+      try { payload = await readJson(req, 4096); }
+      catch { json(res, 400, { error: "invalid-request" }); return; }
+      const reply = await readDelegatedThread(payload, {
+        authorize: async ({ ticket, threadId }) => (await securityAgentGate.redeemChatRead(ticket, threadId)) === owner,
+        readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true })
+      });
+      res.setHeader("cache-control", "no-store");
+      json(res, reply.status, reply.body);
       return;
     }
 
