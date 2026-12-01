@@ -1,7 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
-import { handleFastChatRead } from "./fast-chat-read.ts";
+import { handleFastChatRead, handleFastChatSend } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
 import { EventLog } from "./events.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -131,6 +131,10 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/send`) {
+      await handleFastChatSend(req, res, auth, options.env);
+      return true;
+    }
     if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/read`) {
       await handleFastChatRead(req, res, auth, options.env);
       return true;
