@@ -19,26 +19,28 @@ const WORDLIST: &str = include_str!("../assets/eff_large_wordlist.txt");
 
 const GUIDE: &str = "DevMoter recovery guide (works offline, without HOME/FAST/BASE)
 
-  1. Check local state:            devmoter-recovery doctor
-  2. Create the first recovery key: devmoter-recovery key init
+  1. Check local state:            devmoter recovery doctor
+  2. Create the first recovery key: devmoter recovery key init
      (write the shown passphrase down; it is shown only once)
-  3. Make a new password locally:  devmoter-recovery password [--length N]
+  3. Make a new password locally:  devmoter recovery password [--length N]
   4. Prove recovery authority:     keep your offline recovery key at hand;
                                    privileged commands prompt for it.
-  5. Back up DevMoter data:        devmoter-recovery backup create --repo PATH
+  5. Back up DevMoter data:        devmoter recovery backup create --repo PATH
                                      [--source DIR]... [--sqlite DB]... [--postgres DBNAME]...
-     Back up on a schedule:        devmoter-recovery backup schedule --repo PATH --every hourly|daily|weekly
-     Compare two snapshots:        devmoter-recovery backup diff --repo PATH --from ID --to ID
-     Preview retention:            devmoter-recovery backup forget --repo PATH [--keep-daily N ...] [--apply]
-     Verify backups:               devmoter-recovery backup verify --repo PATH
-     Prove a restore works:        devmoter-recovery restore test --repo PATH [--snapshot ID]
+     Back up on a schedule:        devmoter recovery backup schedule --repo PATH --every hourly|daily|weekly
+     Compare two snapshots:        devmoter recovery backup diff --repo PATH --from ID --to ID
+     Preview retention:            devmoter recovery backup forget --repo PATH [--keep-daily N ...] [--apply]
+     Verify backups:               devmoter recovery backup verify --repo PATH
+     Prove a restore works:        devmoter recovery restore test --repo PATH [--snapshot ID]
   6. Locked out of sign-in (lost password or authenticator):
-                                   devmoter-recovery account reset --user NAME [--clear-mfa] [--generate]
-  7. Preview a restore:            devmoter-recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR
-                                   devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
+                                   devmoter recovery account reset --user NAME [--clear-mfa] [--generate]
+  7. Preview a restore:            devmoter recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR
+                                   devmoter recovery restore --repo PATH --snapshot ID --target DIR --dry-run
 
 Privileged recovery (key rotation, account reset, backup, retention, restore) needs the recovery key.
 Nothing here deletes data unless you pass --apply to `backup forget`; restores go to a new directory.
+
+In a source checkout without the `devmoter` command, replace `devmoter recovery` with `devmoter-recovery`.
 ";
 
 fn state_dir() -> PathBuf {
@@ -133,7 +135,7 @@ impl Ctx {
     /// then locks and loads the store. Keep the lock until the store is saved.
     fn require_recovery_auth(&self, op: &str) -> Result<(RecoveryKeyStore, String, std::fs::File), String> {
         if self.load_keys()?.active() == 0 {
-            return Err("no recovery key is set up; run `devmoter-recovery key init`".into());
+            return Err("no recovery key is set up; run `devmoter recovery key init`".into());
         }
         let input = read_key_input()?;
         let lock = self.lock()?;
@@ -198,10 +200,10 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
         let tested = r.last_tested_at.map(|t| format!("last tested {t}")).unwrap_or_else(|| "never tested".into());
         let mut due = String::new();
         if r.rotation_due(now) {
-            due.push_str(", ROTATE (older than a year): devmoter-recovery key rotate");
+            due.push_str(", ROTATE (older than a year): devmoter recovery key rotate");
         }
         if r.test_due(now) {
-            due.push_str(", TEST due: devmoter-recovery key test");
+            due.push_str(", TEST due: devmoter recovery key test");
         }
         println!("  {} (issued {}, {tested}{due})", r.id, r.created_at);
     }
@@ -857,7 +859,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let _lock = ctx.lock()?;
             let mut store = ctx.load_keys()?;
             if store.active() > 0 {
-                return Err("a recovery key already exists; use `key rotate`".into());
+                return Err("a recovery key already exists; use `key add` for a spare or `key rotate` to replace one".into());
             }
             let (id, key) = store.issue(now_ms())?;
             show_key(

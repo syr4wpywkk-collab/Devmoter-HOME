@@ -186,7 +186,7 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
       </li>
       {recovery.keysActive === 0 ? (
         <li>
-          <code>devmoter-recovery key init</code>
+          <code>devmoter recovery key init</code>
         </li>
       ) : null}
       {recovery.keys
@@ -194,7 +194,7 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
         .map((k) => (
           <li key={k.id}>
             <span>{t(k.rotationDue ? "securityCenter.keyRotateHint" : "securityCenter.keyTestHint", { id: k.id })}</span>
-            <code>{k.rotationDue ? "devmoter-recovery key rotate" : "devmoter-recovery key test"}</code>
+            <code>{k.rotationDue ? "devmoter recovery key rotate" : "devmoter recovery key test"}</code>
           </li>
         ))}
       <li>
@@ -243,7 +243,7 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
       </li>
       {!recovery.schedule ? (
         <li>
-          <code>devmoter-recovery backup schedule --repo PATH --every daily</code>
+          <code>devmoter recovery backup schedule --repo PATH --every daily</code>
         </li>
       ) : null}
       <li>
@@ -262,12 +262,12 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
               count: recovery.incidentsUnresolved
             })}
           </span>
-          <code>devmoter-security incident list --unresolved</code>
+          <code>devmoter security incident list --unresolved</code>
         </li>
       ) : null}
       {recovery.incidentsUnresolved > 0 ? (
         <li>
-          <code>devmoter-security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
+          <code>devmoter security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
         </li>
       ) : null}
     </>

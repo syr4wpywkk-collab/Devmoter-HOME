@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parsePreferences, serializePreferences, defaultLocale } from "../src/hooks/preferences.ts";
 import { parseRoute } from "../src/hooks/route.ts";
 import { filterCommands, type Command } from "../src/features/command-palette/commands.ts";
@@ -126,13 +127,24 @@ test("recovery methods point to the offline recovery tool and flag what is due",
   const status = { keysActive: 1, backupEngine: true, backupProtection: null, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
   const steps = recoverySteps(status, "alice");
   assert.deepEqual(steps.map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", false], ["auth.recovery.add", false], ["auth.recovery.resetPassword", false], ["auth.recovery.resetMfa", false]]);
-  assert.ok(steps.every((s) => s.command.startsWith("devmoter-recovery ")));
-  assert.equal(steps.at(-1)!.command, "devmoter-recovery account reset --user alice --clear-mfa");
+  assert.ok(steps.every((s) => s.command.startsWith("devmoter recovery ")));
+  assert.equal(steps.at(-1)!.command, "devmoter recovery account reset --user alice --clear-mfa");
   const two = recoverySteps({ ...status, keysActive: 2, keys: [{ ...status.keys[0]!, testDue: true, rotationDue: true }, { ...status.keys[0]!, id: "rk2", testDue: true }] }, "alice");
   assert.deepEqual(two.slice(0, 3).map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", true], ["auth.recovery.revoke", false]], "another key's test stays due");
   assert.deepEqual(recoverySteps({ ...status, keysActive: 0, keys: [] }, "x").map((s) => s.label), ["auth.recovery.create", "auth.recovery.resetPassword", "auth.recovery.resetMfa"]);
-  assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter-recovery account reset --user NAME", "devmoter-recovery account reset --user NAME --clear-mfa"]);
+  assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter recovery account reset --user NAME", "devmoter recovery account reset --user NAME --clear-mfa"]);
   for (const s of recoverySteps(status, "alice")) assert.ok(messages.en[s.label] && messages.ja[s.label]);
+});
+
+test("static recovery guidance uses the installed commands and current HOME port", () => {
+  const html = readFileSync(new URL("../recovery.html", import.meta.url), "utf8");
+  assert.ok(html.includes("devmoter recovery account reset --user NAME"));
+  assert.ok(html.includes("devmoter recovery key init"));
+  assert.ok(html.includes("devmoter security vault init"));
+  assert.ok(html.includes("devmoter security scan --root"));
+  assert.ok(html.includes("8788"));
+  assert.ok(!html.includes("devmoter-recovery account reset"));
+  assert.ok(!html.includes("8790"));
 });
 
 test("Detection Center filters by disposition and severity, and caps expiry by decision", () => {
