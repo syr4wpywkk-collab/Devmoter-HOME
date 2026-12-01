@@ -11,7 +11,7 @@ import {
   validateModuleReadinessReport
 } from "@devmoter/contracts";
 
-export type LiveEndpointState = "available" | "auth-required" | "unavailable" | "invalid" | "error";
+export type LiveEndpointState = "available" | "auth-required" | "unavailable" | "not-declared" | "invalid" | "error";
 
 export interface LiveEndpointProbe {
   state: LiveEndpointState;
@@ -148,7 +148,8 @@ async function probeEndpoint(
     return { state: "auth-required", status: response.status, error: null, issues: [] };
   }
   if (!response.ok) {
-    return { state: response.status === 404 ? "unavailable" : "error", status: response.status, error: `HTTP ${response.status}`, issues: [] };
+    const state = response.status === 404 ? (kind === "summary" ? "not-declared" : "unavailable") : "error";
+    return { state, status: response.status, error: `HTTP ${response.status}`, issues: [] };
   }
   let body: string | null;
   try {
@@ -185,23 +186,24 @@ export async function probeIntegrationModule(input: LiveProbeInput, options: Liv
   endpoints.readiness = await probeEndpoint(base, input.id, "readiness", null, settings);
   endpoints.capabilities = await probeEndpoint(base, input.id, "capabilities", token, settings);
   endpoints.summary = await probeEndpoint(base, input.id, "summary", token, settings);
-  const ok = Object.values(endpoints).every((probe) => probe.state === "available" || probe.state === "auth-required" || probe.state === "unavailable");
+  const ok = Object.values(endpoints).every((probe) => probe.state === "available" || probe.state === "auth-required" || probe.state === "unavailable" || probe.state === "not-declared");
   return { id: input.id, baseUrl: input.baseUrl, endpoints, ok };
 }
 
 export async function probeIntegrationModules(inputs: readonly LiveProbeInput[], options: LiveProbeOptions = {}): Promise<LiveProbeReport> {
   const modules = await Promise.all(inputs.map((input) => probeIntegrationModule(input, options)));
-  const counts: Record<LiveEndpointState, number> = { available: 0, "auth-required": 0, unavailable: 0, invalid: 0, error: 0 };
+  const counts: Record<LiveEndpointState, number> = { available: 0, "auth-required": 0, unavailable: 0, "not-declared": 0, invalid: 0, error: 0 };
   for (const module of modules) {
     for (const endpoint of Object.values(module.endpoints)) counts[endpoint.state] += 1;
   }
-  const availableModules = modules.filter((module) => Object.values(module.endpoints).some((endpoint) => endpoint.state === "available")).length;
-  const unavailableModules = modules.filter((module) => Object.values(module.endpoints).some((endpoint) => endpoint.state === "unavailable")).length;
+  const required = (module: LiveModuleProbe) => [module.endpoints.health, module.endpoints.readiness, module.endpoints.capabilities];
+  const availableModules = modules.filter(module => required(module).every(endpoint => endpoint.state === "available" || endpoint.state === "auth-required") && module.endpoints.health.state === "available");
+  const unavailableModules = modules.filter(module => required(module).every(endpoint => endpoint.state === "unavailable"));
   return {
     schemaVersion: 1,
     generatedAt: new Date().toISOString(),
     modules,
-    failureIsolation: modules.length < 2 ? "not-applicable" : availableModules > 0 && unavailableModules > 0 ? "demonstrated" : "not-demonstrated",
+    failureIsolation: modules.length < 2 ? "not-applicable" : availableModules.some(working => unavailableModules.some(stopped => stopped.id !== working.id)) ? "demonstrated" : "not-demonstrated",
     counts
   };
 }
@@ -219,7 +221,7 @@ export function formatLiveMarkdown(report: LiveProbeReport): string {
     "",
     `- Generated: ${report.generatedAt}`,
     `- Failure isolation: ${report.failureIsolation}`,
-    `- Endpoint states: ${report.counts.available} available, ${report.counts["auth-required"]} auth-required, ${report.counts.unavailable} unavailable, ${report.counts.invalid} invalid, ${report.counts.error} error`,
+    `- Endpoint states: ${report.counts.available} available, ${report.counts["auth-required"]} auth-required, ${report.counts.unavailable} unavailable, ${report.counts["not-declared"]} optional endpoints absent, ${report.counts.invalid} invalid, ${report.counts.error} error`,
     ""
   ];
   for (const module of report.modules) {

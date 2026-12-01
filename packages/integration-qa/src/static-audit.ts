@@ -145,7 +145,7 @@ function auditManifestContent(
   }
 }
 
-async function auditOneModule(root: string, definition: ModuleDefinition, requireManifests: boolean, issues: QaIssue[]): Promise<ModuleAudit> {
+async function auditOneModule(root: string, definition: ModuleDefinition, requireManifests: boolean, issues: QaIssue[], manifests: Map<string, ModuleIntegrationManifest>): Promise<ModuleAudit> {
   const registryVersion = await readRegistryVersion(root, definition);
   const file = path.join(root, definition.directory, "devmoter.module.json");
   let text: string;
@@ -179,6 +179,7 @@ async function auditOneModule(root: string, definition: ModuleDefinition, requir
   }
 
   const manifest = value as ModuleIntegrationManifest;
+  manifests.set(definition.id, manifest);
   auditManifestContent(definition, manifest, issues);
   const consistency = validateDefinitionManifestConsistency(definition, manifest);
   for (const item of consistency) {
@@ -285,8 +286,9 @@ const SECRET_VALUE_PATTERNS = [
   /\bAKIA[0-9A-Z]{16}\b/
 ];
 
-function looksLikeExample(line: string): boolean {
-  return /example|dummy|test|fake|invalid|placeholder|redacted|xxxx|your[-_ ]|<[^>]+>/i.test(line);
+function looksLikeExample(value: string): boolean {
+  // Match the detected literal itself, never adjacent variable names or comments.
+  return /^(?:sk-|ghp_|github_pat_|xox[baprs]-)?(?:x{20,}|0{20,}|(?:example|placeholder|dummy|redacted)[-_]+(?:x{8,}|0{8,}))$/i.test(value);
 }
 
 async function auditSecretPatterns(root: string, issues: QaIssue[]): Promise<void> {
@@ -298,8 +300,7 @@ async function auditSecretPatterns(root: string, issues: QaIssue[]): Promise<voi
       continue;
     }
     for (const [index, line] of text.split(/\r?\n/).entries()) {
-      if (looksLikeExample(line)) continue;
-      if (SECRET_VALUE_PATTERNS.some((pattern) => pattern.test(line))) {
+      if (SECRET_VALUE_PATTERNS.some(pattern => [...line.matchAll(new RegExp(pattern.source, pattern.flags + "g"))].some(match => !looksLikeExample(match[0])))) {
         issues.push(issue("blocker", "secret-value-pattern", "integration surface contains a secret-shaped literal", undefined, `${relative}:${index + 1}`));
       }
     }
@@ -335,16 +336,34 @@ export async function auditIntegrationRepository(options: AuditOptions): Promise
   const requireManifests = options.requireManifests ?? false;
   const issues: QaIssue[] = [];
   const modules: ModuleAudit[] = [];
+  const manifests = new Map<string, ModuleIntegrationManifest>();
   for (const definition of catalogModules) {
-    modules.push(await auditOneModule(root, definition, requireManifests, issues));
+    modules.push(await auditOneModule(root, definition, requireManifests, issues, manifests));
   }
 
-  for (const item of validateModuleDependencyGraph(catalogModules)) {
-    issues.push(issue("blocker", `dependency-${item.code}`, item.message, item.module, item.dependency));
-  }
+  const declaredDefinitions: ModuleDefinition[] = catalogModules.map(definition => {
+    const manifest = manifests.get(definition.id);
+    if (!manifest) return definition;
+    return {
+      ...definition,
+      dependencies: manifest.dependencies,
+      capabilities: manifest.capabilities.map(capability => ({
+        id: capability.id,
+        status: capability.status,
+        label: definition.capabilities.find(item => item.id === capability.id)?.label ?? { ja: capability.id, en: capability.id }
+      }))
+    };
+  });
   const versions = Object.fromEntries(modules.map((module) => [module.id, module.manifestVersion ?? module.registryVersion ?? undefined]));
-  for (const item of validateDependencyVersions(catalogModules, versions)) {
-    issues.push(issue(item.optional ? "warning" : "blocker", `dependency-${item.code}`, item.message, item.module, item.dependency));
+  const graphIssues = [...validateModuleDependencyGraph(catalogModules), ...validateModuleDependencyGraph(declaredDefinitions)];
+  const versionIssues = [...validateDependencyVersions(catalogModules, versions), ...validateDependencyVersions(declaredDefinitions, versions)];
+  const seenDependencies = new Set<string>();
+  for (const item of [...graphIssues, ...versionIssues]) {
+    const key = JSON.stringify([item.code, item.module, item.dependency, item.message]);
+    if (seenDependencies.has(key)) continue;
+    seenDependencies.add(key);
+    const versionIssue = item.code === "missing-version" || item.code === "unsatisfied-version";
+    issues.push(issue(versionIssue && item.optional ? "warning" : "blocker", `dependency-${item.code}`, item.message, item.module, item.dependency));
   }
 
   const provenance = await auditProvenance(root, issues);

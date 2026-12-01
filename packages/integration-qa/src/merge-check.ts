@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { closeSync, mkdtempSync, openSync, readSync, fstatSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
@@ -79,12 +79,23 @@ export function checkIntegrationMerge(options: MergeCheckOptions): IntegrationMe
 
     const merged = steps.every((step) => step.status === "merged");
     if (merged && options.command) {
-      const result = spawnSync(options.command, { cwd: worktree, shell: true, encoding: "utf8", env: { ...process.env, CI: "1" }, timeout: 20 * 60 * 1000 });
-      verification = {
-        command: options.command,
-        exitCode: result.status ?? 1,
-        outputTail: tail(`${result.stdout ?? ""}\n${result.stderr ?? ""}`.trim())
-      };
+      // Use a private file rather than spawnSync's small in-memory output buffer.
+      const log = path.join(worktree, ".devmoter-qa-verification.log");
+      const fd = openSync(log, "wx+", 0o600);
+      try {
+        const result = spawnSync(options.command, { cwd: worktree, shell: true, stdio: ["ignore", fd, fd], env: { ...process.env, CI: "1" }, timeout: 20 * 60 * 1000 });
+        const length = fstatSync(fd).size;
+        const buffer = Buffer.alloc(Math.min(length, 24000));
+        const bytes = readSync(fd, buffer, 0, buffer.length, Math.max(0, length - buffer.length));
+        verification = {
+          command: options.command,
+          exitCode: result.status ?? 1,
+          outputTail: tail(buffer.subarray(0, bytes).toString("utf8").trim())
+        };
+      } finally {
+        closeSync(fd);
+        unlinkSync(log);
+      }
     }
     return finish(repository, worktree, options.base, steps, verification, merged && (verification.command === null || verification.exitCode === 0), kept, worktreeCreated);
   } catch (error) {

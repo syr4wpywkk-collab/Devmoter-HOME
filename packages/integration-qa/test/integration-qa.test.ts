@@ -232,3 +232,25 @@ test("merge check assembles refs in a temporary worktree and reports conflicts t
   assert.equal(failure.steps[1]?.status, "conflict");
   assert.ok(failure.steps[1]?.conflicts.includes("base.txt"));
 });
+
+test("live probes do not confuse an optional summary 404 with an offline module", async () => {
+  const report = await probeIntegrationModules([{ id: "fixture-one", baseUrl: "http://127.0.0.1:1234" }, { id: "fixture-two", baseUrl: "http://127.0.0.1:1235" }], {
+    fetcher: async (input) => {
+      const url = new URL(String(input));
+      const id = url.port === "1234" ? "fixture-one" : "fixture-two";
+      if (url.pathname.endsWith("/summary")) return new Response(null, { status: 404 });
+      return Response.json(canonicalPayloads(id)[url.pathname]);
+    }
+  });
+  assert.equal(report.counts["not-declared"], 2);
+  assert.equal(report.failureIsolation, "not-demonstrated");
+  assert.equal(liveReportHasBlockingFailures(report, true, false), false);
+});
+test("static audit checks manifest-only dependency references", async () => {
+  const root = fixtureRoot();
+  const manifest = validFastManifest() as { dependencies: unknown[] };
+  manifest.dependencies.push({ module: "missing-service", version: "^1.0.0" });
+  writeFileSync(path.join(root, "modules/fast/devmoter.module.json"), JSON.stringify(manifest));
+  const report = await auditIntegrationRepository({ root });
+  assert.ok(report.issues.some(issue => issue.code === "dependency-unknown-module" && issue.severity === "blocker"));
+});
