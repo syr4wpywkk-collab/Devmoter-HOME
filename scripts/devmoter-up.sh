@@ -122,9 +122,8 @@ security_bin() {
 }
 
 # The agent's own settings (DEVMOTER_SECURITY_DIR, DEVMOTER_PASSKEY_*) come from the env file, as in the unit.
-run_security() {
-  local bin="$1" line key value
-  shift
+load_security_env() {
+  local line key value
   if [ -f "$ENV_FILE" ]; then
     # Parse the runtime env file as data. It is documented as KEY=value and must
     # never become a shell-exec path just because an operator edits it.
@@ -141,7 +140,26 @@ run_security() {
       export "$key=$value"
     done < "$ENV_FILE"
   fi
+}
+
+run_security() {
+  local bin="$1"
+  shift
+  load_security_env
   exec "$bin" "$@"
+}
+
+security_state_dir() {
+  (load_security_env; printf '%s' "${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}")
+}
+
+recovery_state_dir() {
+  (load_security_env; printf '%s' "${DEVMOTER_RECOVERY_DIR:-$HOME/.devmoter/recovery}")
+}
+
+security_posture_readable() {
+  [ -s "$1" ] || return 1
+  POSTURE_FILE="$1" node -e 'try { const v = JSON.parse(require("fs").readFileSync(process.env.POSTURE_FILE, "utf8")); process.exit(v && v.version === 1 && typeof v.agent_version === "string" && typeof v.generated_at_ms === "number" && Array.isArray(v.scans) ? 0 : 1); } catch { process.exit(1); }'
 }
 
 security_enabled() {
@@ -318,8 +336,21 @@ main() {
 
   if [ "$security" = 1 ]; then
     say "8/9 Security Agent を再起動"
-    local security_url
+    local security_url security_state
     security_url="$(setting DEVMOTER_HOME_SECURITY_URL "http://127.0.0.1:${DEVMOTER_SECURITY_PORT:-8795}")"
+    security_state="$(security_state_dir)"
+    if security_posture_readable "$security_state/posture.json"; then
+      echo "スキャン状態: $security_state/posture.json"
+    elif [ -e "$security_state/posture.json" ]; then
+      echo "警告: スキャン状態 $security_state/posture.json を読めません。上書きせずに残します。内容を確認し、退避したあとで手動スキャンしてください: devmoter security scan --root $repo" >&2
+    else
+      echo "初回スキャンを実行します (対象: $repo)。スキャンはローカルだけで行われ、外部スキャナーがなければ未実行として記録されます。"
+      if (load_security_env; "$SECURITY_BIN_DIR/devmoter-security" scan --root "$repo"); then
+        echo "初回スキャンを記録しました: $security_state/posture.json"
+      else
+        echo "警告: 初回スキャンに失敗しました。HOME のセキュリティ状態は「不明」のままです。手動: devmoter security scan --root $repo" >&2
+      fi
+    fi
     systemctl --user enable --quiet "$SECURITY_UNIT"
     systemctl --user restart "$SECURITY_UNIT"
     local security_ready=0
@@ -419,7 +450,17 @@ main() {
   done
   printf '\n完了: %s で開けます\n' "$url"
   if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
-  if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
+  if [ "$security" = 1 ]; then
+    local recovery_state
+    recovery_state="$(recovery_state_dir)"
+    if [ ! -s "$recovery_state/recovery-keys.json" ]; then
+      echo "復旧鍵がまだありません。緊急時の前に作成し、表示される鍵をオフラインで保管: devmoter recovery key init"
+    fi
+    if [ ! -s "$security_state/vault.json" ]; then
+      echo "Vault はまだ初期化されていません。必要なら実行: devmoter security vault init (パスフレーズは復旧できません)"
+    fi
+  fi
+  if [ "$auth" = "required" ] && [ -z "$(load_security_env; "$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
     echo "サインイン用のアカウントがまだありません。作成: devmoter security identity init --user NAME"
   fi
   if [ -n "$backup" ]; then echo "退避した変更: git switch $backup で戻せます"; fi

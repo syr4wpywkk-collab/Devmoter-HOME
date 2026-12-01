@@ -37,7 +37,10 @@ missing or failing scanner is reported as `not_scanned` / `failed`, and HOME
 then keeps the assessment at "unknown". Betterleaks always runs with
 `--redact` and without validation; only `PATH` and `HOME` are passed to
 scanners. Bundled ast-grep rules are in `agent/rules/ast-grep/`. Scan state
-lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`).
+lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`). The command prints
+the canonical scan target before it starts and a completion line with the UTC
+time, elapsed seconds, scanner counts, findings and truncation count, so the
+scope and local load of a run are visible in the terminal.
 
 `scan` also runs runtime detection (`dsa_rule.runtime`) over the last 24 h
 of the audit log: failed sign-ins per account (10 within 15 min) and across
@@ -51,14 +54,17 @@ configuration changes (`config.*`, `vault_rotate`), and API use per principal
 ## Vault
 
 ```sh
-devmoter-security vault init                  # asks for a passphrase (12+ chars)
-devmoter-security vault add --name openai --category ai_api_key [--generate] [--expires-days 90]
-devmoter-security vault list                  # metadata only
-devmoter-security vault reveal --id sec_...   # asks for the passphrase again
-devmoter-security vault revoke --id sec_...   # record is kept, value can no longer be read
-devmoter-security vault rotate                # new data key, every entry re-encrypted
-devmoter-security vault passwd
+devmoter security vault init                  # asks for a passphrase (12+ chars)
+devmoter security vault add --name openai --category ai_api_key [--generate] [--expires-days 90]
+devmoter security vault list                  # metadata only
+devmoter security vault reveal --id sec_...   # asks for the passphrase again
+devmoter security vault revoke --id sec_...   # record is kept, value can no longer be read
+devmoter security vault rotate                # new data key, every entry re-encrypted
+devmoter security vault passwd
 ```
+
+In a source checkout without the `devmoter` command, replace `devmoter security` with `devmoter-security`.
+The passphrase is required to decrypt the data key; losing it makes the stored values unrecoverable.
 
 `~/.devmoter/security/vault.json` (mode 0600) holds only ciphertext:
 XChaCha20-Poly1305 entries under a random data key, which is wrapped by an

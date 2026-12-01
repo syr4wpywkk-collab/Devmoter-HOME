@@ -44,6 +44,7 @@ fn unauthenticated_commands_work_offline() {
     let dir = state();
     let g = run(&dir, &["guide"], None);
     assert!(g.status.success() && stdout(&g).contains("recovery"));
+    assert!(stdout(&g).contains("devmoter recovery doctor"), "guide uses the installed wrapper command");
     let p = run(&dir, &["password", "--length", "32"], None);
     assert!(p.status.success());
     assert_eq!(stdout(&p).trim().chars().count(), 32);

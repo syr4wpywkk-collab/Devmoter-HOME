@@ -131,7 +131,7 @@ function SandboxView({ sandbox }: { sandbox: SandboxStatus }) {
                 <p>{t("sandbox.reason", { reason: m.reason })}</p>
                 <p className="dm-muted">{t("sandbox.releaseHint")}</p>
                 <pre className="dm-code">
-                  <code>{`devmoter-security counter release --id ${m.id} --confirm ${m.id}`}</code>
+                  <code>{`devmoter security counter release --id ${m.id} --confirm ${m.id}`}</code>
                 </pre>
               </li>
             ))}

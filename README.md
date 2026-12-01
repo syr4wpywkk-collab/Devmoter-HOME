@@ -38,7 +38,7 @@ npm run start          # serves UI + API on http://127.0.0.1:8790
 | `DEVMOTER_HOME_FAST_URL` | unset | Loopback base URL of a running FAST, e.g. `http://127.0.0.1:8787`. HOME probes `GET /api/health`. |
 | `DEVMOTER_HOME_BASE_URL` | unset | Loopback base URL of a running BASE. HOME probes `GET /v1/health`. Give BASE its own port if FAST already uses 8787. |
 | `DEVMOTER_HOME_SECURITY_URL` | unset | Loopback base URL of `devmoter-security serve` (default `http://127.0.0.1:8795`). HOME reads `GET /v1/posture`. |
-| `DEVMOTER_HOME_AUTH` | `off` | `required` makes every API call except `/health` and `/auth/*` need a sign-in with a Security Agent account (`devmoter-security identity init --user U`). The session token lives only in an `HttpOnly; SameSite=Strict` cookie; POSTs need a same-origin JSON request. If the agent is unreachable, signed-in requests get 503 (fail closed). |
+| `DEVMOTER_HOME_AUTH` | `off` | `required` makes every API call except `/health` and `/auth/*` need a sign-in with a Security Agent account (`devmoter security identity init --user U`). The session token lives only in an `HttpOnly; SameSite=Strict` cookie; POSTs need a same-origin JSON request. If the agent is unreachable, signed-in requests get 503 (fail closed). |
 | `DEVMOTER_HOME_SECURITY_TOKEN_FILE` | `$DEVMOTER_SECURITY_DIR/api-token` (default `~/.devmoter/security/api-token`) | Owner-only API token created by `devmoter-security serve`; sent as `Authorization: Bearer` to `/v1/posture` and never forwarded to the UI. |
 | `DEVMOTER_HOME_ALLOWED_HOSTS` | unset | Comma-separated exact DNS names (e.g. your Tailscale Serve name `pc.tailnet.ts.net`) accepted in the `Host` header besides loopback names. Wildcards, IPs and ports are refused at startup. The server still binds to loopback only. |
 
@@ -55,7 +55,7 @@ devmoter                          # backup → latest main → npm ci/build if n
 ```
 
 `devmoter` installs and restarts two user units: `devmoter-security.service` (the Security Agent,
-`devmoter-security serve` on `127.0.0.1:8795`) and `devmoter-home.service` (HOME on `127.0.0.1:8788`,
+the Security Agent API on `127.0.0.1:8795`) and `devmoter-home.service` (HOME on `127.0.0.1:8788`,
 with `DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:8795`). It stops and disables `devmoter-fast.service`
 only when FAST uses the same port.
 
@@ -71,6 +71,13 @@ name there as commented-out lines. `devmoter` refuses `DEVMOTER_HOME_ALLOWED_HOS
 `DEVMOTER_HOME_AUTH=required`, and `required` without the Security Agent. Run `devmoter` again after
 editing. Other subcommands: `devmoter status`, `devmoter logs`, `devmoter stop`,
 `devmoter security …` (agent CLI with the same settings) and `devmoter recovery …`.
+
+On the first run, `devmoter` scans the checkout with the Security Agent when no scan state exists.
+The scan is local-only; missing optional scanners are recorded as `not_scanned`, not as clean. An unreadable
+existing report is preserved for inspection rather than overwritten. Recovery keys
+and the Vault are never created automatically because their key material and passphrase belong to the owner:
+the final setup notes point to `devmoter recovery key init` and `devmoter security vault init` while they are
+missing.
 
 Sign-in over Tailscale:
 

@@ -21,42 +21,64 @@
       </header>
 
       <section class="rc-card rc-warn">
-        <h2>特権操作には本人確認が必要です <span lang="en">/ Privileged steps need identity verification</span></h2>
-        <p>パスワード再設定・鍵の失効・権限変更などの特権操作は、この画面からは実行できません。ホストに物理的またはSSHでログインした管理者本人が、ホスト上で実行してください。</p>
-        <p lang="en">Password resets, key revocation and permission changes cannot be run from this page. An administrator signed in to the host itself (console or SSH) must run them on the host.</p>
-        <p>Security Agent による本人確認・自動復旧は<strong>未実装</strong>です。</p>
+        <h2>特権操作には復旧鍵が必要です <span lang="en">/ Privileged steps need the recovery key</span></h2>
+        <p>パスワード再設定・復旧鍵の失効・バックアップ復元などは、この画面からは実行できません。ホストに物理的または SSH でログインした管理者本人が、ホスト上で実行してください。復旧鍵は HOME や Security Agent が停止していても使える独立した offline CLI で確認されます。</p>
+        <p lang="en">Password resets, recovery-key revocation and restores cannot be run from this page. An administrator signed in to the host itself must run them there. The recovery key is checked by an independent offline CLI even when HOME and the Security Agent are down.</p>
+        <p>通常のインストールでは、復旧コマンドは <code>devmoter recovery …</code>、Security Agent のコマンドは <code>devmoter security …</code> です。復旧鍵をまだ作っていない場合は、緊急時になる前に <code>devmoter recovery key init</code> で作成し、表示される鍵をオフラインで安全に保管してください。予備鍵は <code>devmoter recovery key add</code> で追加できます。</p>
       </section>
 
       <section class="rc-card">
         <h2>1. HOME が表示されない <span lang="en">/ HOME does not load</span></h2>
         <ol>
-          <li>ホストのターミナルで HOME を再起動します：<code>npm run build &amp;&amp; npm run start</code>（リポジトリのルートで実行）</li>
-          <li>ポート競合を確認します：<code>ss -ltnp | grep 8790</code>。使用中なら <code>DEVMOTER_HOME_PORT</code> で別のポートを指定します。</li>
-          <li>HOME はループバック（127.0.0.1 / ::1）でのみ待ち受けます。別の端末から開く場合は SSH ポートフォワード（<code>ssh -L 8790:127.0.0.1:8790 host</code>）を使ってください。外部公開はしないでください。</li>
+          <li>ホストのターミナルで状態を確認します：<code>devmoter status</code></li>
+          <li>HOME を再起動します：<code>systemctl --user restart devmoter-home.service</code>。ログは <code>devmoter logs home</code> で確認できます。</li>
+          <li>既定ポートは 8788 です。競合を確認するには <code>ss -ltnp | grep 8788</code> を実行します。別ポートに変える場合は <code>~/.config/devmoter-home/env</code> の <code>DEVMOTER_HOME_PORT</code> を編集し、<code>devmoter</code> を実行し直してください。</li>
+          <li>HOME はループバック（127.0.0.1 / ::1）でのみ待ち受けます。別の端末から開く場合は SSH ポートフォワード（<code>ssh -L 8788:127.0.0.1:8788 host</code>）または設定済みの Tailscale serve を使ってください。外部公開はしないでください。</li>
         </ol>
       </section>
 
       <section class="rc-card">
-        <h2>2. 不審なアクセス・漏えいの疑い <span lang="en">/ Suspected compromise</span></h2>
+        <h2>2. サインインできない <span lang="en">/ Cannot sign in</span></h2>
+        <ol>
+          <li>パスワードを忘れた場合は、ホストで <code>devmoter recovery account reset --user NAME</code> を実行します。実行中に復旧鍵を求められます。</li>
+          <li>認証アプリも使えない場合は <code>devmoter recovery account reset --user NAME --clear-mfa</code> を実行します。確認コードによる第2要素が外れ、そのアカウントの既存セッションは終了します。</li>
+          <li><code>--generate</code> を付けると新しいパスワードをローカルで生成できます。表示されたパスワードはログやチャットに貼らないでください。</li>
+          <li>復旧鍵を紛失し、有効な予備鍵もない場合は、このCLIで本人確認できません。復旧鍵は初回セットアップ時に2つ作り、別々の安全な場所に保管してください。</li>
+        </ol>
+      </section>
+
+      <section class="rc-card">
+        <h2>3. Vault を開けない <span lang="en">/ Cannot open the Vault</span></h2>
+        <p>Vault のパスフレーズは秘密情報そのものを暗号化する鍵の入力です。パスフレーズを紛失した場合、保存済みの値を復号する復旧手段はありません。パスフレーズは12文字以上で、パスワードマネージャーやオフラインの安全な場所に保管してください。</p>
+        <p lang="en">The Vault passphrase feeds the key that encrypts the stored secrets. If it is lost, there is no recovery path that can decrypt the values. Store it in a password manager or another safe offline place.</p>
+        <p>初期化は <code>devmoter security vault init</code>、メタデータ確認は HOME の Vault 画面または <code>devmoter security vault list</code> で行えます。パスフレーズ変更は <code>devmoter security vault passwd</code> です。</p>
+      </section>
+
+      <section class="rc-card">
+        <h2>4. 不審なアクセス・漏えいの疑い <span lang="en">/ Suspected compromise</span></h2>
         <ol>
           <li>外部へ公開しているポートやトンネルがあれば停止します。</li>
           <li>影響を受けた可能性のある API キー・トークンは、発行元（各プロバイダーの管理画面）で失効させ、再発行します。DevMoter は BYOK のため、鍵は利用者自身が管理しています。</li>
-          <li>各モジュールのログはホスト上で確認します。ログを第三者や外部サービスへ送信しないでください。</li>
-          <li>FAST・BASE などのモジュールを停止して影響範囲を確定してから再起動します。</li>
+          <li>Security Agent の検知履歴は HOME の検知センターで確認できます。スキャンは <code>devmoter security scan --root /path/to/Devmoter-HOME</code> で実行できます。検出の詳細に秘密情報の値は表示されません。</li>
+          <li>ホスト上でログを確認します（例：<code>devmoter logs security</code>、<code>devmoter logs home</code>）。ログを第三者や外部サービスへ送信しないでください。</li>
         </ol>
       </section>
 
       <section class="rc-card">
-        <h2>3. モジュールが Error のまま <span lang="en">/ A module stays in Error</span></h2>
+        <h2>5. モジュールが Error のまま <span lang="en">/ A module stays in Error</span></h2>
         <ol>
-          <li>そのモジュールのディレクトリ（例：<code>modules/fast</code>）の README に従い、ホストで再起動します。</li>
-          <li>HOME はモジュールを起動・停止しません。状態はループバックのヘルスチェックで読み取るだけです。</li>
+          <li>状態は <code>devmoter status</code>、ログは <code>devmoter logs fast</code>・<code>devmoter logs base</code>・<code>devmoter logs agent</code> で確認します。</li>
+          <li>管理対象モジュールの再起動はホスト上で行います（例：<code>systemctl --user restart devmoter-home-fast.service</code>）。原因が設定なら <code>~/.config/devmoter-home/env</code> を直してから <code>devmoter</code> を実行し直してください。</li>
         </ol>
       </section>
 
       <section class="rc-card">
-        <h2>4. バックアップ・データ復元 <span lang="en">/ Backup and restore</span></h2>
-        <p>HOME からのバックアップ・復元機能は<strong>未実装</strong>です。各モジュールのデータディレクトリを、ホスト上で手動でバックアップしてください（例：BASE は README の data ディレクトリ）。</p>
+        <h2>6. バックアップ・データ復元 <span lang="en">/ Backup and restore</span></h2>
+        <ol>
+          <li>復旧 CLI の手順一覧は <code>devmoter recovery guide</code>、状態確認は <code>devmoter recovery doctor</code> で確認できます。</li>
+          <li>バックアップ作成は <code>devmoter recovery backup create --repo PATH</code>、定期実行の設定は <code>devmoter recovery backup schedule --repo PATH --every daily</code> です。バックアップ先 PATH は信頼できるローカルまたは自分で管理する保管場所を指定してください。</li>
+          <li>復元前には <code>devmoter recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR</code> と <code>devmoter recovery restore test --repo PATH</code> で確認してください。復元は新しいディレクトリに対して行い、既存データは上書きしません。</li>
+        </ol>
       </section>
 
       <footer class="rc-foot">
