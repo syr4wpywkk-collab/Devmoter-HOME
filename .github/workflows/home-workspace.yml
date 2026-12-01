@@ -5,10 +5,12 @@ on:
       - 'apps/home/**'
       - 'modules/fast/server/home-chat-read.mjs'
       - 'modules/fast/server/home-chat-send.mjs'
+      - 'modules/fast/server/home-chat-interrupt.mjs'
       - 'modules/fast/server/security-agent-gate.mjs'
       - 'modules/fast/server.mjs'
       - 'modules/fast/test/home-chat-read.test.mjs'
       - 'modules/fast/test/home-chat-send.test.mjs'
+      - 'modules/fast/test/home-chat-interrupt.test.mjs'
       - 'packages/**'
       - 'runtime/**'
       - 'package*.json'
@@ -40,4 +42,4 @@ jobs:
         with:
           node-version: '24'
       - run: node --check modules/fast/server.mjs
-      - run: node --test modules/fast/test/home-chat-read.test.mjs modules/fast/test/home-chat-send.test.mjs
+      - run: node --test modules/fast/test/home-chat-read.test.mjs modules/fast/test/home-chat-send.test.mjs modules/fast/test/home-chat-interrupt.test.mjs
