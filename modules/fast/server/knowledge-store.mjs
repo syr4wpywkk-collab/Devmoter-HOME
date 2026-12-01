@@ -1,6 +1,6 @@
 import { DatabaseSync } from "node:sqlite";
 import { createHash, randomUUID } from "node:crypto";
-import { chmod, mkdir, lstat, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, lstat, open, readdir, realpath, rename, rm, writeFile } from "node:fs/promises";
 import { isAbsolute, join, relative, sep } from "node:path";
 import { readHandle, withOpenFile } from "./safe-file.mjs";
 
@@ -166,6 +166,54 @@ export function createKnowledgeStore({ rootDir, getProjectById = async () => nul
     upsert(record);
     return { ...publicRecord(record), content };
   }
+
+  // Read-only aggregate used by HOME. Unlike list(), this never initializes the
+  // SQLite index or rewrites note metadata; it only inspects server-owned files.
+  async function stats({ metadataLimit = 200, metadataBytes = 8192 } = {}) {
+    let entries;
+    try {
+      const rootInfo = await lstat(root);
+      const notesInfo = await lstat(notesDir);
+      if (!rootInfo.isDirectory() || rootInfo.isSymbolicLink() || !notesInfo.isDirectory() || notesInfo.isSymbolicLink()) {
+        fail("Knowledge storage directories must be real directories", 403);
+      }
+      entries = await readdir(notesDir, { withFileTypes: true });
+    } catch (error) {
+      if (error?.code === "ENOENT") return { available: true, total: 0, pinned: 0, projectIds: [], truncated: false };
+      throw error;
+    }
+
+    const notes = entries.filter(entry => entry.isFile() && /^[0-9a-f-]{36}\.md$/i.test(entry.name));
+    let pinned = 0;
+    const projectIds = new Set();
+    for (const entry of notes.slice(0, Math.max(0, metadataLimit))) {
+      let handle = null;
+      try {
+        handle = await open(join(notesDir, entry.name), "r");
+        const buffer = Buffer.alloc(metadataBytes);
+        const { bytesRead } = await handle.read(buffer, 0, metadataBytes, 0);
+        const firstLine = buffer.subarray(0, bytesRead).toString("utf8").split(/\r?\n/, 1)[0];
+        if (!firstLine.startsWith(META_START)) continue;
+        const end = firstLine.indexOf(META_END, META_START.length);
+        if (end < 0) continue;
+        const metadata = JSON.parse(firstLine.slice(META_START.length, end));
+        if (metadata?.pinned === true) pinned += 1;
+        if (typeof metadata?.projectId === "string" && metadata.projectId) projectIds.add(metadata.projectId.slice(0, 200));
+      } catch {
+        // A partially written or damaged note must not make the HOME summary fail.
+      } finally {
+        await handle?.close().catch(() => {});
+      }
+    }
+    return {
+      available: true,
+      total: notes.length,
+      pinned,
+      projectIds: [...projectIds],
+      truncated: notes.length > metadataLimit
+    };
+  }
+
   async function list() {
     await initialize();
     await rebuild();
@@ -236,5 +284,5 @@ export function createKnowledgeStore({ rootDir, getProjectById = async () => nul
     }
     return { ok: true, notes: seen.size, recovered };
   }
-  return { initialize, list, create, read: load, update, remove, rebuild, close() { db?.close(); db = null; ready = null; }, rootDir: root };
+  return { initialize, list, stats, create, read: load, update, remove, rebuild, close() { db?.close(); db = null; ready = null; }, rootDir: root };
 }
