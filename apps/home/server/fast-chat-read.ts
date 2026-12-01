@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parseFastChatRequest, parseFastInterruptRequest, parseFastExecution, isObject } from "@devmoter/contracts";
+import { parseFastChatRequest, parseFastInterruptRequest, parseFastDeclineRequest, parseFastApprovalPreviews, parseFastExecution, isObject } from "@devmoter/contracts";
 import type { HomeAuth, AuthFetcher } from "./home-auth.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readHomeServiceToken } from "./service-token.ts";
@@ -40,7 +40,9 @@ export function projectHistory(value: unknown, threadId: string) {
   }
   const execution = value.execution === undefined ? undefined : parseFastExecution(value.execution);
   if (execution === null) return null;
-  return { version: 1, backend: "codex", threadId, messages, truncated: value.truncated, ...(execution ? { execution } : {}) };
+  const approvals = value.approvals === undefined ? undefined : parseFastApprovalPreviews(value.approvals, execution?.turnId ?? null);
+  if (approvals === null) return null;
+  return { version: 1, backend: "codex", threadId, messages, truncated: value.truncated, ...(execution ? { execution } : {}), ...(approvals ? { approvals } : {}) };
 }
 
 export async function handleFastChatRead(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
@@ -165,4 +167,47 @@ export async function handleFastChatInterrupt(req: IncomingMessage, res: ServerR
     }
     sendJson(res, 200, { version: 1, backend: "codex", accepted: true, threadId: input.threadId, turnId: input.turnId });
   } catch { fail(503, "interrupt-unavailable", forwarded ? "unknown" : "not-dispatched"); }
+}
+
+/** Declining an approval never authorizes execution. */
+export async function handleFastChatDecline(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
+  fetcher: AuthFetcher = (url, init) => fetch(url, init)): Promise<void> {
+  const fail = (status: number, error: string, outcome = "not-dispatched") => sendJson(res, status, { error, outcome });
+  if (env.DEVMOTER_HOME_FAST_CHAT !== "1" || env.DEVMOTER_HOME_FAST_DECLINE !== "1") { fail(404, "not-found"); return; }
+  if (req.method !== "POST") { res.setHeader("Allow", "POST"); fail(405, "method-not-allowed"); return; }
+  if (auth.mode !== "required") { fail(401, "login-required"); return; }
+  if (!originMatches(req) || req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") { fail(403, "decline-denied"); return; }
+  let input;
+  try { input = parseFastDeclineRequest(await body(req)); }
+  catch { fail(400, "invalid-request"); return; }
+  if (!input) { fail(400, "invalid-request"); return; }
+  const base = parseLoopbackUrl(env.DEVMOTER_HOME_FAST_URL);
+  const credential = await readHomeServiceToken(env);
+  if (!base || !credential) { fail(503, "decline-unavailable"); return; }
+  let forwarded = false;
+  try {
+    const minted = await auth.mintFastDecline(req, input.threadId, input.turnId, input.approvalId);
+    if ("status" in minted) { fail(minted.status, "decline-denied"); return; }
+    forwarded = true;
+    const response = await fetcher(new URL("/v1/home/chat/decline", base), {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ ...input, ticket: minted.ticket })
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      fail(503, "decline-outcome-unknown", "unknown"); return;
+    }
+    const raw = await readCapped(response, 4096);
+    const result: unknown = raw ? JSON.parse(raw) : null;
+    if (!isObject(result) || result.version !== 1 || result.backend !== "codex" || result.accepted !== true ||
+        result.threadId !== input.threadId || result.turnId !== input.turnId || result.approvalId !== input.approvalId) {
+      fail(503, "decline-outcome-unknown", "unknown"); return;
+    }
+    const session = await auth.check(req);
+    if (session === "none" || session === "unavailable") {
+      fail(session === "none" ? 401 : 503, "decline-outcome-unknown", "unknown"); return;
+    }
+    sendJson(res, 200, { version: 1, backend: "codex", accepted: true, threadId: input.threadId, turnId: input.turnId, approvalId: input.approvalId });
+  } catch { fail(503, "decline-unavailable", forwarded ? "unknown" : "not-dispatched"); }
 }
