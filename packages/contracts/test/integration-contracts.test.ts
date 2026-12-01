@@ -331,7 +331,7 @@ test("manifest schema and validator agree on module identifier shape", () => {
   const schema = JSON.parse(readFileSync(new URL("../schemas/module-manifest.schema.json", import.meta.url), "utf8"));
   const pattern = new RegExp(schema.properties.id.pattern);
   for (const id of ["fast", "security-agent", "x", "FAST", "../fast", "a/b", "a".repeat(33)]) {
-    assert.equal(pattern.test(id), isModuleIntegrationManifest({ ...manifest, id }), id);
+    assert.equal(pattern.test(id), isModuleIntegrationManifest({ ...manifest, id, dependencies: [] }), id);
   }
 });
 
