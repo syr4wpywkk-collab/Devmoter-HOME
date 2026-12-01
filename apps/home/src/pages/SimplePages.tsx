@@ -163,6 +163,18 @@ export function SettingsPage({ preferences, update, auth, recovery, onAuthChange
       {auth?.session ? <PermissionCenter /> : null}
       {auth?.session ? <VaultCenter /> : null}
       <div className="dm-card">
+        <h2>{t("settings.backup.title")}</h2>
+        <p className="dm-muted">{t("settings.backup.intro")}</p>
+        <dl className="dm-facts">
+          <dt>{t("settings.backup.target")}</dt><dd>{t("settings.backup.targetValue")}</dd>
+          <dt>{t("settings.backup.destination")}</dt><dd>{t("settings.backup.destinationValue")}</dd>
+          <dt>{t("settings.backup.encryption")}</dt><dd>{t("settings.backup.encryptionValue")}</dd>
+          <dt>{t("settings.backup.schedule")}</dt><dd>{t("settings.backup.scheduleValue")}</dd>
+          <dt>{t("settings.backup.lastResult")}</dt><dd>{t("settings.backup.lastResultValue")}</dd>
+          <dt>{t("settings.backup.restoreTest")}</dt><dd>{t("settings.backup.restoreTestValue")}</dd>
+        </dl>
+      </div>
+      <div className="dm-card">
         <h2>{t("settings.privacy")}</h2>
         <p>{t("settings.privacyBody")}</p>
       </div>
