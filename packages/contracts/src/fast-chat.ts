@@ -69,3 +69,35 @@ export function parseFastInterruptRequest(value: unknown): FastInterruptRequest 
       v.version !== 1 || v.backend !== "codex" || v.action !== "interrupt-turn" || !isId(v.threadId) || !isId(v.turnId)) return null;
   return { version: 1, backend: "codex", action: "interrupt-turn", threadId: v.threadId, turnId: v.turnId };
 }
+
+export type FastDeclineRequest = { version: 1; backend: "codex"; action: "decline-approval"; threadId: string; turnId: string; approvalId: string };
+const APPROVAL_ID = /^[0-9a-f]{64}$/;
+export function parseFastDeclineRequest(value: unknown): FastDeclineRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!exactKeys(v, ["version", "backend", "action", "threadId", "turnId", "approvalId"]) ||
+      v.version !== 1 || v.backend !== "codex" || v.action !== "decline-approval" || !isId(v.threadId) || !isId(v.turnId) ||
+      typeof v.approvalId !== "string" || !APPROVAL_ID.test(v.approvalId)) return null;
+  return { version: 1, backend: "codex", action: "decline-approval", threadId: v.threadId, turnId: v.turnId, approvalId: v.approvalId };
+}
+export interface FastApprovalPreview {
+  approvalId: string;
+  turnId: string;
+  kind: "command" | "file-change";
+  description: string;
+}
+export function parseFastApprovalPreviews(value: unknown, turnId: string | null): FastApprovalPreview[] | null {
+  if (!Array.isArray(value) || value.length > 10) return null;
+  const items: FastApprovalPreview[] = [];
+  const seen = new Set<string>();
+  for (const item of value) {
+    if (!item || typeof item !== "object" || Array.isArray(item)) return null;
+    const v = item as Record<string, unknown>;
+    if (typeof v.approvalId !== "string" || !APPROVAL_ID.test(v.approvalId) || seen.has(v.approvalId) ||
+        !isId(v.turnId) || v.turnId !== turnId || (v.kind !== "command" && v.kind !== "file-change") ||
+        typeof v.description !== "string" || v.description.length > 2048) return null;
+    seen.add(v.approvalId);
+    items.push({ approvalId: v.approvalId, turnId: v.turnId, kind: v.kind, description: v.description });
+  }
+  return items;
+}
