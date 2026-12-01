@@ -246,10 +246,16 @@ package under `modules/fast/vendor/calc-wasm/`, loaded by
 copies a build from `modules/math-engine` into FAST. FAST also carries a
 duplicated `modules/fast/math-engine/` source/fixture tree.
 
-That duplication is a drift risk. This session treats `modules/math-engine` as
-the canonical source but does not modify FAST's track-owned files. FAST/Office
-integration work should migrate consumers to one build artifact/versioned
-interface, then update or remove the duplicate in the owning track.
+That duplication is a drift risk. Verification on the merged HOME snapshot
+confirmed drift, not just duplication: FAST's compiled artifact exposes the old
+constructor/getValue surface but lacks canonical `WasmWorkbook.empty()`,
+`getCalculatedValue()`, `setEvaluationTimeoutMs()` and `setMaxEvalSteps()`.
+FAST's adapter therefore has to probe the artifact and fail closed for workbook
+shapes the old artifact cannot represent. `modules/math-engine` remains the
+canonical source. A complete fix requires rebuilding the WASM artifact from
+this tree (see `modules/fast/vendor/calc-wasm/NOTICE.md`) and refreshing FAST's
+generated bundle; until then the runtime must be reported as the legacy path,
+not as completed canonical Math Engine integration.
 
 ### DevAgent
 
