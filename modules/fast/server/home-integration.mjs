@@ -106,8 +106,10 @@ function sessionId(raw) {
 function publicSession(raw, backend) {
   const id = sessionId(raw);
   if (!id) return null;
-  const status = String(raw?.status || raw?.state || "").toLowerCase();
-  const updatedAt = timeMs(raw?.updatedAt ?? raw?.updated_at ?? raw?.lastActivityAt ?? raw?.last_active_at ?? raw?.createdAt ?? raw?.created_at);
+  const rawStatus = raw?.status ?? raw?.state;
+  const status = String(typeof rawStatus === "object" && rawStatus !== null ? rawStatus.type ?? "" : rawStatus ?? "").toLowerCase();
+  const timestamp = raw?.updatedAt ?? raw?.updated_at ?? raw?.time?.updated ?? raw?.lastActivityAt ?? raw?.last_active_at ?? raw?.createdAt ?? raw?.created_at ?? raw?.time?.created;
+  const updatedAt = timeMs(backend === "codex" && typeof timestamp === "number" && Math.abs(timestamp) < 1e11 ? timestamp * 1000 : timestamp);
   return {
     backend,
     id,
