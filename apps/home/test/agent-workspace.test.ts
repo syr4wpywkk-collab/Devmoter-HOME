@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
+import { fastLoopbackFetch } from "../server/fast-ui-gateway.ts";
 import { AGENT_WORKSPACE_PREFIX, agentWorkspaceRoute, createAgentWorkspaceGateway } from "../server/agent-workspace.ts";
 import { type HomeAuth } from "../server/home-auth.ts";
 
@@ -43,7 +44,8 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
   const port = (server.address() as { port: number }).port;
   const endpoint = "http://127.0.0.1:" + port;
   const home = "devmoter_home_session=home1; devmoter_home_device=device1";
-  const call = (suffix: string, init: RequestInit = {}) => fetch(endpoint + prefix + suffix, {
+  // Send the actual public Host using the HTTP transport; Node fetch normalizes it to loopback.
+  const call = (suffix: string, init: RequestInit = {}) => fastLoopbackFetch(endpoint + prefix + suffix, {
     ...init, headers: { host: "pc.example.ts.net", ...(init.headers as Record<string, string>) },
   });
   try {
