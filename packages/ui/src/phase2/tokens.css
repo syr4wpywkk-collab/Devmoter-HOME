@@ -1,0 +1,63 @@
+/* Phase 2 Design Tokens (#183) */
+:root {
+  /* Colors - Light (default) */
+  --dm-bg-canvas: #f8fafc;
+  --dm-bg-surface: #ffffff;
+  --dm-bg-elevated: #f1f5f9;
+  --dm-text-primary: #0f172a;
+  --dm-text-secondary: #475569;
+  --dm-text-muted: #64748b;
+  --dm-border-default: #e2e8f0;
+  --dm-border-focus: #3b82f6;
+
+  /* Accent & Status */
+  --dm-accent-primary: #2563eb;
+  --dm-accent-hover: #1d4ed8;
+  --dm-accent-contrast: #ffffff;
+  --dm-status-success: #16a34a;
+  --dm-status-warning: #d97706;
+  --dm-status-danger: #dc2626;
+
+  /* Spacing */
+  --dm-space-1: 0.25rem;
+  --dm-space-2: 0.5rem;
+  --dm-space-3: 0.75rem;
+  --dm-space-4: 1rem;
+  --dm-space-6: 1.5rem;
+  --dm-space-8: 2rem;
+
+  /* Typography */
+  --dm-font-sans: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --dm-font-mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  --dm-text-xs: 0.75rem;
+  --dm-text-sm: 0.875rem;
+  --dm-text-base: 1rem;
+  --dm-text-lg: 1.125rem;
+  --dm-text-xl: 1.25rem;
+
+  /* Radius & Elevation */
+  --dm-radius-sm: 0.25rem;
+  --dm-radius-md: 0.5rem;
+  --dm-radius-lg: 0.75rem;
+  --dm-shadow-sm: 0 1px 2px 0 rgb(0 0 0 / 0.05);
+  --dm-shadow-md: 0 4px 6px -1px rgb(0 0 0 / 0.1);
+
+  /* Z-Index */
+  --dm-z-base: 0;
+  --dm-z-sticky: 20;
+  --dm-z-overlay: 40;
+  --dm-z-modal: 50;
+}
+
+[data-theme="dark"] {
+  --dm-bg-canvas: #0b1120;
+  --dm-bg-surface: #111827;
+  --dm-bg-elevated: #1e293b;
+  --dm-text-primary: #f8fafc;
+  --dm-text-secondary: #cbd5e1;
+  --dm-text-muted: #94a3b8;
+  --dm-border-default: #334155;
+  --dm-border-focus: #60a5fa;
+  --dm-accent-primary: #3b82f6;
+  --dm-accent-hover: #2563eb;
+}
