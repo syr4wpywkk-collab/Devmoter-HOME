@@ -823,7 +823,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     try {
       res = await fetchWithTimeout(
         (input, request) => fetch(input, request),
-        `/api/opencode${path}`,
+        fastAppPath(`/api/opencode${path}`),
         {
           ...init,
           headers: {
@@ -904,7 +904,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     }
     const res = await fetchWithTimeout(
       (input, request) => fetch(input, request),
-      path,
+      fastAppPath(path),
       { ...init, headers, cache: method === "GET" ? "no-store" : undefined },
       REMOTE_REQUEST_TIMEOUT_MS,
       () => new Error(t("opencode.errors.devmoterTimeout"))
@@ -2382,7 +2382,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     const data = await fileToDataUrl(file);
     const response = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/codex/upload",
+      fastAppPath("/api/codex/upload"),
       {
         method: "POST",
         headers: { "content-type": "application/json", "x-pocket-operation-id": operationId() },
@@ -3200,11 +3200,11 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     for (let page = 0; page < 4; page += 1) {
       const response = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/workspace-control/events?sessionId=" +
+        fastAppPath("/api/workspace-control/events?sessionId=" +
           encodeURIComponent(sessionId) +
           "&after=" +
           encodeURIComponent(cursor) +
-          "&limit=500",
+          "&limit=500"),
         { cache: "no-store" },
         REMOTE_REQUEST_TIMEOUT_MS,
         () => new Error(t("opencode.reconnect.replayTimeout"))

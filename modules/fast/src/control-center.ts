@@ -1,3 +1,4 @@
+import { fastAppPath, fastWebSocketUrl } from "./home-mount-paths.mjs";
 import "./control-center.css";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
@@ -108,7 +109,7 @@ async function terminalFetch(
   const auth = terminalAuthorization(false);
   if (auth) headers.set("authorization", auth);
 
-  let response = await fetch(path, {
+  let response = await fetch(fastAppPath(path), {
     ...init,
     headers,
     cache: "no-store",
@@ -120,7 +121,7 @@ async function terminalFetch(
     const next = terminalAuthorization(true);
     if (next) {
       headers.set("authorization", next);
-      response = await fetch(path, {
+      response = await fetch(fastAppPath(path), {
         ...init,
         headers,
         cache: "no-store",
@@ -496,7 +497,7 @@ export function mountControlCenter() {
   indexTab.addEventListener("click", () => setTab("index"));
 
   async function loadProjects() {
-    const response = await fetch("/api/projects", { cache: "no-store" });
+    const response = await fetch(fastAppPath("/api/projects"), { cache: "no-store" });
     const payload = await jsonOrError<{ projects?: ProjectSummary[] }>(response);
     projects = (payload.projects || []).filter(project => project.available !== false);
     if (!activeProjectId || !projects.some(project => project.id === activeProjectId)) {
@@ -506,7 +507,7 @@ export function mountControlCenter() {
 
   async function checkTrustedDeviceStatus(): Promise<Error | null> {
     try {
-      const response = await fetch("/api/devices", { cache: "no-store" });
+      const response = await fetch(fastAppPath("/api/devices"), { cache: "no-store" });
       await jsonOrError(response);
       return null;
     } catch (error) {
@@ -847,8 +848,7 @@ export function mountControlCenter() {
       const ticketPayload = await jsonOrError<{ ticket: string }>(ticketResponse);
       if (generation !== socketGeneration || panel.classList.contains("hidden") || terminalRecord !== record) return;
 
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const socketUrl = `${protocol}//${location.host}/api/terminal/sessions/${encodeURIComponent(record.session.id)}/socket?after=${lastSeq}`;
+      const socketUrl = fastWebSocketUrl(`/api/terminal/sessions/${encodeURIComponent(record.session.id)}/socket?after=${lastSeq}`);
       const socket = new WebSocket(socketUrl, ["devmoter-terminal.v1", `devmoter-ticket.${ticketPayload.ticket}`]);
       terminalSocket = socket;
       socket.onopen = () => {
@@ -1053,7 +1053,7 @@ export function mountControlCenter() {
         scanResult.textContent = t("safety.scanning");
         void (async () => {
           try {
-            const response = await fetch("/api/safety/command-scan", {
+            const response = await fetch(fastAppPath("/api/safety/command-scan"), {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ command: command.value })
@@ -1109,7 +1109,7 @@ export function mountControlCenter() {
     try {
       const [authError, response] = await Promise.all([
         checkTrustedDeviceStatus(),
-        fetch("/api/safety/permissions", { cache: "no-store" })
+        fetch(fastAppPath("/api/safety/permissions"), { cache: "no-store" })
       ]);
       if (revision !== safetyRevision) return;
       if (authError && showSectionGate(safetySection, authError)) return;
@@ -1134,7 +1134,7 @@ export function mountControlCenter() {
           revoke.disabled = true;
           void (async () => {
             try {
-              const response = await fetch(`/api/safety/permissions/${encodeURIComponent(rule.id)}`, {
+              const response = await fetch(fastAppPath(`/api/safety/permissions/${encodeURIComponent(rule.id)}`), {
                 method: "DELETE",
                 headers: { "x-pocket-operation-id": `permission-revoke-${uid()}` }
               });
@@ -1251,7 +1251,7 @@ export function mountControlCenter() {
       try {
         const [authError, response] = await Promise.all([
           trustCheck,
-          fetch(`/api/projects/${encodeURIComponent(projectId)}/index/status`, { cache: "no-store" })
+          fetch(fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/status`), { cache: "no-store" })
         ]);
         if (revision !== projectRevision || statusRevision !== indexStatusRevision || projectId !== currentProject()) return;
         if (authError && showSectionGate(indexSection, authError)) {
@@ -1309,7 +1309,7 @@ export function mountControlCenter() {
       try {
         const exclude = excludes.value.split(",").map(value => value.trim()).filter(Boolean);
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index/rebuild`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/rebuild`),
           {
             method: "POST",
             headers: {
@@ -1345,7 +1345,7 @@ export function mountControlCenter() {
       status.textContent = t("index.deletingStatus");
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index`),
           {
             method: "DELETE",
             headers: { "x-pocket-operation-id": `index-delete-${uid()}` }
@@ -1373,7 +1373,7 @@ export function mountControlCenter() {
       searchButton.disabled = true;
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index/search?q=${encodeURIComponent(query.value)}`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/search?q=${encodeURIComponent(query.value)}`),
           { cache: "no-store" }
         );
         const payload = await jsonOrError<{
@@ -1415,7 +1415,7 @@ export function mountControlCenter() {
       showMap.disabled = true;
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/map`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/map`),
           { cache: "no-store" }
         );
         const payload = await jsonOrError<{
