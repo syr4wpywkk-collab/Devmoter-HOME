@@ -20,6 +20,7 @@ import {
   setMetadata,
   createDocument,
 } from "./pdf-engine.mjs";
+import { runOfficeTask } from "./office-task.mjs";
 
 export const PDF_LIMITS = Object.freeze({
   pages: 512,
@@ -39,12 +40,9 @@ const fail = (message, status = 400) =>
 const CONTROL = /[\u0000-\u0008\u000e-\u001d\u001f]/;
 
 /**
- * Parse stored .pdf bytes into the validated model. Throws 400 on malformed
- * documents or limit violations; the store keeps unparsable uploads read-only.
- * XFA forms cannot be read or written by pdf-lib — those are stored with the
- * projection but form fills are rejected at op validation.
+ * Parse stored .pdf bytes into the validated model in-process.
  */
-export async function parsePdf(bytes) {
+export async function parsePdfInProcess(bytes) {
   const data = new Uint8Array(bytes);
   let info;
   let extracted;
@@ -99,6 +97,31 @@ export async function parsePdf(bytes) {
   if (fields.length > PDF_LIMITS.fields)
     throw fail("PDFが大きすぎるか、破損しています。");
   return { info, metadata: metadata || {}, pages, fields, formSupported };
+}
+
+/**
+ * Parse stored .pdf bytes into the validated model in an isolated child-process
+ * worker (unless `options.inProcess` is true). Throws 400 on malformed
+ * documents or limit violations; the store keeps unparsable uploads read-only.
+ */
+export async function parsePdf(bytes, options = {}) {
+  if (options.inProcess) return parsePdfInProcess(bytes);
+  try {
+    return await runOfficeTask(
+      "pdf:parse",
+      { bytesBase64: Buffer.from(bytes).toString("base64") },
+      {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        maxOldSpaceMb: options.maxOldSpaceMb,
+      },
+    );
+  } catch (error) {
+    if (error?.status) throw error;
+    if (error?.cancelled) throw fail("PDF処理がキャンセルされました。", 499);
+    if (error?.timedOut) throw fail("PDF処理がタイムアウトしました。", 504);
+    throw fail("PDFファイルを読み込めません。");
+  }
 }
 
 /**
@@ -332,12 +355,9 @@ export function validatePdfShapeOps(model, ops) {
 }
 
 /**
- * Build a brand-new PDF from drawn text lines (AI document generation).
- * `pages` is pre-laid-out [{text, size}] lines; the standard font is
- * Latin-only so callers keep generated text in that repertoire — anything
- * the engine cannot encode fails the whole generation, never a partial file.
+ * Build a brand-new PDF from drawn text lines in-process.
  */
-export async function buildPdf({ title, pages }) {
+export async function buildPdfInProcess({ title, pages }) {
   if (
     !Array.isArray(pages) ||
     !pages.length ||
@@ -369,8 +389,54 @@ export async function buildPdf({ title, pages }) {
   }
 }
 
-/** Apply a validated op to stored bytes; returns new whole-document bytes. */
-export async function applyPdfOp(bytes, op) {
+/**
+ * Build a brand-new PDF from drawn text lines (AI document generation) in an
+ * isolated child-process worker (unless `options.inProcess` is true).
+ */
+export async function buildPdf({ title, pages }, options = {}) {
+  if (options.inProcess) return buildPdfInProcess({ title, pages });
+  if (
+    !Array.isArray(pages) ||
+    !pages.length ||
+    pages.length > PDF_LIMITS.pages ||
+    pages.some(
+      (lines) =>
+        !Array.isArray(lines) ||
+        !lines.length ||
+        lines.length > 60 ||
+        lines.some(
+          (line) =>
+            !line ||
+            typeof line.text !== "string" ||
+            Buffer.byteLength(line.text) > PDF_LIMITS.pageText ||
+            CONTROL.test(line.text) ||
+            (line.size !== undefined &&
+              !(Number.isFinite(line.size) && line.size >= 6 && line.size <= 72)),
+        ),
+    )
+  )
+    throw fail("AIの生成結果が不正です。");
+  try {
+    const res = await runOfficeTask(
+      "pdf:build",
+      { title: typeof title === "string" ? title : undefined, pages },
+      {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        maxOldSpaceMb: options.maxOldSpaceMb,
+      },
+    );
+    return new Uint8Array(Buffer.from(res.bytesBase64, "base64"));
+  } catch (error) {
+    if (error?.status) throw error;
+    if (error?.cancelled) throw fail("PDF処理がキャンセルされました。", 499);
+    if (error?.timedOut) throw fail("PDF処理がタイムアウトしました。", 504);
+    throw fail("AIの生成結果をPDF化できませんでした。");
+  }
+}
+
+/** Apply a validated op to stored bytes in-process; returns new whole-document bytes. */
+export async function applyPdfOpInProcess(bytes, op) {
   const data = new Uint8Array(bytes);
   try {
     switch (op.kind) {
@@ -397,6 +463,31 @@ export async function applyPdfOp(bytes, op) {
     }
   } catch (error) {
     if (error?.status) throw error;
+    throw fail("PDFを保存できませんでした。");
+  }
+}
+
+/**
+ * Apply a validated op to stored bytes in an isolated child-process worker
+ * (unless `options.inProcess` is true); returns new whole-document bytes.
+ */
+export async function applyPdfOp(bytes, op, options = {}) {
+  if (options.inProcess) return applyPdfOpInProcess(bytes, op);
+  try {
+    const res = await runOfficeTask(
+      "pdf:apply",
+      { bytesBase64: Buffer.from(bytes).toString("base64"), op },
+      {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        maxOldSpaceMb: options.maxOldSpaceMb,
+      },
+    );
+    return new Uint8Array(Buffer.from(res.bytesBase64, "base64"));
+  } catch (error) {
+    if (error?.status) throw error;
+    if (error?.cancelled) throw fail("PDF処理がキャンセルされました。", 499);
+    if (error?.timedOut) throw fail("PDF処理がタイムアウトしました。", 504);
     throw fail("PDFを保存できませんでした。");
   }
 }
