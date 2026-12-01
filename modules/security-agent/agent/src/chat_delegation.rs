@@ -16,10 +16,7 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 #[derive(Clone, PartialEq, Eq)]
 enum Operation {
     Read,
-    Send {
-        request_id: String,
-        text_digest: String,
-    },
+    Send { request_id: String, text_digest: String },
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -29,9 +26,7 @@ pub struct ChatBinding {
 }
 
 fn valid_id(id: &str) -> bool {
-    !id.is_empty()
-        && id.len() <= 128
-        && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
 impl ChatBinding {
@@ -61,15 +56,14 @@ impl ChatBinding {
     }
 
     fn action(&self) -> Action {
-        match self.operation {
+        match &self.operation {
             Operation::Read => Action::Read,
             Operation::Send { .. } => Action::Execute,
         }
     }
 
     pub fn resource(&self) -> Resource {
-        Resource::new(ResourceKind::Module, format!("codex-thread:{}", self.thread_id))
-            .in_module("fast")
+        Resource::new(ResourceKind::Module, format!("codex-thread:{}", self.thread_id)).in_module("fast")
     }
 }
 
@@ -126,9 +120,7 @@ fn live_owner(view: &PolicyView<'_>, id: &str, binding: &ChatBinding) -> Option<
     } else {
         DefendedOp::ToolExecution
     };
-    if !view.defense.check(&owner, op).allowed
-        || !view.defense.check(&audience(), op).allowed
-    {
+    if !view.defense.check(&owner, op).allowed || !view.defense.check(&audience(), op).allowed {
         return None;
     }
     let decision = view.permissions.authorize(&AccessRequest {
@@ -150,6 +142,7 @@ struct Pending {
     owner: Principal,
     device: String,
     token_issued_at: u64,
+    issued: u64,
     expires: u64,
     binding: ChatBinding,
 }
@@ -173,8 +166,7 @@ impl ChatDelegations {
         audit: impl FnOnce(&Principal, &Resource) -> bool,
     ) -> Result<String, DelegationError> {
         self.pending.retain(|_, p| view.now < p.expires);
-        let current = live_owner(view, &authenticated_session.id, &binding)
-            .ok_or(DelegationError::Denied)?;
+        let current = live_owner(view, &authenticated_session.id, &binding).ok_or(DelegationError::Denied)?;
         if current.principal != authenticated_session.principal
             || current.device_id != authenticated_session.device_id
             || current.token_issued_at != authenticated_session.token_issued_at
@@ -184,10 +176,7 @@ impl ChatDelegations {
         if self.pending.len() >= MAX_PENDING {
             return Err(DelegationError::Capacity);
         }
-        let ticket = format!(
-            "dsachat_{}",
-            hex(&random_bytes::<32>().map_err(|_| DelegationError::Unavailable)?)
-        );
+        let ticket = format!("dsachat_{}", hex(&random_bytes::<32>().map_err(|_| DelegationError::Unavailable)?));
         let digest = sha256_hex(ticket.as_bytes());
         if self.pending.contains_key(&digest) {
             return Err(DelegationError::Unavailable);
@@ -202,6 +191,7 @@ impl ChatDelegations {
                 owner: current.principal,
                 device: current.device_id.ok_or(DelegationError::Denied)?,
                 token_issued_at: current.token_issued_at,
+                issued: view.now,
                 expires: current.expires_at.min(view.now.saturating_add(TTL_MS)),
                 binding,
             },
@@ -228,7 +218,7 @@ impl ChatDelegations {
             return Err(DelegationError::Invalid);
         }
         let pending = self.pending.remove(&sha256_hex(ticket.as_bytes())).ok_or(DelegationError::Invalid)?;
-        if view.now >= pending.expires || &pending.binding != binding {
+        if view.now < pending.issued || view.now >= pending.expires || &pending.binding != binding {
             return Err(DelegationError::Denied);
         }
         let current = live_owner(view, &pending.session_id, binding).ok_or(DelegationError::Denied)?;
@@ -242,5 +232,159 @@ impl ChatDelegations {
             return Err(DelegationError::Unavailable);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use dsa_core::identity::SessionPolicy;
+
+    const NOW: u64 = 1_000_000;
+
+    struct Fixture {
+        registry: SessionRegistry,
+        owner: Session,
+        permissions: PermissionEngine,
+        defense: DefenseState,
+    }
+
+    impl Fixture {
+        fn new(method: AuthMethod, mfa: bool) -> Self {
+            let mut registry = SessionRegistry::new();
+            let (owner, _) = registry
+                .issue(Principal::user("owner"), method, mfa, Some("home-test-device".into()), NOW, SessionPolicy::default())
+                .unwrap();
+            let mut permissions = PermissionEngine::new();
+            permissions.bootstrap_owner(&owner.principal, NOW).unwrap();
+            Self {
+                registry,
+                owner,
+                permissions,
+                defense: DefenseState::default(),
+            }
+        }
+
+        fn view(&self, now: u64) -> PolicyView<'_> {
+            PolicyView {
+                owner: Some("owner"),
+                sessions: &self.registry,
+                permissions: &self.permissions,
+                defense: &self.defense,
+                now,
+            }
+        }
+    }
+
+    fn send(text: &str) -> ChatBinding {
+        ChatBinding::send("thread-1", "request-1", text).unwrap()
+    }
+
+    fn audited(_: &Principal, _: &Resource) -> bool {
+        true
+    }
+
+    #[test]
+    fn ticket_is_bound_to_one_operation_and_consumed_once() {
+        let f = Fixture::new(AuthMethod::Mfa, true);
+        let mut book = ChatDelegations::default();
+        let binding = send("hello");
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &Principal::agent("other"), &ticket, &binding, audited),
+            Err(DelegationError::Denied)
+        );
+        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited), Ok(()));
+        assert_eq!(
+            book.redeem(&f.view(NOW + 2), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Invalid)
+        );
+
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &send("changed"), audited),
+            Err(DelegationError::Denied)
+        );
+        assert_eq!(
+            book.redeem(&f.view(NOW + 2), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Invalid)
+        );
+    }
+
+    #[test]
+    fn expiry_and_revocation_are_rechecked() {
+        let mut f = Fixture::new(AuthMethod::Passkey, true);
+        let mut book = ChatDelegations::default();
+        let binding = ChatBinding::read("thread-1").unwrap();
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(
+            book.redeem(&f.view(NOW + TTL_MS), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Denied)
+        );
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        f.registry.revoke(&f.owner.id, NOW + 1);
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Denied)
+        );
+    }
+
+    #[test]
+    fn permission_and_defense_changes_deny_redemption() {
+        let mut f = Fixture::new(AuthMethod::Mfa, true);
+        let mut book = ChatDelegations::default();
+        let binding = send("hello");
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        f.permissions = PermissionEngine::new();
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Denied)
+        );
+        f.permissions.bootstrap_owner(&f.owner.principal, NOW).unwrap();
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        f.defense.fail_closed = true;
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited),
+            Err(DelegationError::Denied)
+        );
+    }
+
+    #[test]
+    fn weak_assurance_or_missing_owner_cannot_mint() {
+        let mut book = ChatDelegations::default();
+        for method in [AuthMethod::Password, AuthMethod::TrustedDevice, AuthMethod::Recovery, AuthMethod::ServiceToken] {
+            let f = Fixture::new(method, true);
+            assert_eq!(book.mint(&f.view(NOW), &f.owner, send("hello"), audited), Err(DelegationError::Denied));
+        }
+        let f = Fixture::new(AuthMethod::Mfa, true);
+        let mut view = f.view(NOW);
+        view.owner = None;
+        assert_eq!(book.mint(&view, &f.owner, send("hello"), audited), Err(DelegationError::Denied));
+    }
+
+    #[test]
+    fn audit_failure_never_releases_authority() {
+        let f = Fixture::new(AuthMethod::Mfa, true);
+        let mut book = ChatDelegations::default();
+        let binding = send("hello");
+        assert_eq!(
+            book.mint(&f.view(NOW), &f.owner, binding.clone(), |_, _| false),
+            Err(DelegationError::Unavailable)
+        );
+        assert!(book.pending.is_empty());
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, |_, _| false),
+            Err(DelegationError::Unavailable)
+        );
+        assert!(book.pending.is_empty());
+    }
+
+    #[test]
+    fn malformed_binding_is_rejected() {
+        assert!(ChatBinding::read("../thread").is_none());
+        assert!(ChatBinding::send("thread", "request", " ").is_none());
+        assert!(ChatBinding::send("thread", "request", &"あ".repeat(MAX_TEXT_BYTES)).is_none());
+        assert!(ChatBinding::send("thread", "request", "a").is_some());
     }
 }
