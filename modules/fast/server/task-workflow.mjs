@@ -24,8 +24,8 @@ async function readOwnedTextFile(target, messages) {
   try {
     return await withOpenFile(target, { noFollow: true }, async (handle, info) => {
       if (!info.isFile()) throw new Error(messages.notFile);
-      if (messages.tooLarge && info.size > MAX_FILE) throw new Error(messages.tooLarge);
-      return { mode: info.mode & 0o777, text: await readHandle(handle, Number.POSITIVE_INFINITY, "utf8") };
+      if (info.size > MAX_FILE) throw new Error(messages.tooLarge);
+      return { mode: info.mode & 0o777, text: await readHandle(handle, MAX_FILE, "utf8") };
     });
   } catch (error) {
     if (error?.code === "ELOOP") throw new Error(messages.symlink);
@@ -435,6 +435,13 @@ export function createTaskWorkflow({ homeDir, getProjectById }) {
     return "chore: apply reviewed changes to " + files.length + " files" + (detail ? " (" + detail + ")" : "");
   }
 
+  function expectedAppliedMode(file) {
+    if (file.proposed === null) return null;
+    if (Number.isInteger(file.appliedMode)) return file.appliedMode;
+    if (file.originalExists && Number.isInteger(file.originalMode)) return file.originalMode;
+    return 0o600;
+  }
+
   async function commitChange(projectId, changeId, input = {}) {
     const project = await getProjectById(projectId); await assertRepo(project.path);
     const state = await load();
@@ -447,18 +454,21 @@ export function createTaskWorkflow({ homeDir, getProjectById }) {
       const resolved = await projectPath(project, path, true);
       let exists = true;
       let current = "";
+      let currentMode = null;
       try {
-        ({ text: current } = await readOwnedTextFile(resolved.target, {
+        ({ mode: currentMode, text: current } = await readOwnedTextFile(resolved.target, {
           symlink: "Applied path is no longer a regular file: " + path,
           notFile: "Applied path is no longer a regular file: " + path,
-          tooLarge: null
+          tooLarge: "Applied file exceeds review limit: " + path
         }));
       } catch (error) {
         if (error?.code === "ENOENT") exists = false;
         else throw error;
       }
-      if (exists !== file.appliedExists || (exists && hash(current) !== file.appliedHash)) {
-        throw new Error("Reviewed content changed after apply; review again before commit: " + path);
+      const expectedMode = expectedAppliedMode(file);
+      const modeChanged = exists && expectedMode !== null && currentMode !== expectedMode;
+      if (exists !== file.appliedExists || (exists && hash(current) !== file.appliedHash) || modeChanged) {
+        throw new Error("Reviewed content or mode changed after apply; review again before commit: " + path);
       }
     }
     const dirty = statusPaths((await run("git", ["status", "--porcelain=v1", "-z", "--untracked-files=all"], project.path)).stdout);
@@ -486,9 +496,22 @@ export function createTaskWorkflow({ homeDir, getProjectById }) {
         const accepted = file.decision === "accept" ? file.hunks.map(h => h.id) : file.hunks.filter(h => h.decision === "accept").map(h => h.id);
         if (!accepted.length) continue;
         const p = await projectPath(project, file.path, true);
-        let current = "", exists = true;
-        try { current = await readFile(p.target, "utf8"); } catch (error) { if (error?.code === "ENOENT") exists = false; else throw error; }
-        if (exists !== file.originalExists || hash(current) !== file.originalHash) throw new Error("Context drift detected for " + file.path);
+        let current = "", currentMode = null, exists = true;
+        try {
+          ({ mode: currentMode, text: current } = await readOwnedTextFile(p.target, {
+            symlink: "Symlink paths are not allowed in reviewed changes",
+            notFile: "Proposal target is no longer a regular file: " + file.path,
+            tooLarge: "Existing file exceeds review limit: " + file.path
+          }));
+        } catch (error) {
+          if (error?.code === "ENOENT") exists = false;
+          else throw error;
+        }
+        if (
+          exists !== file.originalExists ||
+          hash(current) !== file.originalHash ||
+          (exists && Number.isInteger(file.originalMode) && currentMode !== file.originalMode)
+        ) throw new Error("Context drift detected for " + file.path);
         const all = accepted.length === file.hunks.length;
         const next = file.proposed === null && all ? null : applyHunks(file.original, file.hunks, accepted);
         plans.push({ file, p, next });
@@ -500,6 +523,7 @@ export function createTaskWorkflow({ homeDir, getProjectById }) {
           await rm(currentPath.target);
           plan.file.appliedExists = false;
           plan.file.appliedHash = null;
+          plan.file.appliedMode = null;
         } else {
           await mkdir(dirname(currentPath.target), { recursive: true, mode: 0o700 });
           const temp = currentPath.target + "." + process.pid + "." + randomUUID() + ".tmp";
@@ -509,6 +533,7 @@ export function createTaskWorkflow({ homeDir, getProjectById }) {
           await rename(temp, currentPath.target);
           plan.file.appliedExists = true;
           plan.file.appliedHash = hash(plan.next);
+          plan.file.appliedMode = mode;
         }
       }
       change.status = "applied"; change.appliedFiles = plans.map(p => p.file.path); change.updatedAt = Date.now();

@@ -57,6 +57,11 @@ export function isHiddenDevinTarget(value) {
   return !DEVIN_UI_ENABLED && value === "devin";
 }
 
+export function shouldPreserveHiddenBackendPreference(storedBackend, resolvedBackend) {
+  return resolvedBackend === DEFAULT_VISIBLE_BACKEND &&
+    (isHiddenQwenTarget(storedBackend) || isHiddenDeepseekTarget(storedBackend) || isHiddenDevinTarget(storedBackend));
+}
+
 export function normalizeVisibleSurface(value, fallback = "home") {
   if (value === "home" || value === "integrations") return value;
   return normalizeVisibleBackend(value, isHiddenQwenTarget(value) || isHiddenDeepseekTarget(value) || isHiddenDevinTarget(value) ? DEFAULT_VISIBLE_BACKEND : fallback);

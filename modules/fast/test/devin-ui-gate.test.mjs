@@ -83,7 +83,7 @@ test("backend source remains intact, and the rollback flag still hides Devin", a
   ]);
   assert.match(flags, /Restored on 2026-12-01/);
   assert.match(main, /mountDevinChat/);
-  assert.match(main, /const preserveHiddenDevin = !DEVIN_UI_ENABLED/);
+  assert.match(main, /shouldPreserveHiddenBackendPreference\(localStorage\.getItem\("opencode-pocket-backend"\), resolved\)/);
   assert.match(main, /devinView.classList.toggle\("hidden", !DEVIN_UI_ENABLED/);
   assert.match(source, /DEVIN_UI_ENABLED \? '<option value="devin">Devin<\/option>'/);
   assert.equal(disabledNavigation.isMainSurface("devin"), false);

@@ -54,10 +54,22 @@ function isModalDialog(dialog) {
   }
 }
 
+function bannerParent(doc) {
+  return [...doc.querySelectorAll("dialog[open]")].findLast(isModalDialog) || doc.body;
+}
+
+function placeBanner(doc, banner) {
+  const parent = bannerParent(doc);
+  if (parent && banner.parentElement !== parent) parent.append(banner);
+}
+
 /** Shows one dismissible banner with a sign-in link; returns the banner element. */
 export function showSessionExpiredBanner(doc = document) {
   const existing = doc.querySelector(".dm-session-expired");
-  if (existing) return existing;
+  if (existing) {
+    placeBanner(doc, existing);
+    return existing;
+  }
   const banner = doc.createElement("div");
   banner.className = "dm-session-expired";
   banner.setAttribute("role", "alert");
@@ -71,17 +83,31 @@ export function showSessionExpiredBanner(doc = document) {
   dismiss.type = "button";
   dismiss.className = "dm-session-expired-dismiss";
   dismiss.textContent = t("sessionExpiry.dismiss");
-  dismiss.addEventListener("click", () => banner.remove());
+  let observer = null;
+  const reposition = () => {
+    if (!banner.isConnected) {
+      observer?.disconnect();
+      doc.removeEventListener("close", reposition, true);
+      return;
+    }
+    placeBanner(doc, banner);
+  };
+  dismiss.addEventListener("click", () => {
+    observer?.disconnect();
+    doc.removeEventListener("close", reposition, true);
+    banner.remove();
+  });
   banner.append(text, signIn, dismiss);
-  // A modal <dialog> (e.g. Office) makes everything outside it inert, so the
-  // banner goes inside the open dialog and moves back out when it closes.
-  const modal = [...doc.querySelectorAll("dialog[open]")].findLast(isModalDialog);
-  if (modal) {
-    modal.append(banner);
-    modal.addEventListener("close", () => { if (banner.isConnected) doc.body.append(banner); }, { once: true });
-  } else {
-    doc.body.append(banner);
+  // A modal <dialog> (e.g. Office) makes everything outside it inert. The
+  // banner follows the active modal even when that dialog opens after the
+  // session expired, and moves back out when the dialog closes.
+  placeBanner(doc, banner);
+  const MutationObserver = doc.defaultView?.MutationObserver;
+  if (MutationObserver) {
+    observer = new MutationObserver(reposition);
+    observer.observe(doc.documentElement, { childList: true, attributes: true, attributeFilter: ["open"], subtree: true });
   }
+  doc.addEventListener("close", reposition, true);
   return banner;
 }
 

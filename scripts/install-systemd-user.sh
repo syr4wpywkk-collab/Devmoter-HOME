@@ -63,13 +63,14 @@ fi
 setting() {
   local key="$1" fallback="$2" value=""
   if [ -f "$ENV_FILE" ]; then
-    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1)"
+    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 | sed 's/[[:space:]]*$//')"
     case "$value" in
       \"*\") value="${value#\"}"; value="${value%\"}" ;;
       \'*\') value="${value#\'}"; value="${value%\'}" ;;
     esac
   fi
   if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
+  value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   printf '%s' "${value:-$fallback}"
 }
 
@@ -144,6 +145,15 @@ case "$SECURITY_AGENT_SETTING" in
   off) SECURITY_AGENT_ENABLED=0 ;;
   *) echo "DEVMOTER_SECURITY_AGENT must be on or off." >&2; exit 1 ;;
 esac
+HOME_AUTH="$(setting DEVMOTER_HOME_AUTH off)"
+HOME_ALLOWED_HOSTS="$(setting DEVMOTER_HOME_ALLOWED_HOSTS "")"
+case "$HOME_AUTH" in off|required) ;; *) echo "DEVMOTER_HOME_AUTH must be off or required." >&2; exit 1 ;; esac
+if [ -n "$HOME_ALLOWED_HOSTS" ] && [ "$HOME_AUTH" != required ]; then
+  echo "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required." >&2; exit 1
+fi
+if [ "$HOME_AUTH" = required ] && [ "$SECURITY_AGENT_ENABLED" = 0 ]; then
+  echo "DEVMOTER_HOME_AUTH=required requires the Security Agent." >&2; exit 1
+fi
 FAST_SIGN_IN_USER="$(setting DEVMOTER_SECURITY_AGENT_SIGN_IN_USER "")"
 if [ -n "$FAST_SIGN_IN_USER" ] && [[ ! "$FAST_SIGN_IN_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
   echo "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER must be a Security Agent account name (1-64 letters, digits, dot, underscore or hyphen)." >&2

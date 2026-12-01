@@ -33,7 +33,8 @@ import {
   isHiddenQwenTarget,
   isVisibleChatBackend,
   normalizeVisibleBackend,
-  normalizeVisibleSurface
+  normalizeVisibleSurface,
+  shouldPreserveHiddenBackendPreference
 } from "./feature-flags.mjs";
 import "./zcode-theme.css";
 
@@ -270,12 +271,10 @@ function applyBackend(next: Backend): Promise<void> {
   const requestedHiddenQwen = isHiddenQwenTarget(next);
   const requestedHiddenDeepseek = isHiddenDeepseekTarget(next);
   const requestedHiddenDevin = isHiddenDevinTarget(next);
-  const preserveHiddenQwen = !QWEN_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "qwen";
-  const preserveHiddenDeepseek = !DEEPSEEK_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "deepseek";
-  const preserveHiddenDevin = !DEVIN_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "devin";
   const resolved: Backend = requestedHiddenQwen || requestedHiddenDeepseek || requestedHiddenDevin ? DEFAULT_VISIBLE_BACKEND : next;
   activeBackend = resolved;
-  if (!requestedHiddenQwen && !requestedHiddenDeepseek && !requestedHiddenDevin && !((preserveHiddenQwen || preserveHiddenDeepseek || preserveHiddenDevin) && resolved === DEFAULT_VISIBLE_BACKEND)) {
+  const preserveHiddenBackend = shouldPreserveHiddenBackendPreference(localStorage.getItem("opencode-pocket-backend"), resolved);
+  if (!requestedHiddenQwen && !requestedHiddenDeepseek && !requestedHiddenDevin && !preserveHiddenBackend) {
     localStorage.setItem("opencode-pocket-backend", resolved);
   }
   homeView.classList.add("hidden");

@@ -1065,6 +1065,7 @@ async function projectRemove(id, res) {
       json(res, 404, { error: "Project not found" });
       return;
     }
+    await projectIndex.remove(id);
     await writeProjectRegistry(next);
     json(res, 200, { ok: true });
   } catch (error) {
@@ -4850,12 +4851,12 @@ server.on("close", () => {
 
 server.listen(PORT, HOST, () => {
   console.log(`DevMoter FAST: http://${HOST}:${PORT}`);
-  console.log(`DevMoter auth: enabled for ${DEVMOTER_AUTH_USERNAME}`);
-  console.log(`OpenCode upstream: ${OPENCODE_URL}`);
-  console.log(`OpenCode directory: ${OPENCODE_DIRECTORY}`);
-  console.log(`Codex binary: ${process.env.CODEX_BIN || "codex"}`);
-  console.log(`Codex cwd: ${process.env.CODEX_CWD || process.cwd()}`);
-  console.log(`Devin binary: ${process.env.DEVIN_BIN || "devin"}`);
+  console.log(`DevMoter auth: enabled for ${redactLog(DEVMOTER_AUTH_USERNAME)}`);
+  console.log(`OpenCode upstream: ${redactLog(OPENCODE_URL)}`);
+  console.log(`OpenCode directory: ${redactLog(OPENCODE_DIRECTORY)}`);
+  console.log(`Codex binary: ${redactLog(process.env.CODEX_BIN || "codex")}`);
+  console.log(`Codex cwd: ${redactLog(process.env.CODEX_CWD || process.cwd())}`);
+  console.log(`Devin binary: ${redactLog(process.env.DEVIN_BIN || "devin")}`);
   controlPlane.start();
   void controlPlane.dispatchEvent("devmoter.lifecycle", "server.started", {
     startedAt: Date.now(),

@@ -26,6 +26,10 @@ const settingsCompiled = ts.transpileModule(await read("../src/settings.ts"), {
 function mountSettings() {
   const dom = new JSDOM("<!doctype html><html><body></body></html>", { url: "https://example.test/" });
   const { window } = dom;
+  window.HTMLElement.prototype.getClientRects = function () {
+    if (this.closest('.hidden, [hidden], [inert], [aria-hidden="true"]')) return [];
+    return [{ width: 44, height: 44 }];
+  };
   const exports = {};
   vm.runInNewContext(settingsCompiled, {
     exports,
@@ -113,11 +117,78 @@ test("A-1: Settings sizes to the space below the unified header, not to the view
   ]);
   assert.doesNotMatch(settingsCss, /\d+dvh/, "no dvh height hacks in Settings");
   assert.match(settingsCss, /\.devmoter-settings-modal\s*\{[^}]*grid-template-rows: minmax\(0, 1fr\)/s);
+  assert.match(settingsCss, /\.devmoter-settings-modal\s*\{[^}]*inset: var\(--dm-viewport-offset-top, 0px\) 0 auto 0/s);
+  assert.match(settingsCss, /\.devmoter-settings-modal\s*\{[^}]*height: var\(--dm-viewport-height, 100%\)/s);
   assert.match(settingsCss, /\.devmoter-settings-sheet\s*\{[^}]*height: min\(100%, 940px\)/s);
   // The same header-aware rule as Tasks / Review / Tools panels.
   assert.match(navCss, /body\.dm-task-first-enabled :is\([^)]*\.devmoter-settings-modal[^)]*\)\s*\{\s*top: calc\(var\(--dw-top-height\)/);
   assert.match(navCss, /body\.dm-task-first-enabled \.dm-tools-panel\s*\{\s*top: calc\(var\(--dw-top-height\)/);
   for (const removed of ["function openExisting", "function openRemote", "function openTools", '"existing:', '"remote:', '"tool:', '"command:']) {
     assert.ok(!source.includes(removed), `obsolete ${removed} removed`);
+  }
+});
+
+test("Settings dialog has a named dialog, traps Tab and restores the opener", async () => {
+  const { dom, window, open, isOpen } = mountSettings();
+  try {
+    const document = window.document;
+    const trigger = document.querySelector(".devmoter-settings-trigger");
+    trigger.focus();
+    trigger.click();
+    await settle();
+
+    const modal = document.querySelector(".devmoter-settings-modal");
+    const close = document.querySelector(".devmoter-settings-close");
+    assert.equal(isOpen(), true);
+    assert.equal(trigger.getAttribute("aria-expanded"), "true");
+    assert.equal(modal.getAttribute("aria-modal"), "true");
+    assert.equal(modal.getAttribute("aria-labelledby"), "devmoterSettingsTitle");
+    assert.equal(document.getElementById("devmoterSettingsTitle").textContent.length > 0, true);
+    assert.equal(document.activeElement, close);
+
+    const pressTab = shiftKey => {
+      const event = new window.KeyboardEvent("keydown", { key: "Tab", shiftKey, bubbles: true, cancelable: true });
+      document.dispatchEvent(event);
+      return event;
+    };
+    const controls = () => [...modal.querySelectorAll('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])')]
+      .filter(element => element.getClientRects().length && !element.closest('.hidden, [hidden], [inert], [aria-hidden="true"]'));
+    await settle();
+    const visible = controls();
+    assert.equal(visible[0], close);
+    assert.ok(visible.length > 10);
+    assert.equal(pressTab(true).defaultPrevented, true);
+    assert.equal(document.activeElement, visible.at(-1));
+    assert.equal(pressTab().defaultPrevented, true);
+    assert.equal(document.activeElement, close);
+
+    const escape = new window.KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true });
+    document.dispatchEvent(escape);
+    assert.equal(isOpen(), false);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(document.activeElement, trigger);
+  } finally {
+    dom.window.close();
+  }
+});
+
+test("Settings page changes keep keyboard focus and expose the selected choice", async () => {
+  const { dom, window, open } = mountSettings();
+  try {
+    const document = window.document;
+    open("root");
+    await settle();
+    document.querySelector('[data-action="page:appearance"]').click();
+    await settle();
+    assert.equal(document.activeElement, document.querySelector(".devmoter-settings-back"));
+
+    const dark = document.querySelector('[data-action="theme:dark"]');
+    dark.click();
+    await settle();
+    const selected = document.querySelector('[data-action="theme:dark"]');
+    assert.equal(selected.getAttribute("aria-current"), "true");
+    assert.equal(document.activeElement, selected);
+  } finally {
+    dom.window.close();
   }
 });
