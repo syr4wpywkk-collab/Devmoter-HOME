@@ -93,6 +93,7 @@ import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-t
 import { createAgentRunService } from "./server/agent-run-service.mjs";
 import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
 import { HOME_CHAT_SEND_PATH, claimSend, prepareDelegatedSend } from "./server/home-chat-send.mjs";
+import { HOME_CHAT_INTERRUPT_PATH, interruptDelegatedTurn } from "./server/home-chat-interrupt.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -3510,8 +3511,10 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === HOME_CHAT_READ_PATH || url.pathname === HOME_CHAT_SEND_PATH) {
+    if ([HOME_CHAT_READ_PATH, HOME_CHAT_SEND_PATH, HOME_CHAT_INTERRUPT_PATH].includes(url.pathname)) {
       const sending = url.pathname === HOME_CHAT_SEND_PATH;
+      const interrupting = url.pathname === HOME_CHAT_INTERRUPT_PATH;
+      if (interrupting && process.env.DEVMOTER_HOME_FAST_INTERRUPT !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (sending && process.env.DEVMOTER_HOME_FAST_SEND !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (process.env.DEVMOTER_HOME_FAST_CHAT !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (req.method !== "POST") { json(res, 405, { error: "method-not-allowed" }); return; }
@@ -3530,6 +3533,16 @@ const server = http.createServer(async (req, res) => {
       let payload;
       try { payload = await readJson(req, sending ? 128 * 1024 : 4096); }
       catch { json(res, 400, { error: "invalid-request" }); return; }
+      if (interrupting) {
+        const reply = await interruptDelegatedTurn(payload, {
+          authorize: async ({ ticket, threadId, turnId }) => (await securityAgentGate.redeemChatInterrupt(ticket, threadId, turnId)) === owner,
+          readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true }, { timeoutMs: 5000 }),
+          interrupt: (threadId, turnId) => codex.request("turn/interrupt", { threadId, turnId }, { timeoutMs: 5000 })
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
       if (sending) {
         const prepared = await prepareDelegatedSend(payload, {
           authorize: async ({ ticket, threadId, requestId }, digest) => {
