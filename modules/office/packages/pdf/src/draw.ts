@@ -235,7 +235,7 @@ export async function createDocument(
     for (const line of lines) {
       const size = line.size ?? 11;
       y -= size * 1.4;
-      if (y < 72) break;
+      if (y < 72) throw new Error("createDocument page exceeds available vertical space");
       page.drawText(line.text, {
         x: 72,
         y,
