@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
+import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
 import { EventLog } from "./events.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -130,6 +131,26 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/accept`) {
+      await handleFastChatAccept(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/decline`) {
+      await handleFastChatDecline(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/interrupt`) {
+      await handleFastChatInterrupt(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/send`) {
+      await handleFastChatSend(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/read`) {
+      await handleFastChatRead(req, res, auth, options.env);
+      return true;
+    }
     if (pathname.startsWith(`${HOME_API_PREFIX}/auth/`)) {
       if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "POST") {
         res.setHeader("Allow", "GET, HEAD, POST");
@@ -176,7 +197,14 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
           sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
           return true;
         }
-        sendJson(res, 200, workspace);
+        const historyEnabled = options.env.DEVMOTER_HOME_FAST_CHAT === "1";
+        sendJson(res, 200, { ...workspace, chat: {
+          historyEnabled,
+          sendEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_SEND === "1",
+          interruptEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_INTERRUPT === "1",
+          declineEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_DECLINE === "1",
+          acceptEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_DECLINE === "1" && options.env.DEVMOTER_HOME_FAST_ACCEPT === "1"
+        } });
       } catch {
         sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
       }

@@ -494,3 +494,5 @@ export interface HomeLoginActivity {
 // Integration-wide module contracts (identity, health, readiness,
 // capabilities, errors, events, API versions and dependency declarations).
 export * from "./integration/index.ts";
+
+export * from "./fast-chat.ts";
