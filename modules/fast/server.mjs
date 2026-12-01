@@ -514,7 +514,7 @@ const homeIntegrationAuth = createHomeIntegrationAuth({ securityAgentGate });
 const homeSummaryService = createHomeSummaryService({
   version: process.env.DEVMOTER_VERSION || "0.2.0",
   health: async () => ({
-    opencode: await opencodeHealth(),
+    opencode: await opencodeHealth(1200),
     codex: passiveCodexBackendHealth(),
     devin: passiveDevinBackendHealth()
   }),
@@ -1373,10 +1373,10 @@ const openCodeNotificationTimer = setInterval(() => void pollOpenCodeNotificatio
 openCodeNotificationTimer.unref?.();
 void pollOpenCodeNotificationStates();
 
-async function opencodeHealth() {
+async function opencodeHealth(timeoutMs = 2500) {
   try {
     const payload = await fetchOpenCodeJson("/api/location", {
-      signal: AbortSignal.timeout(2500)
+      signal: AbortSignal.timeout(timeoutMs)
     });
 
     const location = payload?.location ?? payload;

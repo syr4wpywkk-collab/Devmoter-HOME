@@ -251,8 +251,8 @@ export function createHomeSummaryService({
     if (!providersR.ok) notices.push(unavailableNotice("providers"));
 
     const runPayload = runsR.ok && runsR.value && typeof runsR.value === "object" ? runsR.value : { runs: [], fleets: [] };
-    const runs = (Array.isArray(runPayload.runs) ? runPayload.runs : []).map(publicRun).filter(Boolean).slice(0, MAX_RUNS);
-    const fleets = (Array.isArray(runPayload.fleets) ? runPayload.fleets : []).map(publicFleet).filter(Boolean).slice(0, MAX_FLEETS);
+    const runs = (Array.isArray(runPayload.runs) ? runPayload.runs : []).map(publicRun).filter(Boolean);
+    const fleets = (Array.isArray(runPayload.fleets) ? runPayload.fleets : []).map(publicFleet).filter(Boolean);
     if (!runsR.ok) notices.push(unavailableNotice("agent-runs"));
 
     const controlRaw = controlR.ok && controlR.value && typeof controlR.value === "object" ? controlR.value : {};
@@ -297,7 +297,11 @@ export function createHomeSummaryService({
       if (!item.online) notices.push({ code: "backend-offline", backend });
     }
 
-    const activeRuns = runs.filter(run => ["starting", "running", "waiting_for_approval"].includes(run.state));
+    const isActiveRun = run => ["starting", "running", "waiting_for_approval"].includes(run.state) || run.waitingForApproval;
+    const activeRuns = runs.filter(isActiveRun);
+    const recentFirst = (a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0);
+    const runItems = [...runs].sort((a, b) => Number(isActiveRun(b)) - Number(isActiveRun(a)) || recentFirst(a, b)).slice(0, MAX_RUNS);
+    const fleetItems = [...fleets].sort((a, b) => Number(b.state === "running") - Number(a.state === "running") || recentFirst(a, b)).slice(0, MAX_FLEETS);
     const online = Object.values(backends).some(backend => backend.online);
     return {
       module: "fast",
@@ -347,9 +351,9 @@ export function createHomeSummaryService({
         fleets: {
           total: fleets.length,
           active: fleets.filter(fleet => fleet.state === "running").length,
-          items: fleets
+          items: fleetItems
         },
-        items: runs
+        items: runItems
       },
       base: {
         configured: Boolean(base.enabled),

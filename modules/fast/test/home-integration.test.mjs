@@ -47,13 +47,13 @@ function summaryDeps(overrides = {}) {
       ]
     }),
     listOpenCodeSessions: async () => [
-      { id: "oc1", title: "Open", updatedAt: 100, active: true, projectId: "p1", messages: ["secret"], cwd: "/private/cwd" }
+      { id: "oc1", title: "Open", time: { updated: 1730000000100 }, active: true, projectId: "p1", messages: ["secret"], cwd: "/private/cwd" }
     ],
     listCodexThreads: async () => ({ data: [
-      { id: "cx1", title: "Codex", updatedAt: 200, active: false, projectId: "p2", turns: [{ text: "secret" }], cwd: "/private/cwd" }
+      { id: "cx1", title: "Codex", updatedAt: 1730000001, active: false, projectId: "p2", turns: [{ text: "secret" }], cwd: "/private/cwd" }
     ] }),
     listDevinSessions: async () => ({ sessions: [
-      { sessionId: "dv1", title: "Devin", updatedAt: 300, status: "running", cwd: "/private/cwd" }
+      { sessionId: "dv1", title: "Devin", updatedAt: 1730000002000, status: "running", cwd: "/private/cwd" }
     ] }),
     authHistory: async () => ({ enabled: true, available: true, events: [{ at: 1, method: "local", outcome: "success", source: "local" }], last24h: { failures: 0, locks: 0 } }),
     knowledgeStats: async () => ({ available: true, total: 2, pinned: 1, projectIds: ["p1"], truncated: false }),
@@ -297,4 +297,19 @@ test("canonical runtime capability states degrade truthfully and module errors u
   assert.deepEqual(moduleErrorBody("dependency_unavailable", "Security Agent is unavailable", { retryable: true }), {
     error: { code: "dependency_unavailable", message: "Security Agent is unavailable", retryable: true }
   });
+});
+
+
+test("HOME retains active runs and fleets beyond the history display limit", async () => {
+  const runs = Array.from({ length: 80 }, (_, i) => ({ id: "old" + i, state: "completed", updatedAt: i }));
+  runs.push({ id: "pending", state: "waiting_for_approval", updatedAt: 81 });
+  const fleets = Array.from({ length: 80 }, (_, i) => ({ id: "oldfleet" + i, state: "completed" }));
+  fleets.push({ id: "current", state: "running" });
+  const s = await createHomeSummaryService(summaryDeps({ listAgentRuns: async () => ({ runs, fleets }) })).summary();
+  assert.equal(s.agentRuns.total, 81);
+  assert.equal(s.agentRuns.active, 1);
+  assert.equal(s.agentRuns.waitingForApproval, 1);
+  assert.equal(s.agentRuns.items[0].id, "pending");
+  assert.equal(s.agentRuns.fleets.total, 81);
+  assert.equal(s.agentRuns.fleets.items[0].id, "current");
 });
