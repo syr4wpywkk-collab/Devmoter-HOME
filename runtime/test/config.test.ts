@@ -25,6 +25,8 @@ test("file values win over process values and defaults are complete", () => {
   assert.equal(config.home.port.source, "file");
   assert.equal(config.modules.fast.port.value, 9101);
   assert.equal(config.security.port.value, 8795);
+  assert.equal(config.boot.autostart.value, true);
+  assert.equal(config.boot.autostart.source, "default");
   assert.equal(config.modules.wrapper.port.value, 8791);
   assert.deepEqual(runtimePortAssignments(config).map((item) => item.port), [9100, 8795, 8796, 9101, 49374, 8642, 8650, 8791]);
 });
@@ -38,6 +40,9 @@ test("validation rejects duplicate and invalid ports, unknown modules and unsafe
   assert.match(messages, /OPENCODE_PORT must be/);
   const hostRule = load("DEVMOTER_HOME_ALLOWED_HOSTS=pc.example\n");
   assert.match(validateRuntimeConfig(hostRule).map((issue) => issue.message).join("\n"), /requires DEVMOTER_HOME_AUTH=required/);
+  const invalidBoot = load("DEVMOTER_BOOT_AUTOSTART=maybe\n");
+  assert.match(validateRuntimeConfig(invalidBoot).map((issue) => issue.message).join("\n"), /DEVMOTER_BOOT_AUTOSTART must be on or off/);
+  assert.equal(load("DEVMOTER_BOOT_AUTOSTART=off\n").boot.autostart.value, false);
 });
 
 test("secret-looking assignments are warnings without printing values", () => {

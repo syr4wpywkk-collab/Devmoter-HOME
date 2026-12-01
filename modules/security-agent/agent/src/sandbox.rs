@@ -56,6 +56,11 @@ pub struct Verification {
     pub backend: Backend,
     pub passed: bool,
     pub checks: Vec<Check>,
+    /// Platform this proof applies to. Never transfer it to another architecture.
+    #[serde(default)]
+    pub arch: Option<String>,
+    #[serde(default)]
+    pub os: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -907,6 +912,8 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
         backend,
         passed: checks.iter().all(|c| c.passed),
         checks,
+        arch: Some(std::env::consts::ARCH.into()),
+        os: Some(std::env::consts::OS.into()),
     };
     let _ = std::fs::remove_dir_all(&probe_ctx.state);
     ctx.audit(

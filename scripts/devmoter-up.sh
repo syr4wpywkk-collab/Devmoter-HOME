@@ -24,7 +24,7 @@ Usage: devmoter [start|stop|restart|status|doctor|resources|config ...|logs|secu
   devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent・Wrapper を再起動します。
   devmoter start|stop|restart [all|modules|home|security|fast|base|agent|wrapper]   管理対象だけを依存順に操作
   devmoter status [--json]  systemd・ヘルス・異常終了の要約 (--raw: systemctl 出力)
-  devmoter doctor    設定・ポート競合・systemd・実行環境を検査
+  devmoter doctor    設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path   統一ランタイム設定
   devmoter logs [home|security|fast|base|agent|wrapper]   ログを表示し続けます (Ctrl+C で終了)
@@ -346,7 +346,10 @@ main() {
   host="$(setting DEVMOTER_HOME_HOST 127.0.0.1)"
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
-  url="http://$host:$port/"
+  local probe_url="http://$host:$port/"
+  local display_host="$host"
+  if [ "$host" = "127.0.0.1" ] || [ "$host" = "[::1]" ]; then display_host="localhost"; fi
+  url="http://$display_host:$port/"
   local stop_fast=0
   local fast_listen_port
   fast_listen_port="$(setting DEVMOTER_FAST_PORT 8787)"
@@ -368,7 +371,7 @@ main() {
   fi
   systemctl --user enable --quiet "$UNIT"
   # HOME's start is queued before FAST is stopped: stopping FAST may kill this script when it runs
-  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=on-failure).
+  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=always).
   systemctl --user restart --no-block "$UNIT"
   if [ "$stop_fast" = 1 ]; then systemctl --user stop --no-block "$OLD_UNIT"; fi
   if [[ " $ready " == *" fast "* ]] && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
@@ -385,7 +388,7 @@ main() {
   for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
     sleep 1
     if systemctl --user is-failed --quiet "$UNIT"; then break; fi
-    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${url}api/home/v1/health" 2>/dev/null || true)"
+    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${probe_url}api/home/v1/health" 2>/dev/null || true)"
     if [ "$code" = "200" ]; then home_ready=1; break; fi
   done
   if [ "$home_ready" -ne 1 ]; then
@@ -418,10 +421,11 @@ main() {
       echo "$m: 起動を確認できませんでした (HOME は動いています)。ログ: devmoter logs $m" >&2
     fi
   done
-  printf '\n完了: %s で開けます\n' "$url"
+  printf '\n完了: %s で開けます（パスキーは 127.0.0.1 ではなくこの localhost アドレス、または設定した https ドメインで利用できます）\n' "$url"
   if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
   if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
     echo "サインイン用のアカウントがまだありません。作成: devmoter security identity init --user NAME"
+    echo "作成後は HOME にサインインし、Auth Center で MFA とパスキーを設定してください。復旧キー: devmoter recovery key init / バックアップ: devmoter recovery backup create --repo PATH"
   fi
   if [ -n "$backup" ]; then echo "退避した変更: git switch $backup で戻せます"; fi
 }

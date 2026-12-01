@@ -120,6 +120,18 @@ export interface RecoveryRun {
 export const BACKUP_SCHEDULES = ["hourly", "daily", "weekly"] as const;
 export type BackupSchedule = (typeof BACKUP_SCHEDULES)[number];
 
+/** What a backup protects and the measured size of that set; never file contents. */
+export interface BackupProtection {
+  repo: string | null;
+  sources: string[];
+  databases: number;
+  files: number | null;
+  bytes: number | null;
+  /** False when some entries could not be measured or the measurement cap was hit. */
+  complete: boolean;
+  measuredAt: string | null;
+}
+
 export interface SecurityRecoveryStatus {
   keysActive: number;
   backupEngine: boolean;
@@ -129,6 +141,8 @@ export interface SecurityRecoveryStatus {
   /** Scheduled, but no successful backup within two intervals. */
   backupOverdue: boolean;
   lastRestoreTest: RecoveryRun | null;
+  /** Null when neither a backup nor a schedule has recorded its protection scope yet. */
+  backupProtection: BackupProtection | null;
   /** Contained incidents still waiting for an approved resolution. */
   incidentsUnresolved: number;
 }
@@ -253,6 +267,9 @@ export interface SandboxVerification {
   backend: SandboxBackend;
   passed: boolean;
   checks: SandboxCheck[];
+  /** Architecture and OS the proof was produced on; null in older state files. */
+  arch: string | null;
+  os: string | null;
 }
 
 export interface SandboxRun {
@@ -350,6 +367,8 @@ export interface HomeAuthStatus {
   failedLogins24h: number | null;
   /** The agent's WebAuthn RP ID, or null when it has no passkey configuration. */
   passkeyRpId: string | null;
+  /** Exact origins the agent accepts for WebAuthn ceremonies (empty when unavailable). */
+  passkeyOrigins: string[];
 }
 
 /** A passkey of the signed-in user (no key material). */

@@ -21,10 +21,23 @@ export function Backend({ apps }: Shared) {
   );
 }
 
+const DATABASE_ENGINE_STATUS = [
+  { id: "sqlite", name: "SQLite", status: "導入済み", detail: "Wrapper ローカル。ブックマーク等のアプリ専用データだけに使用" },
+  { id: "postgresql", name: "PostgreSQL", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" },
+  { id: "duckdb", name: "DuckDB", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" },
+  { id: "valkey", name: "Valkey", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" }
+] as const;
+
 export function Databases({ apps }: Shared) {
   return (
     <>
-      <PageHeader title="データベース">データベースはアプリごとに別ファイルです。アプリを削除してもデータは指定しない限り残ります。PostgreSQL / DuckDB / Valkey は Phase 3 の予定です。</PageHeader>
+      <PageHeader title="データベース">SQLite だけが生成済みです。PostgreSQL / DuckDB / Valkey は BASE に存在しますが Wrapper では未導入なので、選択しても SQLite に置き換えず、承認・生成できない状態として表示します。</PageHeader>
+      <h2>エンジン状態</h2>
+      <table><thead><tr><th scope="col">エンジン</th><th scope="col">Wrapper 状態</th><th scope="col">根拠</th></tr></thead>
+        <tbody>{DATABASE_ENGINE_STATUS.map((engine) => <tr key={engine.id}><td>{engine.name}</td><td className={engine.status === "導入済み" ? "yes" : "no"}>{engine.status}</td><td>{engine.detail}</td></tr>)}</tbody>
+      </table>
+      <h2>アプリのデータ</h2>
+      <p className="muted">SQLite のデータはアプリごとに別ファイルです。アプリを削除してもデータは指定しない限り残ります。</p>
       {apps.length === 0 ? <Empty>アプリがありません。</Empty> : (
         <table><thead><tr><th scope="col">アプリ</th><th scope="col">エンジン</th><th scope="col">理由</th><th scope="col" className="num">データ容量</th></tr></thead>
           <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td>{a.proposal.database.engine}</td><td>{a.proposal.database.reason}</td><td className="num">{bytes(a.dataBytes)}</td></tr>)}</tbody>

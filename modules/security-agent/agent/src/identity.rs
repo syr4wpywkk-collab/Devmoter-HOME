@@ -1012,6 +1012,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             store.save(&path, now)?;
             audit(&paths, &who, cmd, "account", Outcome::Allow, &format!("revoked={revoked}"));
             println!("{cmd}: {user} (sessions revoked: {revoked})");
+            if cmd == "init" {
+                println!(
+                    "next: sign in to HOME at its configured localhost/HTTPS origin, enable MFA and register a passkey in Auth Center; then create an offline recovery key with `devmoter-recovery key init` and configure backups with `devmoter-recovery backup create --repo PATH`"
+                );
+            }
         }
         Some("users") => {
             for (name, u) in &store.users {

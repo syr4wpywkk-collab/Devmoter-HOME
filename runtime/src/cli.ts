@@ -4,10 +4,11 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, publicRuntimeConfig, validateRuntimeConfig, type RuntimeConfig } from "./config.ts";
-import { enabledServices, orderForAction, selectServices, type ManagedService } from "./model.ts";
+import { enabledServices, orderForAction, selectServices } from "./model.ts";
 import { collectPortDiagnostics, type PortDiagnostics } from "./ports.ts";
 import { architectureSupported, collectResources, collectServiceStatuses, controlServices, formatBytes, nodeVersionSupported } from "./runtime.ts";
-import { makeSpawnRunner, systemdUserAvailable, type CommandRunner } from "./systemd.ts";
+import { bindingsForRuntime, provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, type ServiceTokenBinding, type ServiceTokenResult } from "./service-tokens.ts";
+import { makeSpawnRunner, showUnit, systemdUserAvailable, unitAutoStartEnabled, userLingerState, type CommandRunner } from "./systemd.ts";
 
 interface Io {
   out: (text: string) => void;
@@ -25,7 +26,7 @@ function usage(): string {
   devmoter stop [同じ選択]                                      管理対象だけを逆順に停止
   devmoter restart [同じ選択]                                   管理対象だけを依存順に再起動
   devmoter status [--json] [選択]                               systemd・ヘルス・異常終了の要約
-  devmoter doctor [--json]                                      設定・ポート競合・systemd・実行環境を検査
+  devmoter doctor [--json]                                      設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources [--json]                                   CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path                           統一ランタイム設定の表示・検査
 管理対象外のプロセスは停止しません。unit の導入・更新は devmoter (引数なし) が行います。`;
@@ -92,6 +93,30 @@ function printStatus(io: Io, statuses: Awaited<ReturnType<typeof collectServiceS
   }
 }
 
+function printTokenResults(io: Io, results: readonly ServiceTokenResult[]): void {
+  for (const result of results) {
+    if (result.state === "issued") io.out(`security service token issued for ${result.id}`);
+    if (result.state === "failed" || result.state === "skipped" || result.detail) io.err(`warning: security service token ${result.id}: ${result.detail ?? result.state}`);
+  }
+}
+
+function tokenBindingsForServices(services: readonly ManagedService[], config: RuntimeConfig): ServiceTokenBinding[] {
+  const modules = new Set(services.map((service) => service.moduleId));
+  return scopedServiceTokenBindings(config).filter((binding) =>
+    (binding.id === "home" && modules.has("home")) ||
+    (binding.id === "fast" && modules.has("fast") && config.modules.fast.enabled.value) ||
+    (binding.id === "base" && modules.has("base") && config.modules.base.enabled.value) ||
+    (binding.id === "devagent" && modules.has("devagent") && config.modules.agent.enabled.value)
+  );
+}
+
+function provisionTokens(config: RuntimeConfig, env: NodeJS.ProcessEnv, io: Io, bindings?: readonly ServiceTokenBinding[]): ServiceTokenResult[] {
+  if (!config.security.enabled.value) return [];
+  const results = provisionServiceTokens({ config, processEnv: env, ...(bindings ? { bindings } : {}) });
+  printTokenResults(io, results);
+  return results;
+}
+
 function portGate(config: RuntimeConfig, io: Io, allowLegacyFast: boolean, runner: CommandRunner): { ok: boolean; diagnostics: PortDiagnostics } {
   const diagnostics = collectPortDiagnostics(config, { allowLegacyFast, runner });
   for (const conflict of diagnostics.conflicts) {
@@ -117,6 +142,7 @@ async function controlCommand(action: "start" | "stop" | "restart", args: readon
     return 1;
   }
   const runner = makeSpawnRunner(env);
+  if (action !== "stop") provisionTokens(config, env, io, tokenBindingsForServices(selection.services, config));
   if (action !== "stop" && !portGate(config, io, false, runner).ok) {
     io.err("ポート競合を解消してください。管理対象外のプロセスは停止しません。");
     return 1;
@@ -152,14 +178,39 @@ function doctorChecks(config: RuntimeConfig, env: NodeJS.ProcessEnv, preflight: 
   for (const conflict of ports.conflicts) checks.push({ id: conflict.assignment, state: conflict.severity === "error" ? "error" : "warning", message: conflict.message });
   if (!ports.conflicts.some((conflict) => conflict.severity === "error")) checks.push({ id: "ports", state: ports.available ? "ok" : "warning", message: ports.available ? "no unmanaged listener conflicts on configured ports" : "live port inspection unavailable" });
   if (!preflight) {
-    checks.push({ id: "systemd", state: systemdUserAvailable(runner) ? "ok" : "error", message: systemdUserAvailable(runner) ? "systemd user manager is available" : "systemd user manager is unavailable" });
+    const systemdAvailable = systemdUserAvailable(runner);
+    checks.push({ id: "systemd", state: systemdAvailable ? "ok" : "error", message: systemdAvailable ? "systemd user manager is available" : "systemd user manager is unavailable" });
     const unitDir = path.join(env.XDG_CONFIG_HOME || path.join(env.HOME || homedir(), ".config"), "systemd", "user");
-    for (const service of enabledServices(config)) {
+    const services = enabledServices(config);
+    for (const service of services) {
       checks.push({
         id: service.unit,
         state: existsSync(path.join(unitDir, service.unit)) ? "ok" : "warning",
         message: existsSync(path.join(unitDir, service.unit)) ? `${service.unit} is installed` : `${service.unit} is not installed; run devmoter`
       });
+    }
+    if (systemdAvailable) {
+      if (!config.boot.autostart.value) {
+        checks.push({ id: "boot-autostart", state: "warning", message: "boot autostart verification is disabled by DEVMOTER_BOOT_AUTOSTART=off; existing lingering and unit enablement are not validated" });
+      } else {
+        const user = env.USER || env.LOGNAME || "";
+        const linger = userLingerState(user, runner);
+        checks.push({
+          id: "boot-linger",
+          state: linger === "enabled" ? "ok" : "error",
+          message: linger === "enabled"
+            ? "user lingering is enabled for boot-time service startup"
+            : `user lingering is ${linger}; run loginctl enable-linger ${user || "<user>"} so user services start after boot`
+        });
+        const disabled = services.filter((service) => !unitAutoStartEnabled(showUnit(service.unit, runner).properties.unitFileState));
+        checks.push({
+          id: "boot-autostart",
+          state: disabled.length === 0 ? "ok" : "error",
+          message: disabled.length === 0
+            ? "all enabled services are enabled for systemd user startup"
+            : `units not enabled for startup: ${disabled.map((service) => service.unit).join(", ")}; run devmoter to install and enable the managed units`
+        });
+      }
     }
   }
   return checks;
@@ -213,6 +264,25 @@ function configCommand(args: readonly string[], env: NodeJS.ProcessEnv, io: Io):
   return 2;
 }
 
+function provisionTokensCommand(args: readonly string[], env: NodeJS.ProcessEnv, io: Io): number {
+  const config = load(env);
+  if (!config.security.enabled.value) {
+    io.out("security service tokens: skipped because DEVMOTER_SECURITY_AGENT=off");
+    return 0;
+  }
+  const requested = args.slice(1).filter((arg) => !arg.startsWith("--"));
+  const unknown = requested.filter((id) => !SERVICE_TOKEN_BINDINGS.some((binding) => binding.id === id));
+  if (unknown.length > 0) {
+    io.err(`unknown service token binding: ${unknown.join(", ")}`);
+    return 2;
+  }
+  const bindings = requested.length > 0
+    ? scopedServiceTokenBindings(config).filter((binding) => requested.includes(binding.id))
+    : bindingsForRuntime(config);
+  const results = provisionTokens(config, env, io, bindings);
+  return results.some((result) => result.state === "failed") ? 1 : 0;
+}
+
 export async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = process.env, io: Io = defaultIo, repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")): Promise<number> {
   const command = args[0];
   if (!command || command === "--help" || command === "-h") {
@@ -224,6 +294,7 @@ export async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = p
   if (command === "doctor") return doctorCommand(args, env, io);
   if (command === "resources") return resourcesCommand(args, env, io, repoRoot);
   if (command === "config") return configCommand(args, env, io);
+  if (command === "provision-service-tokens") return provisionTokensCommand(args, env, io);
   io.err(`unknown command: ${command}\n${usage()}`);
   return 2;
 }

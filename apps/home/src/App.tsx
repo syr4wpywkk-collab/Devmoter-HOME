@@ -65,7 +65,15 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
     return [
       ...NAV_ITEMS.map((item) => ({ id: `nav-${item.section}`, group: "navigation" as const, label: t("palette.go", { name: t(item.label) }), icon: item.icon, run: () => navigate(item.section) })),
       ...modules.map((m) => ({ id: `module-${m.id}`, group: "modules" as const, label: m.name, keywords: `${m.id} ${text(m.description)}`, icon: m.icon, run: () => navigate(m.nav) })),
-      ...QUICK_ACTIONS.map((a) => ({ id: `action-${a.id}`, group: "actions" as const, label: t(a.label), icon: a.icon, disabled: true, hint: t("actions.planned") })),
+      ...QUICK_ACTIONS.map((a) => ({
+        id: `action-${a.id}`,
+        group: "actions" as const,
+        label: t("actions.paletteGuide", { name: t(a.label), destination: t(a.destinationLabel) }),
+        keywords: `${t(a.label)} ${t(a.detail)}`,
+        icon: a.icon,
+        hint: t("actions.planned"),
+        run: () => navigate(a.target)
+      })),
       { id: "recovery", group: "actions", label: t("palette.recovery"), icon: "lifebuoy", run: () => location.assign("/recovery.html") },
       { id: "theme", group: "preferences", label: t("palette.toggleTheme"), icon: "sun", run: () => update({ theme: isDark ? "light" : "dark" }) },
       { id: "locale", group: "preferences", label: t("palette.toggleLanguage"), icon: "info", run: () => update({ locale: preferences.locale === "ja" ? "en" : "ja" }) },

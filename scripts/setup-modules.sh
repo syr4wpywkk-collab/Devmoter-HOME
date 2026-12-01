@@ -87,24 +87,7 @@ setup_base() {
   build modules/base/engines/sqlite "modules/base/build/$(uname -m)/.devmoter-sqlite-fingerprint" \
     npm run build:engines -- sqlite || return 1
   local config="$CONFIG_DIR/base.config.json" data="$DATA_DIR/base"
-  if [ ! -e "$config" ]; then
-    mkdir -p "$CONFIG_DIR" "$data"
-    chmod 700 "$CONFIG_DIR" "$data"
-    (
-      umask 077
-      cat > "$config" <<JSON
-{
-  "server": { "host": "127.0.0.1", "port": $BASE_PORT },
-  "databases": [
-    { "name": "app", "engine": "sqlite", "file": "$data/app.sqlite" }
-  ],
-  "auth": { "keysFile": "$data/api-keys.json" },
-  "audit": { "file": "$data/audit.log" }
-}
-JSON
-    )
-    log "created: $config"
-  fi
+  node "$REPO/runtime/src/base-setup.ts" ensure-config "$config" "$data" "$BASE_PORT" >&2 || return 1
 }
 
 setup_wrapper() {
@@ -137,15 +120,28 @@ setup_agent() {
   fi
 }
 
+fast_requested=0
+base_ready=0
 for module in "$@"; do
   case "$module" in
-    fast|base|agent|wrapper) ;;
+    fast) fast_requested=1 ;;
+    base|agent|wrapper) ;;
     *) log "unknown module: $module (fast, base, agent, wrapper)"; continue ;;
   esac
   log "-- $module"
   if "setup_$module"; then
     echo "$module"
+    if [ "$module" = base ]; then base_ready=1; fi
   else
     log "$module の準備に失敗しました。HOME はこのモジュールなしで起動します。"
   fi
 done
+
+# FAST's history credential is deliberately not in the shared non-secret env file.
+# Create it whenever both modules were requested, even if FAST cannot build yet,
+# so installing its missing CLI dependencies later does not require a second key.
+if [ "$fast_requested" = 1 ] && [ "$base_ready" = 1 ]; then
+  if ! node "$REPO/runtime/src/base-setup.ts" provision-fast-history "$REPO" "$CONFIG_DIR/base.config.json" "$CONFIG_DIR/fast-base.env" "$BASE_PORT" >&2; then
+    log "FAST 用の BASE 履歴資格情報を準備できませんでした。BASE は起動できますが、履歴連携は未設定のままです。"
+  fi
+fi

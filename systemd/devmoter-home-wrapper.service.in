@@ -13,7 +13,7 @@ Environment=DEVMOTER_WRAPPER_UI_DIST=@WORKDIR@/apps/wrapper/dist
 Environment=DEVMOTER_SECURITY_AGENT_URL=http://127.0.0.1:@SECURITY_PORT@
 EnvironmentFile=-@ENVFILE@
 ExecStart=@NODE@ @WORKDIR@/modules/wrapper/src/main.ts
-Restart=on-failure
+Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 UMask=0077

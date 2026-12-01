@@ -5,6 +5,7 @@ import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
+import { StartGuide } from "../features/launcher/StartGuide.tsx";
 import type { Connection } from "../hooks/useOverview.ts";
 
 export function ModulePage({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
@@ -40,14 +41,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
         ) : null}
       </div>
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
-      {module.startHint ? (
-        <div className="dm-card">
-          <h2>{t("launcher.start")}</h2>
-          <pre className="dm-code"><code>{`cd ${module.startHint.cwd}\n${module.startHint.command}`}</code></pre>
-          {module.health ? <pre className="dm-code"><code>{`${module.health.urlEnv}=http://127.0.0.1:<port> npm run start  # HOME`}</code></pre> : null}
-          <p className="dm-muted">{t("module.startNote")}</p>
-        </div>
-      ) : null}
+      <StartGuide module={module} />
     </section>
   );
 }
