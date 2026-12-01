@@ -185,12 +185,18 @@ pub struct DefenseSummary {
 }
 
 pub fn audit_status(dir: &Path) -> AuditStatus {
-    let broken = || AuditStatus { state: AuditState::Broken, events: 0 };
+    let broken = || AuditStatus {
+        state: AuditState::Broken,
+        events: 0,
+    };
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             return match std::fs::symlink_metadata(dir) {
-                Err(e) if e.kind() == std::io::ErrorKind::NotFound => AuditStatus { state: AuditState::Missing, events: 0 },
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => AuditStatus {
+                    state: AuditState::Missing,
+                    events: 0,
+                },
                 _ => broken(),
             };
         }

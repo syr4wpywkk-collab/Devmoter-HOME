@@ -231,7 +231,13 @@ fn runtime_capabilities(state: &Path) -> Vec<Value> {
 
     let sandbox_status = match crate::sandbox::load(state) {
         Err(_) => ("unavailable", Some("sandbox state is unreadable")),
-        Ok(s) if s.verification.as_ref().is_some_and(|v| v.passed && s.backends.iter().any(|b| b.available && b.backend == v.backend)) => ("available", None),
+        Ok(s)
+            if s.verification
+                .as_ref()
+                .is_some_and(|v| v.passed && s.backends.iter().any(|b| b.available && b.backend == v.backend)) =>
+        {
+            ("available", None)
+        }
         Ok(s) if s.backends.iter().any(|b| b.available) => ("degraded", Some("an isolation backend exists but verification is incomplete")),
         Ok(_) => ("unavailable", Some("no verified isolation backend is available")),
     };
@@ -301,7 +307,13 @@ pub fn summary_report(state: &Path, recovery_dir: &Path, now_ms: u64) -> Value {
     let recovery = posture::recovery_status(recovery_dir, state, false, now_ms);
     let sandbox_state = match crate::sandbox::load(state) {
         Err(_) => "unreadable",
-        Ok(s) if s.verification.as_ref().is_some_and(|v| v.passed && s.backends.iter().any(|b| b.available && b.backend == v.backend)) => "verified",
+        Ok(s)
+            if s.verification
+                .as_ref()
+                .is_some_and(|v| v.passed && s.backends.iter().any(|b| b.available && b.backend == v.backend)) =>
+        {
+            "verified"
+        }
         Ok(s) if s.verification.is_some() => "failed",
         Ok(_) => "unverified",
     };
@@ -471,7 +483,11 @@ mod integration_review_regressions {
     use super::*;
     #[test]
     fn audit_path_that_is_a_file_is_not_ready() {
-        let dir = std::env::temp_dir().join(format!("dsa-audit-regression-{}-{}", std::process::id(), std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));
+        let dir = std::env::temp_dir().join(format!(
+            "dsa-audit-regression-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()
+        ));
         std::fs::create_dir(&dir).unwrap();
         std::fs::write(dir.join("audit"), b"not a directory").unwrap();
         let report = readiness_report(&dir, 0);
