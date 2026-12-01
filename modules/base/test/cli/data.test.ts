@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
 
 import { runDataCommand } from '../../src/cli/data.ts';
-import { openDataStore } from '../../src/data/store.ts';
+import { openDataStore, restoreDataBackupOffline, verifyDataBackup } from '../../src/data/store.ts';
 
 test('data CLI creates and verifies backups and requires confirmation before restore', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'dmb-data-cli-'));
@@ -34,4 +34,19 @@ test('data CLI creates and verifies backups and requires confirmation before res
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+ test('offline recovery verifies and replaces a corrupt live file', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dmb-data-recovery-'));
+  try {
+    const file = path.join(dir, 'shared.sqlite');
+    const store = await openDataStore(file);
+    const backup = await store.createBackup(path.join(dir, 'backups'));
+    store.close();
+    await writeFile(file, 'corrupt SQLite bytes');
+    assert.equal((await verifyDataBackup(backup.path)).ok, true);
+    assert.equal((await restoreDataBackupOffline(file, backup.path)).ok, true);
+    const restored = await openDataStore(file);
+    try { assert.equal(restored.schemaVersion(), 1); } finally { restored.close(); }
+  } finally { await rm(dir, { recursive: true, force: true }); }
 });

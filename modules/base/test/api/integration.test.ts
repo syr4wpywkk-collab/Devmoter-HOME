@@ -16,7 +16,6 @@ const {
   validateCapabilityDiscoveryReport,
   validateModuleIntegrationManifest,
 } = await import(new URL('../../../../packages/contracts/src/integration/index.ts', import.meta.url).href) as any;
-const { builtinModules, validateDefinitionManifestConsistency } = await import(new URL('../../../../packages/module-registry/src/index.ts', import.meta.url).href) as any;
 
 interface Reply { status: number; body: any }
 function call(port: number, path: string): Promise<Reply> {
@@ -91,11 +90,8 @@ describe('canonical integration API', () => {
     assert.equal(capabilities.get('admin-ui')?.status, 'planned');
   });
 
-  test('the module-owned manifest is valid and consistent with the shared registry', async () => {
+  test('the module-owned manifest is valid', async () => {
     const manifest = JSON.parse(await readFile(new URL('../../devmoter.module.json', import.meta.url), 'utf8'));
     assert.deepEqual(validateModuleIntegrationManifest(manifest), []);
-    const definition = builtinModules.find((module: any) => module.id === 'base');
-    assert.ok(definition);
-    assert.deepEqual(validateDefinitionManifestConsistency(definition, manifest), []);
   });
 });

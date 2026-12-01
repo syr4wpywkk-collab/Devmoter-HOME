@@ -86,3 +86,12 @@ test(' malformed references, secret-looking fields, scalar size limits and close
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test('settings pagination and scope filtering are applied before the row limit', async () => {
+  const { dir, service, close } = await fixture();
+  try {
+    for (let i = 0; i < 501; i++) await service.putSetting('user:owner', 'key' + i, { value: i });
+    assert.equal(service.listSettings(new URLSearchParams('limit=1&offset=500')).items.length, 1);
+    assert.equal(service.listSettings(new URLSearchParams('scope=user:owner&limit=1&offset=500')).items.length, 1);
+  } finally { close(); await rm(dir, { recursive: true, force: true }); }
+});

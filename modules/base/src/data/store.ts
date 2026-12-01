@@ -7,7 +7,7 @@
 // audit stores, and each multi-step write is one IMMEDIATE SQLite transaction.
 
 import { createHash, randomUUID } from 'node:crypto';
-import { statSync } from 'node:fs';
+import { constants, statSync } from 'node:fs';
 import { chmod, copyFile, mkdir, open, lstat, readFile, realpath, rename, rm, stat, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -387,6 +387,13 @@ export class BaseDataStore {
       .map(recordFromRow);
   }
 
+  listSettingRecords(limit: number, offset: number, scope?: string): StoredRecord[] {
+    this.ensureCurrent();
+    if (scope === undefined) return this.listRecords('settings', limit, offset);
+    return this.db.prepare("SELECT * FROM records WHERE collection = 'settings' AND json_extract(body, '$.scope') = ? ORDER BY updated_at DESC, id LIMIT ? OFFSET ?")
+      .all(scope, limit, offset).map(recordFromRow);
+  }
+
   history(collection: DataCollection, id: string): { revision: number; action: string; at: string; snapshot: unknown; contentHash: string }[] {
     this.ensureCurrent();
     return this.db
@@ -442,8 +449,12 @@ export class BaseDataStore {
   async appendEvents(sessionId: string, events: readonly SessionEventInput[]): Promise<StoredSessionEvent[]> {
     if (events.length === 0) return [];
     return this.write(() => {
-      const session = this.db.prepare("SELECT 1 AS present FROM records WHERE collection = 'sessions' AND id = ?").get(sessionId);
+      const session = this.db.prepare("SELECT body FROM records WHERE collection = 'sessions' AND id = ?").get(sessionId);
       if (!session) throw new DataStoreError(404, 'not_found', 'the session does not exist');
+      const status = (JSON.parse(String(session.body)) as { status?: unknown }).status;
+      if (['completed', 'failed', 'cancelled', 'archived'].includes(String(status))) {
+        throw new DataStoreError(409, 'session_closed', 'events cannot be appended to a closed session');
+      }
       const row = this.db.prepare('SELECT COALESCE(MAX(seq), 0) AS seq FROM session_events WHERE session_id = ?').get(sessionId) as { seq?: unknown };
       let seq = Number(row.seq ?? 0);
       const inserted: StoredSessionEvent[] = [];
@@ -583,5 +594,38 @@ export async function restoreDataBackup(store: BaseDataStore, directory: string)
     const temporary = `${store.file}.restore-${process.pid}-${randomUUID()}.tmp`;
     await store.replaceWithBackupFile(backupFile, temporary);
     return { ok: true, id: checked.id, schemaVersion: checked.schemaVersion };
+  });
+}
+
+
+/** Offline recovery does not open the potentially damaged destination database. */
+export async function restoreDataBackupOffline(file: string, directory: string): Promise<{ ok: true; id: string; schemaVersion: number }> {
+  file = path.resolve(file);
+  const parent = path.dirname(file);
+  await mkdir(parent, { recursive: true, mode: 0o700 });
+  if (await realpath(parent) !== parent) throw new DataStoreError(500, 'unsafe_store_path', 'the data store directory must not be a symlink');
+  return withFileLock(file, async () => {
+    const existing = await lstat(file).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+    if (existing && (!existing.isFile() || existing.isSymbolicLink())) throw new DataStoreError(500, 'unsafe_store_path', 'the data store is not a regular file');
+    const checked = await verifyDataBackup(directory);
+    const temporary = `${file}.restore-${process.pid}-${randomUUID()}.tmp`;
+    try {
+      await copyFile(path.join(path.resolve(directory), 'data.sqlite'), temporary, constants.COPYFILE_EXCL);
+      await chmod(temporary, 0o600);
+      // Check the actual staged bytes again before any migration or replacement.
+      if (sha256(await readFile(temporary)) !== checked.sha256) throw new DataStoreError(422, 'invalid_backup', 'backup changed during staging');
+      const db = connect(temporary);
+      try { migrate(db); } finally { db.close(); }
+      // An outstanding rollback journal could be replayed onto the restored file.
+      // Refuse rather than delete it or replace a store whose recovery is in progress.
+      for (const suffix of ['-journal', '-wal', '-shm']) {
+        const sidecar = await lstat(file + suffix).catch((error: NodeJS.ErrnoException) => error.code === 'ENOENT' ? null : Promise.reject(error));
+        if (sidecar) throw new DataStoreError(409, 'store_busy', 'stop BASE and resolve outstanding SQLite sidecar files before offline restore');
+      }
+      await rename(temporary, file);
+      return { ok: true, id: checked.id, schemaVersion: DATA_SCHEMA_VERSION };
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {});
+    }
   });
 }

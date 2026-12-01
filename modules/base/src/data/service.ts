@@ -215,8 +215,8 @@ export class DataService {
     const scope = query.get('scope');
     if (scope !== null) settingScope(scope);
     const { limit, offset } = page(query);
-    const records = this.store.listRecords('settings', 500, 0).filter((record) => scope === null || (record.body as { scope?: unknown }).scope === scope);
-    return { items: records.slice(offset, offset + limit).map(recordOut), limit, offset };
+    const records = this.store.listSettingRecords(limit, offset, scope ?? undefined);
+    return { items: records.map(recordOut), limit, offset };
   }
 
   async deleteSetting(scopeInput: string, keyInput: string, query: URLSearchParams): Promise<{ ok: true }> {
