@@ -66,6 +66,12 @@ export const RUNTIME_ENV_KEYS = [
   "DEVMOTER_SECURITY_DIR",
   "DEVMOTER_SECURITY_BIN_DIR",
   "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER",
+  "DEVMOTER_SECURITY_CHAT_OWNER",
+  "DEVMOTER_HOME_FAST_CHAT",
+  "DEVMOTER_HOME_FAST_SEND",
+  "DEVMOTER_HOME_FAST_INTERRUPT",
+  "DEVMOTER_HOME_FAST_DECLINE",
+  "DEVMOTER_HOME_FAST_ACCEPT",
   "DEVMOTER_BOOT_AUTOSTART",
   "DEVMOTER_FAST_PORT",
   "DEVMOTER_BASE_PORT",
@@ -308,6 +314,20 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   }
   if (config.home.auth.value === "required" && !config.security.enabled.value) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH=required requires the Security Agent" });
+  }
+  const chatKeys = ["DEVMOTER_HOME_FAST_CHAT", "DEVMOTER_HOME_FAST_SEND", "DEVMOTER_HOME_FAST_INTERRUPT", "DEVMOTER_HOME_FAST_DECLINE", "DEVMOTER_HOME_FAST_ACCEPT"];
+  for (const key of chatKeys) {
+    if (!["", "0", "1"].includes(rawPort(config, key))) issues.push({ severity: "error", key, message: `${key} must be 0 or 1` });
+  }
+  if (rawPort(config, "DEVMOTER_HOME_FAST_ACCEPT") === "1" && rawPort(config, "DEVMOTER_HOME_FAST_DECLINE") !== "1") issues.push({ severity: "error", key: "DEVMOTER_HOME_FAST_ACCEPT", message: "FAST approval acceptance requires DEVMOTER_HOME_FAST_DECLINE=1" });
+  const chat = rawPort(config, chatKeys[0]!) === "1";
+  const mutations = chatKeys.slice(1).some(key => rawPort(config, key) === "1");
+  const owner = rawPort(config, "DEVMOTER_SECURITY_CHAT_OWNER");
+  const fastOwner = rawPort(config, "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER");
+  if (mutations && !chat) issues.push({ severity: "error", key: "DEVMOTER_HOME_FAST_CHAT", message: "FAST chat mutations require DEVMOTER_HOME_FAST_CHAT=1" });
+  if (chat && (!config.modules.fast.enabled.value || !config.security.enabled.value || config.home.auth.value !== "required" ||
+      !/^[A-Za-z0-9._-]{1,64}$/.test(owner) || owner !== fastOwner)) {
+    issues.push({ severity: "error", key: "DEVMOTER_HOME_FAST_CHAT", message: "FAST chat requires enabled FAST and Security Agent, HOME auth=required and identical explicit Security Agent chat and FAST owners" });
   }
   for (const key of config.secretLikeFileKeys) {
     issues.push({ severity: "warning", key, message: `${key} looks like a secret; the shared runtime env file is non-secret configuration. Keep secrets in module-specific owner-only files.` });

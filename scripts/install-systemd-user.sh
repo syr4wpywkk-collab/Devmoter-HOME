@@ -150,6 +150,30 @@ if [ -n "$FAST_SIGN_IN_USER" ] && [[ ! "$FAST_SIGN_IN_USER" =~ ^[A-Za-z0-9._-]{1
   exit 1
 fi
 
+# Explicitly propagate the same opt-in configuration to all three services.
+CHAT_OWNER="$(setting DEVMOTER_SECURITY_CHAT_OWNER "")"
+CHAT_ENV=""
+CHAT_ENABLED="$(setting DEVMOTER_HOME_FAST_CHAT 0)"
+for key in DEVMOTER_HOME_FAST_CHAT DEVMOTER_HOME_FAST_SEND DEVMOTER_HOME_FAST_INTERRUPT DEVMOTER_HOME_FAST_DECLINE DEVMOTER_HOME_FAST_ACCEPT; do
+  value="$(setting "$key" 0)"
+  case "$value" in 0|1) ;; *) echo "$key must be 0 or 1." >&2; exit 1 ;; esac
+  if [ "$key" != DEVMOTER_HOME_FAST_CHAT ] && [ "$value" = 1 ] && [ "$CHAT_ENABLED" != 1 ]; then
+    echo "$key requires DEVMOTER_HOME_FAST_CHAT=1." >&2; exit 1
+  fi
+  CHAT_ENV+="Environment=$key=$value\n"
+done
+if [ "$(setting DEVMOTER_HOME_FAST_ACCEPT 0)" = 1 ] && [ "$(setting DEVMOTER_HOME_FAST_DECLINE 0)" != 1 ]; then
+  echo "FAST approval acceptance requires DEVMOTER_HOME_FAST_DECLINE=1." >&2; exit 1
+fi
+if [ "$CHAT_ENABLED" = 1 ]; then
+  if [ "$SECURITY_AGENT_ENABLED" != 1 ] || [ "$(setting DEVMOTER_HOME_AUTH off)" != required ] ||
+     ! has_module fast || [[ ! "$CHAT_OWNER" =~ ^[A-Za-z0-9._-]{1,64}$ ]] || [ "$CHAT_OWNER" != "$FAST_SIGN_IN_USER" ]; then
+    echo "FAST chat requires FAST, Security Agent, HOME authentication and identical explicit owner settings." >&2; exit 1
+  fi
+fi
+SECURITY_CHAT_ENV=""
+if [ "$CHAT_ENABLED" = 1 ]; then SECURITY_CHAT_ENV="Environment=DEVMOTER_SECURITY_CHAT_OWNER=$CHAT_OWNER\n"; fi
+
 NODE="${DEVMOTER_HOME_NODE:-$(command -v node || true)}"
 if [ -z "$NODE" ]; then
   echo "node was not found on PATH; install Node.js 22.18+ or set DEVMOTER_HOME_NODE=/absolute/path/to/node." >&2
@@ -198,10 +222,12 @@ render() {
       -e "s#@SECURITY_PORT@#$SECURITY_PORT#g" -e "s#@SECURITY_BIN@#$SECURITY_BIN#g" "$REPO/systemd/$1.in" |
     awk -v urls="$urls" -v home_security="$HOME_SECURITY_ENV" -v fast_security="$FAST_SECURITY_ENV" \
         -v base_security="$BASE_SECURITY_ENV" -v agent_security="$AGENT_SECURITY_ENV" \
+        -v chat_env="$CHAT_ENV" -v security_chat_env="$SECURITY_CHAT_ENV" \
         -v strip_security="$((1 - SECURITY_AGENT_ENABLED))" '
       strip_security { gsub(/ devmoter-security\.service/, "") }
-      $0 == "@HOME_SECURITY_ENV@" { printf "%s", home_security; next }
-      $0 == "@FAST_SECURITY_ENV@" { printf "%s", fast_security; next }
+      $0 == "@HOME_SECURITY_ENV@" { printf "%s%s", home_security, chat_env; next }
+      $0 == "@FAST_SECURITY_ENV@" { printf "%s%s", fast_security, chat_env; next }
+      $0 == "@SECURITY_CHAT_ENV@" { printf "%s", security_chat_env; next }
       $0 == "@BASE_SECURITY_ENV@" { printf "%s", base_security; next }
       $0 == "@AGENT_SECURITY_ENV@" { printf "%s", agent_security; next }
       { print }
@@ -311,6 +337,7 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_SECURITY_DIR=$HOME/.devmoter/security"
       echo "# DEVMOTER_SECURITY_BIN_DIR=$HOME/.local/share/devmoter-home/bin"
       echo "# Optional FAST owner sign-in account: DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=NAME"
+      echo "# Experimental unified Codex chat is disabled by default; see docs/home-fast-chat-integration.md."
       echo "# DEVMOTER_BOOT_AUTOSTART=off   (do not manage loginctl user lingering; existing lingering is unchanged)"
       echo "# Modules devmoter also starts (default: fast,base,agent,wrapper; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent,wrapper"
