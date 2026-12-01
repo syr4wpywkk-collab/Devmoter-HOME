@@ -6,7 +6,7 @@ import type { projectFastWorkspace } from "../../../server/fast-workspace.ts";
 
 import { classifySendReply, validChatText, type SendOutcome } from "./fast-chat-client.ts";
 
-type Workspace = NonNullable<ReturnType<typeof projectFastWorkspace>> & { chat?: { historyEnabled: boolean; sendEnabled: boolean; interruptEnabled?: boolean; declineEnabled?: boolean } };
+type Workspace = NonNullable<ReturnType<typeof projectFastWorkspace>> & { chat?: { historyEnabled: boolean; sendEnabled: boolean; interruptEnabled?: boolean; declineEnabled?: boolean; acceptEnabled?: boolean } };
 type State = { kind: "loading" | "unavailable" | "unauthorized" } | { kind: "ready"; data: Workspace };
 const BACKENDS = ["codex", "opencode", "devin"] as const;
 const nullableText = (v: unknown) => v === null || typeof v === "string";
@@ -14,7 +14,7 @@ const nullableBoolean = (v: unknown) => v === null || typeof v === "boolean";
 const nullableCount = (v: unknown) => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
 function validWorkspace(v: unknown): v is Workspace {
   return isObject(v) && v.schemaVersion === 1 && v.module === "fast" && v.mode === "read-only" &&
-    (v.chat === undefined || (isObject(v.chat) && typeof v.chat.historyEnabled === "boolean" && typeof v.chat.sendEnabled === "boolean" && (!v.chat.sendEnabled || v.chat.historyEnabled) && (v.chat.interruptEnabled === undefined || (typeof v.chat.interruptEnabled === "boolean" && (!v.chat.interruptEnabled || v.chat.historyEnabled))) && (v.chat.declineEnabled === undefined || (typeof v.chat.declineEnabled === "boolean" && (!v.chat.declineEnabled || v.chat.historyEnabled))))) &&
+    (v.chat === undefined || (isObject(v.chat) && typeof v.chat.historyEnabled === "boolean" && typeof v.chat.sendEnabled === "boolean" && (!v.chat.sendEnabled || v.chat.historyEnabled) && (v.chat.interruptEnabled === undefined || (typeof v.chat.interruptEnabled === "boolean" && (!v.chat.interruptEnabled || v.chat.historyEnabled))) && (v.chat.declineEnabled === undefined || (typeof v.chat.declineEnabled === "boolean" && (!v.chat.declineEnabled || v.chat.historyEnabled))) && (v.chat.acceptEnabled === undefined || (typeof v.chat.acceptEnabled === "boolean" && (!v.chat.acceptEnabled || (v.chat.historyEnabled && v.chat.declineEnabled)))))) &&
     nullableText(v.generatedAt) && nullableCount(v.total) && nullableCount(v.active) &&
     Array.isArray(v.backends) && v.backends.length === 3 &&
     v.backends.every((b, i) => isObject(b) && b.id === BACKENDS[i] && nullableBoolean(b.available) && nullableCount(b.total) && nullableCount(b.active)) &&
@@ -81,12 +81,12 @@ export function FastWorkspace() {
           <span className="dm-muted">{s.active === true ? t("integration.active") : ""} {s.updatedAt ? formatTime(s.updatedAt) : "—"}</span>
         </li>)}
       </ul> : <p>{t("workspace.fast.noSessions")}</p>}
-      {thread && data.chat?.historyEnabled ? <ThreadHistory key={thread} threadId={thread} sendEnabled={data.chat.sendEnabled} interruptEnabled={data.chat.interruptEnabled === true} declineEnabled={data.chat.declineEnabled === true} onClose={() => setThread(null)} /> : null}
+      {thread && data.chat?.historyEnabled ? <ThreadHistory key={thread} threadId={thread} sendEnabled={data.chat.sendEnabled} interruptEnabled={data.chat.interruptEnabled === true} declineEnabled={data.chat.declineEnabled === true} acceptEnabled={data.chat.acceptEnabled === true} onClose={() => setThread(null)} /> : null}
     </> : null}
   </section>;
 }
 
-function ThreadHistory({ threadId, sendEnabled, interruptEnabled, declineEnabled, onClose }: { threadId: string; sendEnabled: boolean; interruptEnabled: boolean; declineEnabled: boolean; onClose: () => void }) {
+function ThreadHistory({ threadId, sendEnabled, interruptEnabled, declineEnabled, acceptEnabled, onClose }: { threadId: string; sendEnabled: boolean; interruptEnabled: boolean; declineEnabled: boolean; acceptEnabled: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const [result, setResult] = useState<{ messages: { role: "user" | "assistant"; text: string }[]; truncated: boolean; execution: FastExecution | null; approvals: FastApprovalPreview[] } | null>(null);
   const [status, setStatus] = useState<"loading" | "unavailable" | "unauthorized" | "ready">("loading");
@@ -163,7 +163,7 @@ function ThreadHistory({ threadId, sendEnabled, interruptEnabled, declineEnabled
     {status !== "ready" ? <p role="status">{t(`workspace.fast.${status}` as MessageKey)}</p> : null}
     {result?.truncated ? <p className="dm-muted">{t("workspace.fast.historyTruncated")}</p> : null}
     {result?.messages.map((m, i) => <div className="dm-card" key={i}><strong>{m.role === "user" ? t("workspace.fast.you") : "Codex"}</strong><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</pre></div>)}
-    {declineEnabled && result?.approvals.length ? <section aria-label={t("workspace.fast.approvals")}><h4>{t("workspace.fast.approvals")}</h4><p className="dm-muted">{t("workspace.fast.approvalsReadOnlyAccept")}</p>{result.approvals.map(item => <ApprovalDecline key={item.approvalId} item={item} threadId={threadId} ready={status === "ready"} onSettled={() => { setWatch(null); setStatus("loading"); setRevision(n => n + 1); }} />)}</section> : null}
+    {declineEnabled && result?.approvals.length ? <section aria-label={t("workspace.fast.approvals")}><h4>{t("workspace.fast.approvals")}</h4><p className="dm-muted">{t(acceptEnabled ? "workspace.fast.approvalLimitedAccept" : "workspace.fast.approvalsReadOnlyAccept")}</p>{result.approvals.map(item => <ApprovalDecline key={item.approvalId} item={item} threadId={threadId} allowAccept={acceptEnabled} ready={status === "ready"} onSettled={() => { setWatch(null); setStatus("loading"); setRevision(n => n + 1); }} />)}</section> : null}
     {interruptEnabled && result?.execution?.turnId ? <InterruptControl key={result.execution.turnId} threadId={threadId} execution={result.execution} ready={status === "ready"} onSettled={() => { setWatch(null); setStatus("loading"); setRevision(n => n + 1); }} /> : null}
     {sendEnabled ? <ChatComposer threadId={threadId} ready={status === "ready" && !watch && !["running", "waiting_for_approval", "waiting_for_input"].includes(result?.execution?.state ?? "")} onSettled={(turnId) => turnId ? startWatch(turnId) : refresh()} /> : null}
   </section>;
@@ -253,23 +253,25 @@ function InterruptControl({ threadId, execution, ready, onSettled }: { threadId:
   </div>;
 }
 
-function ApprovalDecline({ item, threadId, ready, onSettled }: { item: FastApprovalPreview; threadId: string; ready: boolean; onSettled: () => void }) {
+function ApprovalDecline({ item, threadId, allowAccept, ready, onSettled }: { item: FastApprovalPreview; threadId: string; allowAccept: boolean; ready: boolean; onSettled: () => void }) {
   const { t } = useI18n();
   const [state, setState] = useState<"idle" | "sending" | "accepted" | "unknown" | "not-dispatched">("idle");
   const pending = useRef<AbortController | null>(null);
   useEffect(() => () => { const controller = pending.current; pending.current = null; controller?.abort(); }, []);
-  async function decline() {
-    if (!ready || pending.current || state !== "idle") return;
+  const [reviewed, setReviewed] = useState(false);
+  const canAccept = allowAccept && item.safety === "review-required" && Boolean(item.review);
+  async function decide(accepting: boolean) {
+    if (!ready || pending.current || state !== "idle" || (accepting && (!canAccept || !reviewed))) return;
     const controller = new AbortController();
     pending.current = controller;
     setState("sending");
     const timeout = setTimeout(() => controller.abort(), 20000);
     let outcome: "accepted" | "unknown" | "not-dispatched" = "unknown";
     try {
-      const reply = await fetch(`${HOME_API_PREFIX}/workspaces/fast/chat/decline`, {
+      const reply = await fetch(`${HOME_API_PREFIX}/workspaces/fast/chat/${accepting ? "accept" : "decline"}`, {
         method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
         headers: { "content-type": "application/json" },
-        body: JSON.stringify({ version: 1, backend: "codex", action: "decline-approval", threadId, turnId: item.turnId, approvalId: item.approvalId })
+        body: JSON.stringify({ version: 1, backend: "codex", action: accepting ? "accept-approval" : "decline-approval", threadId, turnId: item.turnId, approvalId: item.approvalId })
       });
       const value: unknown = await reply.json();
       if (isObject(value)) {
@@ -285,9 +287,10 @@ function ApprovalDecline({ item, threadId, ready, onSettled }: { item: FastAppro
   }
   return <div className="dm-card">
     <strong>{t(item.kind === "command" ? "workspace.fast.approvalCommand" : "workspace.fast.approvalFile")}</strong>
-    {item.description ? <pre>{item.description}</pre> : null}
+    {item.review ? <><p>{t("workspace.fast.reviewCommand")}</p><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.review.command}</pre><p>{t("workspace.fast.reviewCwd")}</p><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{item.review.cwd}</pre>{item.review.reason ? <p>{item.review.reason}</p> : null}</> : item.description ? <pre>{item.description}</pre> : null}
     <p role="status">{t(`workspace.fast.approvalSafety.${item.safety}` as MessageKey)}</p>
-    <button type="button" className="dm-button" disabled={!ready || state !== "idle"} onClick={() => void decline()}>{t("workspace.fast.decline")}</button>
-    {state !== "idle" ? <p role="status">{t(`workspace.fast.declineOutcome.${state}` as MessageKey)}</p> : null}
+    <button type="button" className="dm-button" disabled={!ready || state !== "idle"} onClick={() => void decide(false)}>{t("workspace.fast.decline")}</button>
+    {canAccept ? <><label><input type="checkbox" checked={reviewed} disabled={!ready || state !== "idle"} onChange={e => setReviewed(e.target.checked)} />{t("workspace.fast.reviewConfirm")}</label><button type="button" className="dm-button" disabled={!ready || !reviewed || state !== "idle"} onClick={() => void decide(true)}>{t("workspace.fast.acceptOnce")}</button></> : null}
+    {state !== "idle" ? <p role="status">{t(`workspace.fast.approvalOutcome.${state}` as MessageKey)}</p> : null}
   </div>;
 }
