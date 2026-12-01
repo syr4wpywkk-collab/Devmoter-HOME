@@ -22,9 +22,7 @@ fn write_fake_betterleaks(dir: &Path, root: &Path) {
     );
     std::fs::write(
         &script,
-        format!(
-            "#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'betterleaks synthetic-test 0.0'; exit 0; fi\nprintf '%s\\n' '{finding}'\n"
-        ),
+        format!("#!/bin/sh\nif [ \"$1\" = \"--version\" ]; then echo 'betterleaks synthetic-test 0.0'; exit 0; fi\nprintf '%s\\n' '{finding}'\n"),
     )
     .unwrap();
     #[cfg(unix)]
@@ -69,7 +67,10 @@ fn scan_cli_reports_target_time_and_load_and_records_synthetic_detection() {
     let posture = std::fs::read_to_string(state.join("posture.json")).unwrap();
     assert!(posture.contains("betterleaks.synthetic-test"), "{posture}");
     assert!(posture.contains("synthetic scanner fixture"), "{posture}");
-    assert!(!posture.contains("hmac-sha256:0123456789abcdef0123456789abcdef"), "scanner fingerprint material is truncated");
+    assert!(
+        !posture.contains("hmac-sha256:0123456789abcdef0123456789abcdef"),
+        "scanner fingerprint material is truncated"
+    );
     let history: serde_json::Value = serde_json::from_slice(&std::fs::read(state.join("scan-history.json")).unwrap()).unwrap();
     assert_eq!(history["scans"][0]["findings"], 1);
     assert_eq!(history["scans"][0]["new_total"], 1);
