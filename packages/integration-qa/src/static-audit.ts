@@ -343,7 +343,7 @@ export async function auditIntegrationRepository(options: AuditOptions): Promise
 
   const declaredDefinitions: ModuleDefinition[] = catalogModules.map(definition => {
     const manifest = manifests.get(definition.id);
-    if (!manifest) return definition;
+    if (!manifest) return { ...definition, dependencies: [] };
     return {
       ...definition,
       dependencies: manifest.dependencies,
