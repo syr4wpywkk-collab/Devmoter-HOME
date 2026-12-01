@@ -331,3 +331,11 @@ button { font: inherit; color: inherit; }
   .dm-operation__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dm-entity-list li { display: grid; justify-content: start; }
 }
+
+/* Persistent, touch-friendly launcher; wrapping avoids mobile horizontal overflow. */
+.dm-module-switcher { display: grid; gap: 8px; min-width: 0; }
+.dm-module-switcher__label { font-weight: 600; }
+.dm-module-switcher__links { display: flex; flex-wrap: wrap; gap: 8px; }
+.dm-module-switcher__links .dm-button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
+.dm-module-switcher__links [aria-current="page"] { border-color: var(--accent); }
+.dm-module-switcher__hint { margin: 0; }
