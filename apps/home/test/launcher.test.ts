@@ -123,7 +123,7 @@ test("install-systemd-user adds the Security Agent unit once its binary is insta
   assert.ok(unit.includes(`EnvironmentFile=-${path.join(box.home, ".config/devmoter-home/env")}\n`));
   assert.match(readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8"), /^Wants=network-online\.target devmoter-security\.service$/m);
   const envFile = readFileSync(path.join(box.home, ".config/devmoter-home/env"), "utf8");
-  assert.match(envFile, /^# DEVMOTER_PASSKEY_ORIGINS=https:\/\/mari-pc\.tail1234\.ts\.net$/m);
+  assert.match(envFile, /^# DEVMOTER_PASSKEY_ORIGINS=https:\/\/mari-pc\.tail1234\.ts\.net,http:\/\/localhost:8788$/m);
   assert.equal(box.run("install-systemd-user.sh", "--check").status, 0);
 
   box.setEnv({ DEVMOTER_SECURITY_PORT: "8788" });

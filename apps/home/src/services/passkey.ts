@@ -21,18 +21,27 @@ export function hostMatchesRpId(host: string, rpId: string): boolean {
   return r !== "" && (h === r || h.endsWith(`.${r}`));
 }
 
+/** Pure check used both by the browser helpers and tests: the exact serialized origin must be configured. */
+export function passkeyOriginAccepted(origin: string, rpId: string | null, origins: readonly string[], secureContext: boolean): boolean {
+  if (!rpId || !secureContext || !origins.includes(origin)) return false;
+  try {
+    return hostMatchesRpId(new URL(origin).hostname, rpId);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Browsers offer passkeys only in a secure context (https with a trusted certificate, or
- * http://localhost) and only for an RP ID the page's host belongs to, so http://127.0.0.1
- * or a LAN IP cannot use a `localhost` / domain RP ID.
+ * http://localhost), for an RP ID the page's host belongs to, and the agent checks the
+ * exact serialized origin. http://127.0.0.1 or a LAN IP cannot use a `localhost` / domain
+ * RP ID; even a matching host is refused when its origin is not explicitly configured.
  */
-export function passkeysSupported(rpId: string | null): boolean {
+export function passkeysSupported(rpId: string | null, origins: readonly string[] = []): boolean {
   return (
-    !!rpId &&
     typeof window !== "undefined" &&
-    window.isSecureContext &&
     typeof window.PublicKeyCredential === "function" &&
-    hostMatchesRpId(window.location.hostname, rpId)
+    passkeyOriginAccepted(window.location.origin, rpId, origins, window.isSecureContext)
   );
 }
 

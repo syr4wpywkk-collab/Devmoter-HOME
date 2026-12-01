@@ -233,7 +233,7 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_ALLOWED_HOSTS=${ts_name:-your-pc.your-tailnet.ts.net}"
       echo "# Passkeys through Tailscale Serve (https):"
       echo "# DEVMOTER_PASSKEY_RP_ID=${ts_name:-your-pc.your-tailnet.ts.net}"
-      echo "# DEVMOTER_PASSKEY_ORIGINS=https://${ts_name:-your-pc.your-tailnet.ts.net}"
+      echo "# DEVMOTER_PASSKEY_ORIGINS=https://${ts_name:-your-pc.your-tailnet.ts.net},http://localhost:$PORT"
     } > "$ENV_FILE"
   )
   echo "created: $ENV_FILE${ts_name:+ (Tailscale: $ts_name)}"
