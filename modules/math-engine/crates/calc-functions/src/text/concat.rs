@@ -2,9 +2,10 @@
 //! Spec: `docs/functions/CONCAT.md`.
 //!
 //! Unlike the legacy `CONCATENATE`, range arguments are flattened in
-//! row-major order. Blank cells contribute `""`; errors propagate;
-//! there is no output-length cap yet (SPEC-OPEN in the spec doc —
-//! Excel truncates cell text at 32,767 chars).
+//! row-major order. Blank cells contribute `""`; errors propagate.
+//! Results are capped at Excel's 32,767-character cell limit and report
+//! `#CALC!`, matching `TEXTJOIN` (the exact Excel error kind remains a
+//! spec-doc open question).
 
 use crate::common::coercion;
 use calc_core::ast::Expr;
@@ -12,6 +13,9 @@ use calc_core::error::CalcError;
 use calc_core::eval::{EvalContext, EvalError};
 use calc_core::registry::{MAX_ARGS, check_arity};
 use calc_core::value::Value;
+
+/// Excel's maximum cell text length (same shared cap as `TEXTJOIN`).
+const MAX_TEXT_LEN: usize = 32_767;
 
 pub fn call(ctx: &mut EvalContext<'_>, args: &[Expr]) -> Result<Value, EvalError> {
     if let Err(e) = check_arity(args, 1, MAX_ARGS) {
@@ -38,6 +42,9 @@ fn push_value(v: &Value, out: &mut String) -> Result<(), CalcError> {
         }
         _ => match v.to_text() {
             Ok(s) => {
+                if out.len() + s.len() > MAX_TEXT_LEN {
+                    return Err(CalcError::Calc);
+                }
                 out.push_str(&s);
                 Ok(())
             }
@@ -137,5 +144,11 @@ mod tests {
     #[test]
     fn arity_error() {
         assert_eq!(e(&eval("=CONCAT()")), CalcError::Value);
+    }
+
+    #[test]
+    fn output_is_capped_at_cell_text_limit() {
+        assert_eq!(e(&eval(r#"=CONCAT(REPT("a",32767),"x")"#)), CalcError::Calc);
+        assert_eq!(t(&eval(r#"=CONCAT(REPT("a",32766),"x")"#)).len(), 32767);
     }
 }

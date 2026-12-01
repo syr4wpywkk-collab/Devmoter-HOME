@@ -37,6 +37,27 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
       if (typeof leaseId !== "string" || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: "invalid lease id" };
       return { ok: true, baseUrl: `${base.origin}/v1/broker/forward/${leaseId}${upstream.pathname.replace(/\/+$/, "")}`, apiKey: token };
     },
+    /** Passive loopback liveness probe for readiness reporting; never sends FAST's service token. */
+    async ping() {
+      let target;
+      try {
+        target = new URL("/v1/health", url);
+      } catch {
+        return { available: false, reason: "invalid url" };
+      }
+      if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname)) return { available: false, reason: "the agent url must be loopback http" };
+      try {
+        const response = await fetchImpl(target, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+        const text = await response.text();
+        if (text.length > MAX_RESPONSE_CHARS) return { available: false, reason: "oversized response" };
+        const body = JSON.parse(text);
+        return response.status === 200 && body?.ok === true
+          ? { available: true }
+          : { available: false, reason: "unexpected response" };
+      } catch (error) {
+        return { available: false, reason: error?.name === "TimeoutError" ? "timeout" : "unreachable" };
+      }
+    },
     async check(principal, op) {
       const closed = why => ({ allowed: op === "read", reason: `the security agent is unavailable (${why})` });
       let target;
@@ -62,6 +83,51 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
         if (typeof body?.allowed !== "boolean" || body.allowed !== (response.status === 200)) return closed("malformed decision");
         return { allowed: body.allowed, reason: typeof body.reason === "string" ? body.reason : "" };
       } catch (error) {
+        return closed(error?.name === "TimeoutError" ? "timeout" : "unreachable");
+      }
+    },
+    /**
+     * Validates a caller-presented service token for one read-only principal.
+     * This deliberately uses the caller's token, not FAST's own service token:
+     * possession of FAST's broader credential must never be confused with a
+     * HOME credential. A 403 decision proves the token authenticated but is not
+     * authorization to serve the request.
+     */
+    async validateServiceToken(serviceToken, principal, op = "read") {
+      const closed = (why, status = 503) => ({ authenticated: false, authorized: false, unavailable: status === 503, reason: why });
+      let target;
+      try {
+        target = new URL("/v1/check", url);
+      } catch {
+        return closed("invalid url");
+      }
+      if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname)) return closed("the agent url must be loopback http");
+      if (typeof serviceToken !== "string" || serviceToken.length < 8 || serviceToken.length > 512 || /\s/.test(serviceToken)) {
+        return { authenticated: false, authorized: false, unavailable: false, reason: "invalid token" };
+      }
+      target.searchParams.set("principal", principal);
+      target.searchParams.set("op", op);
+      try {
+        const response = await fetchImpl(target, {
+          headers: { authorization: `Bearer ${serviceToken}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (response.status !== 200 && response.status !== 403) return closed(`HTTP ${response.status}`, response.status === 401 ? 401 : 503);
+        const text = await response.text();
+        if (text.length > MAX_RESPONSE_CHARS) return closed("oversized response");
+        const body = JSON.parse(text);
+        if (typeof body?.allowed !== "boolean" || body.allowed !== (response.status === 200)) {
+          return { authenticated: false, authorized: false, unavailable: false, reason: "token is not valid for this principal" };
+        }
+        return {
+          authenticated: true,
+          authorized: body.allowed,
+          unavailable: false,
+          reason: typeof body.reason === "string" ? body.reason : ""
+        };
+      } catch (error) {
+        if (error instanceof SyntaxError) return { authenticated: false, authorized: false, unavailable: false, reason: "token is not valid for this principal" };
         return closed(error?.name === "TimeoutError" ? "timeout" : "unreachable");
       }
     }

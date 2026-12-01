@@ -120,14 +120,42 @@ fn service_cli_issues_lists_and_revokes() {
             .unwrap();
         (o.status.success(), String::from_utf8_lossy(&o.stdout).to_string())
     };
-    let (ok, out) = run(&["issue", "--principal", "service:base"]);
+    let (ok, out) = run(&["issue", "--principal", "service:base", "--sign-in"]);
     assert!(ok && out.trim().starts_with("dsasvc_"));
     let (_, list) = run(&["list"]);
     let id = list.split_whitespace().next().unwrap().to_string();
     assert!(list.contains("service:base") && list.contains("active") && !list.contains(out.trim()));
-    assert!(run(&["revoke", "--id", &id]).0);
+    let (rotated, replacement) = run(&["rotate", "--id", &id]);
+    assert!(rotated && replacement.trim().starts_with("dsasvc_") && replacement.trim() != out.trim());
+    let listed = run(&["list"]).1;
+    assert!(listed.contains("revoked") && listed.contains("active"));
+    assert!(!listed.contains(out.trim()) && !listed.contains(replacement.trim()));
+    assert!(!run(&["rotate", "--id", &id]).0, "the revoked predecessor cannot be rotated again");
+    let stored = ServiceTokens::load(&dir.join("service-tokens.json")).unwrap();
+    let old_record = stored.tokens.get(&id).unwrap();
+    assert!(old_record.revoked_at.is_some(), "rotation revokes the predecessor immediately");
+    let replacement_id = listed
+        .lines()
+        .find(|l| l.contains("active") && !l.starts_with(&id))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    let replacement_record = stored.tokens.get(&replacement_id).unwrap();
+    assert_eq!(replacement_record.principal, old_record.principal, "rotation preserves the service identity");
+    assert!(replacement_record.sign_in, "rotation preserves the sign-in scope");
+    let active_id = listed
+        .lines()
+        .find(|l| l.contains("active") && !l.starts_with(&id))
+        .unwrap()
+        .split_whitespace()
+        .next()
+        .unwrap()
+        .to_string();
+    assert!(run(&["revoke", "--id", &active_id]).0);
     assert!(run(&["list"]).1.contains("revoked"));
-    assert!(!run(&["revoke", "--id", &id]).0);
+    assert!(!run(&["revoke", "--id", &active_id]).0);
     assert!(!run(&["issue", "--principal", "nokind"]).0);
     assert!(!run(&["issue", "--principal", "user:owner"]).0);
     let issuers: Vec<_> = (0..8)
@@ -145,5 +173,41 @@ fn service_cli_issues_lists_and_revokes() {
     assert_eq!(lock.permissions().mode() & 0o777, 0o600, "other users cannot hold the lock");
     let store = std::fs::read_to_string(dir.join("service-tokens.json")).unwrap();
     assert!(!store.contains(out.trim()));
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+fn service_token_wire_format_is_exact() {
+    let good = format!("dsasvc_{}", "a".repeat(64));
+    assert!(devmoter_security::service_tokens::valid_token_format(&good));
+    for bad in [
+        "dsasvc_",
+        "dsasvc_unknown",
+        &format!("dsasvc_{}", "A".repeat(64)),
+        &format!("dsasvc_{} ", "a".repeat(64)),
+        &format!(" dsasvc_{}", "a".repeat(64)),
+        &format!("dsasvc_{}", "a".repeat(63)),
+        &format!("dsasvc_{}", "a".repeat(65)),
+    ] {
+        assert!(!devmoter_security::service_tokens::valid_token_format(bad), "{bad:?}");
+    }
+}
+
+#[test]
+fn unaudited_service_credential_changes_do_not_take_effect() {
+    let dir = std::env::temp_dir().join(format!("dsa-svc-audit-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    // A regular file where the audit directory must be makes the append fail before the commit.
+    std::fs::write(dir.join("audit"), "not a directory").unwrap();
+    let out = Command::new(env!("CARGO_BIN_EXE_devmoter-security"))
+        .args(["service", "issue", "--principal", "service:base"])
+        .env("DEVMOTER_SECURITY_DIR", &dir)
+        .output()
+        .unwrap();
+    assert!(!out.status.success());
+    assert!(String::from_utf8_lossy(&out.stderr).contains("audit write failed"));
+    assert!(!dir.join("service-tokens.json").exists(), "the unaudited credential is not committed");
+    assert!(!dir.join("service-tokens.json.pending").exists(), "the pending revision is dropped");
     std::fs::remove_dir_all(dir).unwrap();
 }

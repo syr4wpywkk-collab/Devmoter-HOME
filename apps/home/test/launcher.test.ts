@@ -155,6 +155,10 @@ test("install-systemd-user adds the FAST, BASE and Agent units listed in DEVMOTE
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-base.service"), "utf8"), /^Environment=DEVMOTER_BASE_CONFIG=.*\/devmoter-home\/base\.config\.json$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-hermes.service"), "utf8"), /^Environment=API_SERVER_HOST=127\.0\.0\.1$/m);
   assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^Environment=HERMES_API_URL=http:\/\/127\.0\.0\.1:8642$/m);
+  assert.match(home, /^After=.*devmoter-home-base\.service devmoter-home-fast\.service devmoter-home-hermes\.service devmoter-home-agent\.service$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^After=network-online\.target devmoter-home-base\.service$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=OPENCODE_PORT=49374$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-agent.service"), "utf8"), /^After=network-online\.target devmoter-home-hermes\.service$/m);
 
   box.setEnv({ DEVMOTER_HOME_MODULES: "office" });
   const unknown = box.run("install-systemd-user.sh");
@@ -165,6 +169,33 @@ test("install-systemd-user adds the FAST, BASE and Agent units listed in DEVMOTE
   box.setEnv({});
   assert.equal(box.run("install-systemd-user.sh").status, 0);
   assert.doesNotMatch(readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8"), /FAST_URL/);
+});
+
+test("runtime env file controls install-time ports and module selection without executing shell syntax", () => {
+  const box = sandbox();
+  const configDir = path.join(box.home, ".config/devmoter-home");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(path.join(configDir, "env"), [
+    "DEVMOTER_HOME_PORT=9100",
+    "DEVMOTER_FAST_PORT=9101",
+    "DEVMOTER_BASE_PORT=9102",
+    "DEVMOTER_AGENT_PORT=9103",
+    "DEVMOTER_HERMES_PORT=9104",
+    "DEVMOTER_SECURITY_PORT=9105",
+    "OPENCODE_PORT=9106",
+    "DEVMOTER_HOME_MODULES=fast,base",
+    "MARKER=$(echo should-not-run)",
+    ""
+  ].join("\n"));
+  box.setEnv({ DEVMOTER_HOME_PORT: "9200", DEVMOTER_HOME_MODULES: "agent" });
+  const installed = box.run("install-systemd-user.sh");
+  assert.equal(installed.status, 0, installed.stderr);
+  const unitDir = path.join(box.home, ".config/systemd/user");
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home.service"), "utf8"), /^Environment=DEVMOTER_HOME_PORT=9100$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=POCKET_PORT=9101$/m);
+  assert.match(readFileSync(path.join(unitDir, "devmoter-home-fast.service"), "utf8"), /^Environment=OPENCODE_PORT=9106$/m);
+  assert.equal(existsSync(path.join(unitDir, "devmoter-home-agent.service")), false);
+  assert.equal(existsSync(path.join(box.home, "should-not-run")), false);
 });
 
 test("build-security-agent reports a missing build and refuses to install Rust when told not to", () => {
@@ -179,9 +210,35 @@ test("build-security-agent reports a missing build and refuses to install Rust w
   assert.equal(existsSync(path.join(box.home, ".rustup")), false);
 });
 
+test("devmoter security parses the env file without executing shell syntax", () => {
+  const box = sandbox();
+  const binDir = path.join(box.home, ".local/share/devmoter-home/bin");
+  mkdirSync(binDir, { recursive: true });
+  writeFileSync(path.join(binDir, "devmoter-security"), "#!/bin/sh\nprintf '%s\\n' \"$DEVMOTER_PASSKEY_RP_ID\"\n");
+  chmodSync(path.join(binDir, "devmoter-security"), 0o755);
+  const configDir = path.join(box.home, ".config/devmoter-home");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(path.join(configDir, "env"), `DEVMOTER_PASSKEY_RP_ID=example host\nPWN=$(echo x > '${box.home}/pwned')\n`);
+  const result = box.run("devmoter-up.sh", "security", "identity", "users");
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), "example host");
+  assert.equal(existsSync(path.join(box.home, "pwned")), false);
+});
+
 test("devmoter security needs the built Security Agent", () => {
   const box = sandbox();
   const result = box.run("devmoter-up.sh", "security", "identity", "users");
   assert.notEqual(result.status, 0);
   assert.match(result.stderr, /Security Agent をビルドしてください/);
+});
+
+test("documented none selection renders HOME without optional module URLs", () => {
+  const box = sandbox();
+  const configDir = path.join(box.home, ".config/devmoter-home");
+  mkdirSync(configDir, { recursive: true });
+  writeFileSync(path.join(configDir, "env"), "DEVMOTER_HOME_MODULES=none\n");
+  box.setEnv({ DEVMOTER_HOME_MODULES: "" });
+  const result = box.run("install-systemd-user.sh", "--print");
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout, /DEVMOTER_HOME_(FAST|BASE|AGENT)_URL/);
 });

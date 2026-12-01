@@ -25,6 +25,13 @@ pub(crate) fn binomial(n: u64, k: u64) -> f64 {
         if r < 9.007_199_254_740_992e15 {
             r = r.round();
         }
+        // With `k` minimized (`k <= n/2`) the intermediate binomial
+        // coefficients are non-decreasing. Once finite precision has
+        // overflowed the exact result cannot re-enter the finite range,
+        // so continuing toward huge k would only burn CPU.
+        if !r.is_finite() {
+            break;
+        }
     }
     r
 }

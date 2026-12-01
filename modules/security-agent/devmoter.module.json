@@ -1,0 +1,81 @@
+{
+  "schemaVersion": 1,
+  "id": "security-agent",
+  "name": {
+    "ja": "DevMoter Security Agent",
+    "en": "DevMoter Security Agent"
+  },
+  "description": {
+    "ja": "権限・監査・復旧・検知・認証・Vault/Secret Broker・サンドボックスを提供する横断セキュリティ基盤。",
+    "en": "Cross-cutting security foundation for permissions, audit, recovery, detection, authentication, Vault/Secret Broker and sandboxing."
+  },
+  "version": "0.2.0",
+  "kind": "service",
+  "boundary": {
+    "process": "separate",
+    "inbound": "loopback",
+    "egress": "user-configured",
+    "authentication": ["own-session", "security-agent"],
+    "secrets": ["module-owned"],
+    "telemetry": "disabled"
+  },
+  "endpoints": {
+    "health": {
+      "path": "/v1/integration/health",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "readiness": {
+      "path": "/v1/integration/readiness",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "capabilities": {
+      "path": "/v1/integration/capabilities",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "service-token",
+        "authorization": {
+          "principal": { "kind": "service", "id": "home" },
+          "action": "read",
+          "resource": { "kind": "module", "id": "security-agent", "module": "security-agent" }
+        }
+      }
+    },
+    "summary": {
+      "path": "/v1/integration/summary",
+      "methods": ["GET", "HEAD"],
+      "apiVersion": 1,
+      "auth": {
+        "scheme": "service-token",
+        "authorization": {
+          "principal": { "kind": "service", "id": "home" },
+          "action": "read",
+          "resource": { "kind": "module", "id": "security-agent", "module": "security-agent" }
+        }
+      }
+    }
+  },
+  "api": [
+    { "basePath": "/v1", "major": 1, "state": "current" }
+  ],
+  "capabilities": [
+    { "id": "permissions", "status": "available", "label": { "ja": "権限管理", "en": "Permission management" } },
+    { "id": "recovery", "status": "available", "label": { "ja": "独立復旧 CLI", "en": "Independent recovery CLI" } },
+    { "id": "secrets", "status": "available", "label": { "ja": "Vault と Secret Broker", "en": "Vault and Secret Broker" } },
+    { "id": "logins", "status": "available", "label": { "ja": "ログインとセッション", "en": "Login and sessions" } },
+    { "id": "detection", "status": "available", "label": { "ja": "ローカル検知", "en": "Local detection" } },
+    { "id": "countermeasures", "status": "available", "label": { "ja": "カウンター機構", "en": "Countermeasures" } },
+    { "id": "service-authentication", "status": "available", "label": { "ja": "サービス認証", "en": "Service authentication" } },
+    { "id": "audit-log", "status": "available", "label": { "ja": "共通監査ログ", "en": "Common audit log" } },
+    { "id": "sandbox", "status": "available", "label": { "ja": "サンドボックス実行", "en": "Sandboxed execution" } },
+    { "id": "prompt-injection-scanning", "status": "available", "label": { "ja": "プロンプトインジェクション検知", "en": "Prompt-injection scanning" } },
+    { "id": "home-summary", "status": "available", "label": { "ja": "HOME 状態取得", "en": "HOME state retrieval" } },
+    { "id": "cross-module-audit-events", "status": "not-integrated", "label": { "ja": "横断監査イベント", "en": "Cross-module audit events" } },
+    { "id": "prompt-injection-provenance", "status": "not-integrated", "label": { "ja": "プロンプトインジェクション由来伝播", "en": "Prompt-injection provenance propagation" } }
+  ],
+  "dependencies": []
+}

@@ -72,6 +72,17 @@ impl fmt::Display for Principal {
     }
 }
 
+/// Machine-facing principal ids (service tokens, broker lease holders and
+/// module identities in integration manifests). Human account names are not
+/// constrained by this rule. Keep in sync with
+/// `security-contracts/contracts.json#/serviceIdentity/idPattern`.
+pub fn valid_machine_principal_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id.as_bytes()[0].is_ascii_alphanumeric()
+        && id.bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'/' | b'-'))
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ResourceKind {

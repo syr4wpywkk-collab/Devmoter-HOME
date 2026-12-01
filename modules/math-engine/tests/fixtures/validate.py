@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Validate golden fixture JSON files against tests/fixtures/FORMAT.md.
 
-Usage: python3 tests/fixtures/validate.py <fixture.json> [<fixture.json> ...]
-Exit code 0 = all files valid.
+Usage: python3 tests/fixtures/validate.py <fixture.json|fixture-dir> [...]
+Exit code 0 = all files valid. Directories contribute their immediate
+`*.json` files in sorted order.
 """
 
 import json
+import os
 import re
 import sys
 
@@ -169,7 +171,20 @@ def main():
         print(__doc__)
         return 2
     all_errors = []
-    for path in sys.argv[1:]:
+    paths = []
+    for arg in sys.argv[1:]:
+        if os.path.isdir(arg):
+            paths.extend(
+                os.path.join(arg, name)
+                for name in sorted(os.listdir(arg))
+                if name.endswith(".json")
+            )
+        else:
+            paths.append(arg)
+    if not paths:
+        print("ERROR no fixture JSON files found")
+        return 1
+    for path in paths:
         errs = validate(path)
         all_errors.extend(errs)
         if not errs:

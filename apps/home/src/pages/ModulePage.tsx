@@ -4,8 +4,10 @@ import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
+import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
+import type { Connection } from "../hooks/useOverview.ts";
 
-export function ModulePage({ module, report }: { module: ModuleDefinition; report: ModuleStatusReport | undefined }) {
+export function ModulePage({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
   const { t, text, formatTime } = useI18n();
   return (
     <section className="dm-section" aria-labelledby="module-title">
@@ -20,8 +22,8 @@ export function ModulePage({ module, report }: { module: ModuleDefinition; repor
         <dl className="dm-facts">
           <dt>{t("module.status")}</dt>
           <dd>
-            <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report))} />{" "}
-            <span className="dm-muted">{t(reasonKey(report), { env: module.health?.urlEnv ?? "" })}</span>
+            <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} />{" "}
+            <span className="dm-muted">{t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" })}</span>
           </dd>
           <dt>{t("launcher.version")}</dt>
           <dd>{report?.version ?? t("launcher.versionUnknown")}</dd>
@@ -37,18 +39,14 @@ export function ModulePage({ module, report }: { module: ModuleDefinition; repor
           </a>
         ) : null}
       </div>
-      <div className="dm-card">
-        <h2>{t("module.capabilities")}</h2>
-        <ul className="dm-capabilities">
-          {module.capabilities.map((capability) => (
-            <li key={capability.id}>
-              <span>{text(capability.label)}</span>
-              <StatusBadge tone={capability.status === "available" ? "success" : "muted"}
-                label={capability.status === "available" ? t("module.available") : t("module.planned")} />
-            </li>
-          ))}
-        </ul>
-      </div>
+      {module.nav === "projects" ? (
+        <div className="dm-card dm-empty">
+          <Icon name="folder" size={28} />
+          <p>{t("projects.body")}</p>
+          <span className="dm-pill">{t("actions.planned")}</span>
+        </div>
+      ) : null}
+      <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       {module.startHint ? (
         <div className="dm-card">
           <h2>{t("launcher.start")}</h2>

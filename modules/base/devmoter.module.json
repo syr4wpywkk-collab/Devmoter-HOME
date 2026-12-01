@@ -1,0 +1,111 @@
+{
+  "schemaVersion": 1,
+  "id": "base",
+  "name": {
+    "ja": "DevMoter BASE",
+    "en": "DevMoter BASE"
+  },
+  "version": "0.1.0",
+  "kind": "service",
+  "description": {
+    "ja": "PostgreSQL・SQLite・DuckDB・Valkey を統合するローカルデータ基盤。",
+    "en": "Local data platform unifying PostgreSQL, SQLite, DuckDB and Valkey."
+  },
+  "boundary": {
+    "process": "separate",
+    "inbound": "loopback",
+    "egress": "none",
+    "authentication": ["none"],
+    "secrets": ["module-owned", "environment"],
+    "telemetry": "disabled"
+  },
+  "endpoints": {
+    "health": {
+      "path": "/v1/integration/health",
+      "methods": ["GET"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "readiness": {
+      "path": "/v1/integration/readiness",
+      "methods": ["GET"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    },
+    "capabilities": {
+      "path": "/v1/integration/capabilities",
+      "methods": ["GET"],
+      "apiVersion": 1,
+      "auth": { "scheme": "none" }
+    }
+  },
+  "api": [
+    { "basePath": "/v1", "major": 1, "state": "current" }
+  ],
+  "capabilities": [
+    {
+      "id": "rest-api",
+      "status": "available",
+      "label": { "ja": "統合 REST API", "en": "Unified REST API" }
+    },
+    {
+      "id": "audit-log",
+      "status": "available",
+      "label": { "ja": "操作監査ログ", "en": "Operation audit log" }
+    },
+    {
+      "id": "backup-restore",
+      "status": "available",
+      "label": { "ja": "バックアップと復旧", "en": "Backup and restore" }
+    },
+    {
+      "id": "shared-data-store",
+      "status": "not-integrated",
+      "label": { "ja": "共有データストア", "en": "Shared data store" }
+    },
+    {
+      "id": "project-references",
+      "status": "not-integrated",
+      "label": { "ja": "共通プロジェクト参照", "en": "Shared project references" }
+    },
+    {
+      "id": "ai-session-history",
+      "status": "not-integrated",
+      "label": { "ja": "AI セッション履歴", "en": "AI session history" }
+    },
+    {
+      "id": "agent-memory",
+      "status": "not-integrated",
+      "label": { "ja": "エージェント長期記憶", "en": "Agent long-term memory" }
+    },
+    {
+      "id": "user-settings",
+      "status": "not-integrated",
+      "label": { "ja": "ユーザー設定", "en": "User settings" }
+    },
+    {
+      "id": "knowledge-base",
+      "status": "not-integrated",
+      "label": { "ja": "ナレッジベース", "en": "Knowledge base" }
+    },
+    {
+      "id": "artifact-metadata",
+      "status": "not-integrated",
+      "label": { "ja": "成果物メタデータ", "en": "Artifact metadata" }
+    },
+    {
+      "id": "admin-ui",
+      "status": "planned",
+      "label": { "ja": "管理 UI", "en": "Admin UI" }
+    }
+  ],
+  "dependencies": [
+    {
+      "module": "security-agent",
+      "version": "^0.2.0",
+      "optional": true,
+      "capabilities": ["countermeasures"],
+      "reason": "optional defense gate for database mutations"
+    }
+  ]
+}

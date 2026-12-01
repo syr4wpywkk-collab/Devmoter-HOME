@@ -6,5 +6,7 @@
   "ui": "apps/wrapper",
   "defaultUrl": "http://127.0.0.1:8791/",
   "exposure": "loopback",
-  "phase": "MVP (Phase 0-1)"
+  "phase": "MVP (Phase 0-1)",
+  "integrationManifest": "devmoter.module.json",
+  "contractStatus": "legacy launch metadata only; devmoter.module.json is the canonical contract-v1 module integration manifest"
 }

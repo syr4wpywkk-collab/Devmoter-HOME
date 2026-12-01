@@ -1,3 +1,5 @@
+import { isLoopbackHost, parseServicePrincipal } from './index.mjs';
+
 // Client for the Security Agent's `/v1/check` countermeasure gate.
 //
 // Enforcement is opt-in: with no agent URL configured, products behave as
@@ -5,8 +7,6 @@
 // unexpectedly or times out denies everything except reads (fail closed).
 
 export const DEFENDED_OPS = Object.freeze(['read', 'mutation', 'tool_execution', 'secret_access', 'network', 'update']);
-
-const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 /** Reads `DEVMOTER_SECURITY_AGENT_URL` and `DEVMOTER_SECURITY_AGENT_TOKEN(_FILE)`; null when unset. */
 export async function defenseConfigFromEnv(env = process.env) {
@@ -34,7 +34,7 @@ export async function checkOperation(config, principal, op, { timeoutMs = 1500, 
   } catch {
     return closed('invalid url');
   }
-  if (base.protocol !== 'http:' || !LOOPBACK.has(base.hostname)) return closed('agent url must be loopback http');
+  if (base.protocol !== 'http:' || !isLoopbackHost(base.hostname)) return closed('agent url must be loopback http');
   if (!config.token) return closed('no token');
   const url = new URL('/v1/check', base);
   url.searchParams.set('principal', principal);
@@ -64,7 +64,7 @@ async function brokerPost(config, path, body, { timeoutMs = 3000, fetchImpl = gl
   } catch {
     return { ok: false, error: 'invalid url' };
   }
-  if (base.protocol !== 'http:' || !LOOPBACK.has(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
+  if (base.protocol !== 'http:' || !isLoopbackHost(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
   if (!config.token) return { ok: false, error: 'no token' };
   try {
     const res = await fetchImpl(new URL(path, base), {
@@ -100,7 +100,7 @@ export function brokerForwardBase(config, leaseId, upstreamBaseUrl) {
   } catch {
     return { ok: false, error: 'invalid url' };
   }
-  if (base.protocol !== 'http:' || !LOOPBACK.has(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
+  if (base.protocol !== 'http:' || !isLoopbackHost(base.hostname)) return { ok: false, error: 'agent url must be loopback http' };
   if (!config.token) return { ok: false, error: 'no token' };
   if (typeof leaseId !== 'string' || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: 'invalid lease id' };
   const prefix = upstream.pathname.replace(/\/+$/, '');
@@ -126,4 +126,59 @@ export async function redactForAi(config, text, options) {
   const r = await brokerPost(config, '/v1/broker/redact', { text }, options);
   if (!r.ok) return r;
   return typeof r.body?.text === 'string' ? { ok: true, text: r.body.text, redacted: r.body.redacted === true } : { ok: false, error: 'malformed response' };
+}
+
+/**
+ * Validates a caller-presented service token through the Security Agent.
+ * This is the reverse of `checkOperation`: the token being authenticated is
+ * sent as the bearer credential, never the callee's own token. There is no
+ * positive cache, so revocation and countermeasure changes are immediate.
+ *
+ * Resolves `{ ok, status, code, principal?, reason? }`; never throws.
+ */
+export async function validateServiceToken(config, presentedToken, { principal, op = 'read', timeoutMs = 1500, fetchImpl = globalThis.fetch } = {}) {
+  const fail = (ok, status, code, reason) => ({ ok, status, code, reason });
+  if (!config) return fail(false, 503, 'dependency_unavailable', 'security agent not configured');
+  if (!DEFENDED_OPS.includes(op)) return fail(false, 400, 'invalid_request', `unknown operation ${op}`);
+  const expected = parseServicePrincipal(principal);
+  if (!expected) return fail(false, 400, 'invalid_request', 'expected principal must be service:<module-id>');
+  if (typeof presentedToken !== 'string' || !/^dsasvc_[0-9a-f]{64}$/.test(presentedToken)) {
+    return fail(false, 401, 'unauthorized', 'missing or malformed service token');
+  }
+  let base;
+  try {
+    base = new URL(config.url);
+  } catch {
+    return fail(false, 503, 'dependency_unavailable', 'invalid security agent url');
+  }
+  if (base.protocol !== 'http:' || !isLoopbackHost(base.hostname)) {
+    return fail(false, 503, 'dependency_unavailable', 'security agent url must be loopback http');
+  }
+  const url = new URL('/v1/check', base);
+  url.searchParams.set('principal', principal);
+  url.searchParams.set('op', op);
+  try {
+    const res = await fetchImpl(url, {
+      headers: { authorization: `Bearer ${presentedToken}` },
+      redirect: 'error',
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    const text = await res.text();
+    if (text.length > 64 * 1024) return fail(false, 503, 'dependency_unavailable', 'oversized validation response');
+    let body = null;
+    try {
+      body = JSON.parse(text);
+    } catch {
+      return fail(false, 503, 'dependency_unavailable', 'malformed validation response');
+    }
+    if (res.status === 200 && body?.allowed === true) {
+      return { ok: true, status: 200, code: 'ok', principal };
+    }
+    if (res.status === 401 || res.status === 403) {
+      return fail(false, res.status, res.status === 401 ? 'unauthorized' : 'forbidden', String(body?.reason ?? body?.error ?? 'service token rejected'));
+    }
+    return fail(false, 503, 'dependency_unavailable', `security agent validation returned HTTP ${res.status}`);
+  } catch (error) {
+    return fail(false, 503, 'dependency_unavailable', error?.name === 'TimeoutError' ? 'security agent validation timeout' : 'security agent unreachable');
+  }
 }

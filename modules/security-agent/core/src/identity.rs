@@ -53,6 +53,8 @@ pub struct SessionPolicy {
 
 /// Requests already in flight with the replaced token when the new one is first used.
 pub const REPLACED_TOKEN_RACE_MS: u64 = 10_000;
+/// Age after which the API replaces a session token on the next explicit rotation check.
+pub const TOKEN_ROTATE_AFTER_MS: u64 = 15 * 60 * 1000;
 
 impl Default for SessionPolicy {
     fn default() -> Self {

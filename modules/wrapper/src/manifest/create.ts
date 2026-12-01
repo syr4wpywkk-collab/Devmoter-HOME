@@ -39,7 +39,10 @@ export function buildManifest(id: string, input: CreateAppInput, analysis: Analy
   if (input.ui.downloads === "allow") permissions.push("downloads");
   const secrets: SecretReference[] = [];
   if (input.apiSecret) {
-    secrets.push({ id: "api", ref: input.apiSecret.ref, purpose: "API Native gateway authentication", header: input.apiSecret.header, scheme: input.apiSecret.scheme });
+    const broker = input.apiSecret.ref.startsWith("broker:") && input.apiSecret.secretId && input.apiSecret.destination && input.apiSecret.operation
+      ? { secretId: input.apiSecret.secretId, destination: input.apiSecret.destination, operation: input.apiSecret.operation }
+      : undefined;
+    secrets.push({ id: "api", ref: input.apiSecret.ref, purpose: "API Native gateway authentication", header: input.apiSecret.header, scheme: input.apiSecret.scheme, ...(broker ? { broker } : {}) });
     permissions.push("secrets:gateway");
   }
   const deps = [proposal.frontend, ...proposal.selected, proposal.backend.framework, proposal.database.engine]

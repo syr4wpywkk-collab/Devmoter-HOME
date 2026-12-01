@@ -50,6 +50,9 @@ export declare class WasmWorkbook {
   /** Create a workbook containing a single `Sheet1`. */
   constructor();
 
+  /** Create an empty workbook for importing sheets in their original order. */
+  static empty(): WasmWorkbook;
+
   /** Add a sheet; throws on duplicate or invalid names. */
   addSheet(name: string): void;
 
@@ -57,9 +60,10 @@ export declare class WasmWorkbook {
   sheetNames(): string[];
 
   /**
-   * Store typed input: a leading `=` marks a formula, anything else is
-   * stored as literal text (the UI-typing convention). A formula that
-   * fails to parse throws and leaves the cell unchanged.
+   * Store input as typed into a cell: a leading `=` marks a formula,
+   * `'` forces text, `TRUE`/`FALSE` and number text (`42`, `-1.5`, `5%`)
+   * are typed values, `""` clears the cell, anything else is text. A
+   * formula that fails to parse throws and leaves the cell unchanged.
    */
   setCell(sheet: string, address: string, input: string): void;
 
@@ -78,6 +82,9 @@ export declare class WasmWorkbook {
    */
   getValue(sheet: string, address: string): CellValue;
 
+  /** Read the last successful calculation snapshot without recalculation. */
+  getCalculatedValue(sheet: string, address: string): CellValue;
+
   /**
    * Evaluate a formula against the current sheet without storing it.
    * The formula may be given with or without the leading `=`.
@@ -89,6 +96,18 @@ export declare class WasmWorkbook {
 
   /** Recompute every dirty formula cell in dependency order. */
   recalculate(): RecalcReport;
+
+  /**
+   * Set the wall-clock timeout for one recalculation or scratch-formula
+   * evaluation. The default is 10,000 ms. Throws unless positive/finite.
+   */
+  setEvaluationTimeoutMs(timeoutMs: number): void;
+
+  /** Disable the wall-clock deadline; the step budget remains active. */
+  clearEvaluationTimeout(): void;
+
+  /** Override the evaluation step budget (default 1,000,000). */
+  setMaxEvalSteps(maxSteps: number): void;
 
   /**
    * Reseed the workbook's RNG (used by `RAND`/`RANDBETWEEN` at the next

@@ -9,6 +9,7 @@ pub mod defense_cli;
 pub mod detection_api;
 pub mod dsa_rules;
 pub mod identity;
+pub mod integration;
 pub mod osv;
 pub mod passkey;
 pub mod permissions_api;

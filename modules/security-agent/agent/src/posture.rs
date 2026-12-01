@@ -185,9 +185,30 @@ pub struct DefenseSummary {
 }
 
 pub fn audit_status(dir: &Path) -> AuditStatus {
-    let has_segments = std::fs::read_dir(dir)
-        .map(|d| d.filter_map(Result::ok).any(|e| e.file_name().to_string_lossy().starts_with("audit-")))
-        .unwrap_or(false);
+    let broken = || AuditStatus {
+        state: AuditState::Broken,
+        events: 0,
+    };
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+            return match std::fs::symlink_metadata(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => AuditStatus {
+                    state: AuditState::Missing,
+                    events: 0,
+                },
+                _ => broken(),
+            };
+        }
+        Err(_) => return broken(),
+    };
+    let mut has_segments = false;
+    for entry in entries {
+        match entry {
+            Ok(entry) => has_segments |= entry.file_name().to_string_lossy().starts_with("audit-"),
+            Err(_) => return broken(),
+        }
+    }
     if !has_segments {
         return AuditStatus {
             state: AuditState::Missing,

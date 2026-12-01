@@ -1,4 +1,4 @@
-import { GENERATION_MODES, OUTPUT_TARGETS, parseOrigin, type GenerationMode, type OutputTarget } from "../../../packages/wrapper-contracts/src/index.ts";
+import { GENERATION_MODES, OUTPUT_TARGETS, canonicalBrokerDestination, parseOrigin, type GenerationMode, type OutputTarget } from "../../../packages/wrapper-contracts/src/index.ts";
 
 export interface CreateAppInput {
   name: string;
@@ -14,7 +14,7 @@ export interface CreateAppInput {
   enhancements: string[];
   templateId: string | null;
   model: { provider: string; model: string; secretRef: string } | null;
-  apiSecret: { ref: string; header: string; scheme: string } | null;
+  apiSecret: { ref: string; header: string; scheme: string; secretId?: string; destination?: string; operation?: string } | null;
   ui: { themeColor?: string; width?: number; height?: number; splash?: boolean; externalLinks?: "open-browser" | "block"; downloads?: "allow" | "block" };
 }
 
@@ -69,7 +69,18 @@ export function parseCreateAppInput(body: unknown): CreateAppInput {
   let apiSecret: CreateAppInput["apiSecret"] = null;
   if (b.apiSecret && typeof b.apiSecret === "object") {
     const s = b.apiSecret as Record<string, unknown>;
-    if (typeof s.ref === "string" && s.ref) apiSecret = { ref: s.ref, header: typeof s.header === "string" && s.header ? s.header : "Authorization", scheme: typeof s.scheme === "string" ? s.scheme.slice(0, 20) : "Bearer " };
+    if (typeof s.ref === "string" && s.ref && s.ref.length <= 120) {
+      apiSecret = { ref: s.ref, header: typeof s.header === "string" && s.header ? s.header : "Authorization", scheme: typeof s.scheme === "string" ? s.scheme.slice(0, 20) : "Bearer " };
+      if (s.ref.startsWith("broker:")) {
+        const secretId = typeof s.secretId === "string" ? s.secretId : "";
+        const destination = typeof s.destination === "string" ? canonicalBrokerDestination(s.destination) : null;
+        const operation = typeof s.operation === "string" ? s.operation : "";
+        if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(secretId)) issues.push("apiSecret.secretId: Security Agent の vault secret id を入力してください");
+        if (!destination) issues.push("apiSecret.destination: https のオリジン（loopback のみ http）を入力してください");
+        if (!/^[a-z][a-z0-9-]{2,63}$/.test(operation)) issues.push("apiSecret.operation: lease に許可した小文字 kebab-case の操作名を入力してください");
+        if (secretId && destination && operation) Object.assign(apiSecret, { secretId, destination, operation });
+      }
+    }
   }
   const uiRaw = (b.ui && typeof b.ui === "object" ? b.ui : {}) as Record<string, unknown>;
   const ui: CreateAppInput["ui"] = {};

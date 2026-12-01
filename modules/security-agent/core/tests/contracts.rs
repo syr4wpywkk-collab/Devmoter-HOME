@@ -1,10 +1,14 @@
 //! The shared JSON contract and the Rust core must describe the same values.
 
 use dsa_core::countermeasures::{Countermeasure, Impact};
+use dsa_core::defense::DefendedOp;
 use dsa_core::detection::Coverage;
 use dsa_core::identity::AuthMethod;
+use dsa_core::identity::{REPLACED_TOKEN_RACE_MS, TOKEN_ROTATE_AFTER_MS};
 use dsa_core::incident::IncidentState;
 use dsa_core::invariants::INVARIANTS;
+use dsa_core::isolation::{Backend, NetworkMode};
+use dsa_core::secrets::{Delivery, Inject, SecretCategory};
 use dsa_core::*;
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -83,4 +87,70 @@ fn countermeasure_impact_matches_contract() {
 fn invariants_match_contract() {
     let ids: Vec<String> = INVARIANTS.iter().map(|(id, _)| id.to_string()).collect();
     assert_eq!(ids, list("invariants"));
+}
+
+#[test]
+fn prompt_injection_markers_match_contract() {
+    let markers: Vec<String> = dsa_core::detection::INJECTION_MARKERS.iter().map(|m| (*m).to_string()).collect();
+    assert_eq!(markers, list("promptInjectionMarkers"));
+}
+
+#[test]
+fn credential_broker_defense_and_sandbox_enums_match_contract() {
+    assert_eq!(names(&SecretCategory::ALL), list("secretCategories"));
+    assert_eq!(names(&Delivery::ALL), list("brokerDeliveries"));
+    assert_eq!(names(&Inject::ALL), list("brokerInjections"));
+    assert_eq!(names(&DefendedOp::ALL), list("defendedOps"));
+    assert_eq!(names(&Backend::ALL), list("sandboxBackends"));
+    assert_eq!(names(&NetworkMode::ALL), list("sandboxNetworkModes"));
+}
+
+#[test]
+fn session_service_broker_and_fail_safe_policy_match_contract() {
+    let c = contracts();
+    let session = &c["sessionPolicy"];
+    assert_eq!(
+        session["absoluteMs"].as_u64().unwrap(),
+        dsa_core::identity::SessionPolicy::default().absolute_ms
+    );
+    assert_eq!(session["idleMs"].as_u64().unwrap(), dsa_core::identity::SessionPolicy::default().idle_ms);
+    assert_eq!(session["tokenRotateAfterMs"].as_u64().unwrap(), TOKEN_ROTATE_AFTER_MS);
+    assert_eq!(session["replacedTokenRaceMs"].as_u64().unwrap(), REPLACED_TOKEN_RACE_MS);
+    assert_eq!(session["trustedDeviceMs"].as_u64().unwrap(), dsa_core::accounts::TRUSTED_DEVICE_MS);
+    assert_eq!(session["lockoutFailures"].as_u64().unwrap(), dsa_core::accounts::LOCKOUT_FAILURES as u64);
+    assert_eq!(session["lockoutWindowMs"].as_u64().unwrap(), dsa_core::accounts::LOCKOUT_WINDOW_MS);
+
+    let broker = &c["brokerLimits"];
+    for (key, value) in [
+        ("defaultTtlMs", dsa_core::secrets::BROKER_DEFAULT_TTL_MS),
+        ("maxTtlMs", dsa_core::secrets::BROKER_MAX_TTL_MS),
+        ("maxUses", u64::from(dsa_core::secrets::BROKER_MAX_USES)),
+        ("maxActiveLeases", dsa_core::secrets::BROKER_MAX_ACTIVE as u64),
+        ("maxForwardBodyBytes", dsa_core::secrets::BROKER_MAX_FORWARD_BODY as u64),
+        ("maxPurposeChars", dsa_core::secrets::BROKER_MAX_PURPOSE_CHARS as u64),
+        ("maxDestinations", dsa_core::secrets::BROKER_MAX_DESTINATIONS as u64),
+        ("maxOperations", dsa_core::secrets::BROKER_MAX_OPERATIONS as u64),
+        ("maxPaths", dsa_core::secrets::BROKER_MAX_PATHS as u64),
+        ("maxOperationChars", dsa_core::secrets::BROKER_MAX_OPERATION_CHARS as u64),
+        ("maxDestinationChars", dsa_core::secrets::BROKER_MAX_DESTINATION_CHARS as u64),
+        ("maxPathChars", dsa_core::secrets::BROKER_MAX_PATH_CHARS as u64),
+    ] {
+        assert_eq!(broker[key].as_u64().unwrap(), value, "{key}");
+    }
+    assert_eq!(c["serviceIdentity"]["principalKind"], "service");
+    assert_eq!(c["serviceIdentity"]["tokenPrefix"], "dsasvc_");
+    assert_eq!(c["serviceIdentity"]["tokenPattern"], "^dsasvc_[0-9a-f]{64}$");
+    assert_eq!(c["recoveryDomains"], serde_json::json!(["normal", "recovery"]));
+    assert_eq!(c["failSafe"]["unverifiedSandbox"], "not_reported_safe");
+    assert_eq!(c["failSafe"]["auditWriteFailed"], "fail_closed_operations_refused_others_warned");
+}
+
+#[test]
+fn machine_principal_ids_match_the_service_identity_contract() {
+    for id in ["fast", "math-engine", "fast/worker-1", "service.a_b"] {
+        assert!(dsa_core::valid_machine_principal_id(id), "{id}");
+    }
+    for id in ["", "/fast", "fast worker", "fast:worker", "é", &"x".repeat(129)] {
+        assert!(!dsa_core::valid_machine_principal_id(id), "{id}");
+    }
 }

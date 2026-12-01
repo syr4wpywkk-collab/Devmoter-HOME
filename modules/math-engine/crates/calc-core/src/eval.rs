@@ -14,8 +14,13 @@
 //! expression recursion is bounded by [`MAX_EVAL_DEPTH`]. Exceeding either
 //! returns [`EvalError`], never a hang or panic.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use crate::array::ArrayValue;
 use crate::ast::{BinaryOp, Expr, Literal, UnaryOp};
@@ -23,15 +28,96 @@ use crate::cell::{CellId, CellRef, RangeRef, RefTarget, parse_sheet_qualified_re
 use crate::error::CalcError;
 use crate::lambda::LambdaValue;
 use crate::reference::{MAX_REF_TEXT_LEN, RefValue};
-use crate::value::Value;
+use crate::value::{Value, round_15};
 use crate::workbook::{DateSystem, Workbook};
 
 /// Evaluation step budget per recalculation (plan §10.4: 評価ステップ100万).
 pub const MAX_EVAL_STEPS: usize = 1_000_000;
 
+/// Maximum backing storage for one element-wise operator result, including
+/// its Value slots and owned text buffers. This is not a process memory cap.
+pub const MAX_LIFTED_ARRAY_BYTES: usize = 64 * 1024 * 1024;
+
 /// Maximum nested call/unary/binary depth during evaluation. Matches the
 /// parser's depth cap so a parsed formula can never exceed it.
 pub const MAX_EVAL_DEPTH: usize = crate::parser::MAX_DEPTH;
+
+/// Cooperative cancellation shared by a host and a running evaluation.
+///
+/// The engine is synchronous; cancellation is observed at evaluation
+/// steps and instrumented iterative function kernels. Cancelling never
+/// corrupts workbook state: cells not yet evaluated simply stay dirty.
+#[derive(Debug, Clone, Default)]
+pub struct CancellationToken {
+    cancelled: Arc<AtomicBool>,
+}
+
+impl CancellationToken {
+    pub fn new() -> CancellationToken {
+        CancellationToken::default()
+    }
+
+    /// Request cancellation. This is idempotent and cheap to call from
+    /// another thread while evaluation is running.
+    pub fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Relaxed);
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Relaxed)
+    }
+}
+
+/// Monotonic millisecond clock used only for evaluation deadlines.
+///
+/// It is deliberately separate from [`Clock`], which is the workbook's
+/// volatile date/time oracle and may be fixed or otherwise controlled
+/// by tests. Returning `None` means the platform cannot provide a
+/// monotonic clock; deadline enforcement is then disabled until the
+/// host injects a suitable implementation.
+pub trait MonotonicClock {
+    fn now_millis(&self) -> Option<u64>;
+}
+
+/// Monotonic clock backed by [`std::time::Instant`] on native targets.
+#[cfg(not(target_arch = "wasm32"))]
+#[derive(Debug)]
+pub struct SystemMonotonicClock {
+    start: std::time::Instant,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl SystemMonotonicClock {
+    pub fn new() -> SystemMonotonicClock {
+        SystemMonotonicClock {
+            start: std::time::Instant::now(),
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl Default for SystemMonotonicClock {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl MonotonicClock for SystemMonotonicClock {
+    fn now_millis(&self) -> Option<u64> {
+        Some(self.start.elapsed().as_millis().min(u128::from(u64::MAX)) as u64)
+    }
+}
+
+/// Clock for platforms with no ambient monotonic time source.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoMonotonicClock;
+
+impl MonotonicClock for NoMonotonicClock {
+    fn now_millis(&self) -> Option<u64> {
+        None
+    }
+}
 
 /// Fatal evaluation conditions that cannot be represented as a cell
 /// `#ERR!` value. These abort the whole recalculation.
@@ -40,16 +126,26 @@ pub enum EvalError {
     /// The [`MAX_EVAL_STEPS`] budget (or a configured tighter budget) was
     /// exhausted mid-evaluation.
     StepBudgetExceeded,
+    /// An element-wise array result exceeded its allocation limit, or a
+    /// fallible allocation could not be satisfied.
+    ArrayMemoryLimitExceeded,
     /// Expression nesting exceeded [`MAX_EVAL_DEPTH`]. Unreachable for
     /// parser-produced ASTs; kept for manually-constructed ones.
     DepthExceeded,
+    /// The configured wall-clock evaluation deadline expired.
+    Timeout,
+    /// The host cancelled evaluation through a [`CancellationToken`].
+    Cancelled,
 }
 
 impl fmt::Display for EvalError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             EvalError::StepBudgetExceeded => write!(f, "evaluation step budget exceeded"),
+            EvalError::ArrayMemoryLimitExceeded => write!(f, "array result memory limit exceeded"),
             EvalError::DepthExceeded => write!(f, "evaluation depth exceeded"),
+            EvalError::Timeout => write!(f, "evaluation timed out"),
+            EvalError::Cancelled => write!(f, "evaluation cancelled"),
         }
     }
 }
@@ -162,6 +258,7 @@ pub struct EvalContext<'a> {
     clock: &'a dyn Clock,
     rng: &'a dyn RngSource,
     registry: &'a dyn crate::registry::FunctionRegistry,
+    monotonic: &'a dyn MonotonicClock,
     /// Cell the evaluated formula lives on. The sheet part resolves
     /// unqualified references; the full position anchors R1C1-relative
     /// and "current cell" semantics (v3 reference functions).
@@ -169,6 +266,8 @@ pub struct EvalContext<'a> {
     max_steps: usize,
     steps: usize,
     depth: usize,
+    deadline_millis: Option<u64>,
+    cancellation: Option<CancellationToken>,
     /// Lexical scope chain for `LET` bindings and `LAMBDA` invocation.
     /// Frames are ordered outermost-first; lookup scans innermost-first.
     /// Names are stored lower-cased (Excel names are case-insensitive).
@@ -190,10 +289,13 @@ impl<'a> EvalContext<'a> {
             clock,
             rng,
             registry,
+            monotonic: &NoMonotonicClock,
             caller,
             max_steps: MAX_EVAL_STEPS,
             steps: 0,
             depth: 0,
+            deadline_millis: None,
+            cancellation: None,
             scopes: Vec::new(),
         }
     }
@@ -201,6 +303,42 @@ impl<'a> EvalContext<'a> {
     /// Override the step budget (tests, tighter engine configs).
     pub fn set_max_steps(&mut self, max_steps: usize) {
         self.max_steps = max_steps;
+    }
+
+    /// Override the monotonic clock used for deadline checks (engine composition).
+    pub fn set_monotonic_clock(&mut self, monotonic: &'a dyn MonotonicClock) {
+        self.monotonic = monotonic;
+    }
+
+    /// Set the absolute deadline on this monotonic clock, in milliseconds.
+    pub fn set_deadline_millis(&mut self, deadline_millis: Option<u64>) {
+        self.deadline_millis = deadline_millis;
+    }
+
+    /// Attach cooperative cancellation to this evaluation.
+    pub fn set_cancellation_token(&mut self, cancellation: Option<CancellationToken>) {
+        self.cancellation = cancellation;
+    }
+
+    /// Check cancellation and the wall-clock deadline immediately.
+    /// Iterative worksheet-function kernels call this (usually through
+    /// [`Self::step`]) so a single function cannot monopolize the host.
+    pub fn check_limits(&mut self) -> Result<(), EvalError> {
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(EvalError::Cancelled);
+        }
+        if let Some(deadline) = self.deadline_millis {
+            if let Some(now) = self.monotonic.now_millis() {
+                if now >= deadline {
+                    return Err(EvalError::Timeout);
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Steps consumed so far.
@@ -417,31 +555,31 @@ impl<'a> EvalContext<'a> {
             )),
             Expr::Unary { op, operand } => {
                 let v = self.eval(operand)?;
-                Ok(ArgValue::Scalar(unary_op(*op, &v)))
+                lift_unary(self, &v, |x| finite(unary_op(*op, x))).map(ArgValue::Scalar)
             }
             Expr::Percent(operand) => {
                 let v = self.eval(operand)?;
-                Ok(ArgValue::Scalar(match v.error() {
+                lift_unary(self, &v, |x| match x.error() {
                     Some(e) => Value::Error(e),
-                    None => match v.to_number() {
-                        Ok(n) => Value::Number(n / 100.0),
+                    None => match x.to_number() {
+                        Ok(n) => finite(Value::Number(n / 100.0)),
                         Err(e) => Value::Error(e),
                     },
-                }))
+                }).map(ArgValue::Scalar)
             }
             Expr::Binary { op, left, right } => {
                 let l = self.eval(left)?;
-                if let Some(e) = l.error() {
-                    return Ok(ArgValue::Scalar(Value::Error(e)));
-                }
                 let r = self.eval(right)?;
-                if let Some(e) = r.error() {
-                    return Ok(ArgValue::Scalar(Value::Error(e)));
+                let is_array = |v: &Value| matches!(v, Value::Array(_));
+                if !is_array(&l) && !is_array(&r) {
+                    if let Some(e) = l.error().or_else(|| r.error()) {
+                        return Ok(ArgValue::Scalar(Value::Error(e)));
+                    }
                 }
-                Ok(ArgValue::Scalar(binary_op(*op, &l, &r)))
+                lift_binary(self, *op, &l, &r).map(ArgValue::Scalar)
             }
             Expr::Call { name, args } => match self.registry.dispatch(name, self, args) {
-                Some(result) => result.map(ArgValue::Scalar),
+                Some(result) => result.map(|v| ArgValue::Scalar(finite(v))),
                 // Not a registered function: a bound name holding a lambda
                 // is invoked (`LET(f,LAMBDA(x,x+1),f(5))`), else `#NAME?`.
                 None => match self.lookup_local(name).cloned() {
@@ -649,11 +787,44 @@ impl<'a> EvalContext<'a> {
         args.iter().map(|a| self.eval(a)).collect()
     }
 
+    /// Preflight the complete result before reserving its backing storage.
+    /// Each element is still charged individually during construction.
+    fn prepare_lifted_array(&mut self, len: usize) -> Result<(Vec<Value>, usize), EvalError> {
+        self.check_limits()?;
+        if len > self.max_steps.saturating_sub(self.steps) {
+            return Err(EvalError::StepBudgetExceeded);
+        }
+        let slot_size = std::mem::size_of::<Value>();
+        let bytes = len.checked_mul(slot_size).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        if bytes > MAX_LIFTED_ARRAY_BYTES {
+            return Err(EvalError::ArrayMemoryLimitExceeded);
+        }
+        let mut cells = Vec::new();
+        cells.try_reserve_exact(len).map_err(|_| EvalError::ArrayMemoryLimitExceeded)?;
+        let reserved = cells.capacity().checked_mul(slot_size).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        let remaining = MAX_LIFTED_ARRAY_BYTES.checked_sub(reserved).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+        Ok((cells, remaining))
+    }
+
     /// Count one unit of work against the budget.
     pub fn step(&mut self) -> Result<(), EvalError> {
         self.steps += 1;
         if self.steps > self.max_steps {
             return Err(EvalError::StepBudgetExceeded);
+        }
+        // Cancellation is a single atomic load and can be observed
+        // promptly. Clock reads are more expensive, so deadlines are
+        // sampled periodically; iterative kernels account each loop as
+        // a step, bounding the extra work after expiry to 63 iterations.
+        if self
+            .cancellation
+            .as_ref()
+            .is_some_and(CancellationToken::is_cancelled)
+        {
+            return Err(EvalError::Cancelled);
+        }
+        if self.steps % 64 == 0 {
+            self.check_limits()?;
         }
         Ok(())
     }
@@ -665,6 +836,134 @@ fn literal_value(l: &Literal) -> Value {
         Literal::Text(s) => Value::Text(s.clone()),
         Literal::Bool(b) => Value::Boolean(*b),
         Literal::Error(e) => Value::Error(*e),
+    }
+}
+
+/// Apply a unary operator to each element of an array operand.
+fn lift_unary(
+    ctx: &mut EvalContext<'_>,
+    v: &Value,
+    f: impl Fn(&Value) -> Value,
+) -> Result<Value, EvalError> {
+    match v {
+        Value::Array(a) => {
+            let (mut cells, _) = ctx.prepare_lifted_array(a.len())?;
+            for item in a.iter() {
+                ctx.step()?;
+                cells.push(f(item));
+            }
+            ctx.check_limits()?;
+            Ok(match ArrayValue::new(a.rows(), a.cols(), cells) {
+                Ok(array) => Value::Array(array),
+                Err(e) => Value::Error(e),
+            })
+        }
+        other => Ok(f(other)),
+    }
+}
+
+/// Read a broadcast operand without cloning its text or nested values.
+fn lifted_operand_at(v: &Value, (vr, vc): (u32, u32), row: u32, col: u32) -> Option<&Value> {
+    let row = if vr == 1 { 0 } else { row };
+    let col = if vc == 1 { 0 } else { col };
+    match v {
+        Value::Array(a) => a.get(row, col),
+        other if row == 0 && col == 0 => Some(other),
+        _ => None,
+    }
+}
+
+fn borrowed_text(v: &Value) -> Result<Cow<'_, str>, CalcError> {
+    match v {
+        Value::Text(s) => Ok(Cow::Borrowed(s.as_str())),
+        other => other.to_text().map(Cow::Owned),
+    }
+}
+
+/// Charge the exact UTF-8 output size before copying any broadcast text.
+/// Numeric/boolean coercions allocate only their small scalar strings.
+fn concat_lifted(l: &Value, r: &Value, remaining: &mut usize) -> Result<Value, EvalError> {
+    let (a, b) = match (borrowed_text(l), borrowed_text(r)) {
+        (Ok(a), Ok(b)) => (a, b),
+        (Err(e), _) | (_, Err(e)) => return Ok(Value::Error(e)),
+    };
+    let bytes = a.len().checked_add(b.len()).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+    if bytes > *remaining {
+        return Err(EvalError::ArrayMemoryLimitExceeded);
+    }
+    let mut text = String::new();
+    text.try_reserve_exact(bytes).map_err(|_| EvalError::ArrayMemoryLimitExceeded)?;
+    *remaining = remaining.checked_sub(text.capacity()).ok_or(EvalError::ArrayMemoryLimitExceeded)?;
+    text.push_str(&a);
+    text.push_str(&b);
+    Ok(Value::Text(text))
+}
+
+/// Apply a binary operator element-wise when either operand is an array.
+///
+/// As in Excel, a scalar, a single row or a single column is repeated to the
+/// other operand's size; positions outside a smaller operand are `#N/A`.
+fn lift_binary(ctx: &mut EvalContext<'_>, op: BinaryOp, l: &Value, r: &Value) -> Result<Value, EvalError> {
+    if !matches!(l, Value::Array(_)) && !matches!(r, Value::Array(_)) {
+        return Ok(finite(binary_op(op, l, r)));
+    }
+    let dims = |v: &Value| match v {
+        Value::Array(a) => (a.rows(), a.cols()),
+        _ => (1, 1),
+    };
+    let (lr, lc) = dims(l);
+    let (rr, rc) = dims(r);
+    let (rows, cols) = (lr.max(rr), lc.max(rc));
+    if u64::from(rows) * u64::from(cols) > crate::array::MAX_ARRAY_CELLS as u64 {
+        return Ok(Value::Error(CalcError::Value));
+    }
+    let (mut cells, mut remaining) = ctx.prepare_lifted_array(rows as usize * cols as usize)?;
+    for row in 0..rows {
+        for col in 0..cols {
+            ctx.step()?;
+            let value = match (
+                lifted_operand_at(l, (lr, lc), row, col),
+                lifted_operand_at(r, (rr, rc), row, col),
+            ) {
+                (Some(a), Some(b)) => match (a.error(), b.error()) {
+                    (Some(e), _) | (None, Some(e)) => Value::Error(e),
+                    (None, None) if op == BinaryOp::Concat => concat_lifted(a, b, &mut remaining)?,
+                    (None, None) => finite(binary_op(op, a, b)),
+                },
+                _ => Value::Error(CalcError::NA),
+            };
+            cells.push(value);
+        }
+    }
+    ctx.check_limits()?;
+    Ok(match ArrayValue::new(rows, cols, cells) {
+        Ok(array) => Value::Array(array),
+        Err(e) => Value::Error(e),
+    })
+}
+
+/// A number that has no finite double form (an overflow, or NaN) is `#NUM!`,
+/// as in Excel: a `Value::Number` never holds infinity or NaN.
+fn finite(v: Value) -> Value {
+    match v {
+        Value::Number(n) if !n.is_finite() => Value::Error(CalcError::Num),
+        Value::Array(a)
+            if a.iter()
+                .any(|c| matches!(c, Value::Number(n) if !n.is_finite())) =>
+        {
+            let cells = a
+                .iter()
+                .map(|c| match c {
+                    Value::Number(n) if !n.is_finite() => Value::Error(CalcError::Num),
+                    other => other.clone(),
+                })
+                .collect();
+            match ArrayValue::new(a.rows(), a.cols(), cells) {
+                Ok(array) => Value::Array(array),
+                Err(e) => Value::Error(e),
+            }
+        }
+        other => other,
     }
 }
 
@@ -738,7 +1037,10 @@ fn type_rank(v: &Value) -> u8 {
 fn compare_values(l: &Value, r: &Value) -> std::cmp::Ordering {
     use std::cmp::Ordering;
     match (l, r) {
-        (Value::Number(a), Value::Number(b)) => a.partial_cmp(b).unwrap_or(Ordering::Equal),
+        // Excel compares numbers at the 15 digits it keeps: `0.1+0.2=0.3` is TRUE.
+        (Value::Number(a), Value::Number(b)) => round_15(*a)
+            .partial_cmp(&round_15(*b))
+            .unwrap_or(Ordering::Equal),
         (Value::Text(a), Value::Text(b)) => a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()),
         (Value::Boolean(a), Value::Boolean(b)) => a.cmp(b),
         (Value::Blank, Value::Blank) => Ordering::Equal,
@@ -768,4 +1070,65 @@ fn comparison(op: BinaryOp, l: &Value, r: &Value) -> Value {
         _ => unreachable!("comparison dispatch"),
     };
     Value::Boolean(result)
+}
+
+#[cfg(test)]
+mod lifted_resource_tests {
+    use super::*;
+    use std::cell::Cell;
+
+    #[derive(Default)]
+    struct AdvancingClock(Cell<u64>);
+    impl MonotonicClock for AdvancingClock {
+        fn now_millis(&self) -> Option<u64> {
+            let now = self.0.get();
+            self.0.set(now + 1);
+            Some(now)
+        }
+    }
+
+    #[test]
+    fn lifted_operators_preflight_and_check_deadline_during_construction() {
+        let wb = Workbook::new();
+        let values = HashMap::new();
+        let clock = FixedClock(0);
+        let rng = SplitMix64::new(0);
+        let registry = crate::registry::EmptyRegistry;
+        let caller = CellId { sheet_id: 0, row: 0, col: 0 };
+        let input = Value::Array(ArrayValue::fill(256, 1, Value::Number(2.0)).unwrap());
+        let scalar = Value::Text("x".repeat(1000));
+
+        let mut ctx = EvalContext::new(&wb, &values, &clock, &rng, &registry, caller);
+        ctx.set_max_steps(255);
+        assert_eq!(lift_binary(&mut ctx, BinaryOp::Concat, &input, &scalar), Err(EvalError::StepBudgetExceeded));
+        assert_eq!(ctx.steps(), 0);
+
+        let mono = AdvancingClock::default();
+        ctx.set_max_steps(1000);
+        ctx.set_monotonic_clock(&mono);
+        ctx.set_deadline_millis(Some(2));
+        assert_eq!(lift_binary(&mut ctx, BinaryOp::Concat, &input, &scalar), Err(EvalError::Timeout));
+        assert!(ctx.steps() > 0 && ctx.steps() < 256);
+
+        let mut ctx = EvalContext::new(&wb, &values, &clock, &rng, &registry, caller);
+        let token = CancellationToken::new();
+        ctx.set_cancellation_token(Some(token.clone()));
+        assert_eq!(lift_unary(&mut ctx, &input, |_| {
+            token.cancel();
+            Value::Number(1.0)
+        }), Err(EvalError::Cancelled));
+        assert!(ctx.steps() < 256);
+    }
+
+    #[test]
+    fn concatenation_charges_utf8_before_allocating() {
+        let l = Value::Text("あ".into());
+        let r = Value::Text("b".into());
+        let mut remaining = 3;
+        assert_eq!(concat_lifted(&l, &r, &mut remaining), Err(EvalError::ArrayMemoryLimitExceeded));
+        assert_eq!(remaining, 3);
+        let mut remaining = 4;
+        assert_eq!(concat_lifted(&l, &r, &mut remaining), Ok(Value::Text("あb".into())));
+        assert_eq!(remaining, 0);
+    }
 }

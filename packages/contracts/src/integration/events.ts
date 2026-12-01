@@ -2,7 +2,8 @@
 // existing CloudEvents 1.0 JSON envelope; transport remains the existing HTTP
 // SSE/NDJSON mechanisms, so no new event bus or broker is introduced.
 
-import { hasSecretLikeKey, isIsoDateTime, isJsonValue, isModuleId, isObject, isSafeText, issue, validateEnum, type ContractIssue, type JsonValue } from "./common.ts";
+import { validateAuthorizationRequirement } from "./authz.ts";
+import { SECRET_FIELD_PATTERN, hasSecretLikeKey, isIsoDateTime, isJsonValue, isModuleId, isObject, isSafeText, issue, validateEnum, type ContractIssue, type JsonValue } from "./common.ts";
 import { MODULE_STATE_REASONS, MODULE_STATES, type ModuleState, type ModuleStateReason } from "./module-state.ts";
 import { validateModuleHealthReport, validateModuleIdentity, validateModuleReadinessReport, type ModuleHealthReport, type ModuleIdentity, type ModuleReadinessReport } from "./health.ts";
 import { validateCapabilityDiscoveryReport, type CapabilityDiscoveryReport } from "./capabilities.ts";
@@ -62,6 +63,29 @@ export function isModuleEventType(value: unknown): value is string {
   return typeof value === "string" && value.length <= 120 && EVENT_TYPE_PATTERN.test(value);
 }
 
+// A capability event may contain a policy reference, never an authorization header.
+function hasEventSecretKey(value: unknown, type: unknown, path: readonly (string | number)[] = []): boolean {
+  if (Array.isArray(value)) return value.some((entry, index) => hasEventSecretKey(entry, type, [...path, index]));
+  if (!isObject(value)) return false;
+  return Object.entries(value).some(([key, entry]) => {
+    if (SECRET_FIELD_PATTERN.test(key)) {
+      const canonicalAuthorization = type === "module.capabilities-changed.v1" &&
+        path.length === 6 && path[0] === "report" && path[1] === "capabilities" &&
+        typeof path[2] === "number" && path[3] === "endpoints" &&
+        typeof path[4] === "number" && path[5] === "auth" && key === "authorization";
+      if (!canonicalAuthorization || !isObject(entry)) return true;
+      const authIssues: ContractIssue[] = [];
+      validateAuthorizationRequirement(entry, "authorization", authIssues);
+      if (authIssues.length > 0 ||
+          Object.keys(entry).some((k) => !["principal", "action", "resource"].includes(k)) ||
+          !isObject(entry.principal) || Object.keys(entry.principal).some((k) => !["kind", "id"].includes(k)) ||
+          !isObject(entry.resource) || Object.keys(entry.resource).some((k) => !["kind", "id", "module", "project"].includes(k))) return true;
+      return hasSecretLikeKey(entry);
+    }
+    return hasEventSecretKey(entry, type, [...path, key]);
+  });
+}
+
 export function validateModuleEvent(value: unknown): ContractIssue[] {
   const issues: ContractIssue[] = [];
   if (!isObject(value)) return [issue("", "invalid_type", "event must be an object")];
@@ -82,9 +106,9 @@ export function validateModuleEvent(value: unknown): ContractIssue[] {
   if (value.data !== undefined) {
     if (!isJsonValue(value.data)) issues.push(issue("data", "invalid_json", "must be JSON data at most 12 levels deep"));
     else {
-      if (hasSecretLikeKey(value.data)) issues.push(issue("data", "secret_field", "event data must not contain secret-looking field names"));
+      if (hasEventSecretKey(value.data, value.type)) issues.push(issue("data", "secret_field", "event data must not contain secret-looking field names"));
       try {
-        if (JSON.stringify(value.data).length > 64 * 1024) issues.push(issue("data", "too_large", "event data is capped at 64 KiB when encoded"));
+        if (new TextEncoder().encode(JSON.stringify(value.data)).byteLength > 64 * 1024) issues.push(issue("data", "too_large", "event data is capped at 64 KiB when encoded"));
       } catch {
         issues.push(issue("data", "invalid_json", "event data must be serializable"));
       }

@@ -15,6 +15,17 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const STATE_VERSION: u32 = 1;
+pub const VERIFICATION_CHECKS: [&str; 9] = [
+    "no_network",
+    "read_only_system",
+    "no_host_home",
+    "no_docker_socket",
+    "no_capabilities",
+    "process_limit",
+    "memory_limit",
+    "file_size_limit",
+    "wall_clock_limit",
+];
 const MAX_RUNS: usize = 50;
 const OUTPUT_TAIL: usize = 4096;
 const RECORD_ARGS: usize = 64;
@@ -56,6 +67,10 @@ pub enum RunOutcome {
     Refused,
 }
 
+impl RunOutcome {
+    pub const ALL: [RunOutcome; 4] = [Self::Ok, Self::Failed, Self::Timeout, Self::Refused];
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Staging {
@@ -63,6 +78,10 @@ pub enum Staging {
     Staged,
     Committed,
     RolledBack,
+}
+
+impl Staging {
+    pub const ALL: [Staging; 4] = [Self::None, Self::Staged, Self::Committed, Self::RolledBack];
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -799,27 +818,27 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
     gate(ctx, None, &base)?;
     let probes: Vec<(&str, SandboxPolicy, String, bool)> = vec![
         (
-            "no_network",
+            VERIFICATION_CHECKS[0],
             base.clone(),
             "test \"$(tail -n +3 /proc/net/dev | grep -vc '^ *lo:')\" = 0".into(),
             true,
         ),
-        ("read_only_system", base.clone(), "! touch /usr/.dsa-probe 2>/dev/null".into(), true),
-        ("no_host_home", base.clone(), format!("test ! -e '{}'", home.replace('\'', "")), true),
+        (VERIFICATION_CHECKS[1], base.clone(), "! touch /usr/.dsa-probe 2>/dev/null".into(), true),
+        (VERIFICATION_CHECKS[2], base.clone(), format!("test ! -e '{}'", home.replace('\'', "")), true),
         (
-            "no_docker_socket",
+            VERIFICATION_CHECKS[3],
             base.clone(),
             "test ! -e /var/run/docker.sock && test ! -e /run/docker.sock".into(),
             true,
         ),
         (
-            "no_capabilities",
+            VERIFICATION_CHECKS[4],
             base.clone(),
             "grep -q '^CapEff:[[:space:]]*0*$' /proc/self/status".into(),
             true,
         ),
         (
-            "process_limit",
+            VERIFICATION_CHECKS[5],
             SandboxPolicy {
                 limits: Limits { pids: 16, ..base.limits },
                 ..base.clone()
@@ -828,7 +847,7 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
             false,
         ),
         (
-            "memory_limit",
+            VERIFICATION_CHECKS[6],
             SandboxPolicy {
                 limits: Limits { memory_mb: 32, ..base.limits },
                 ..base.clone()
@@ -837,7 +856,7 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
             false,
         ),
         (
-            "file_size_limit",
+            VERIFICATION_CHECKS[7],
             SandboxPolicy {
                 limits: Limits {
                     file_size_mb: 1,
@@ -849,7 +868,7 @@ pub fn verify(ctx: &Ctx, backend: Backend, image: Option<&str>) -> Result<Verifi
             false,
         ),
         (
-            "wall_clock_limit",
+            VERIFICATION_CHECKS[8],
             SandboxPolicy {
                 limits: Limits {
                     wall_seconds: 1,

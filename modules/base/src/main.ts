@@ -12,6 +12,8 @@ import { createAuditLog } from './audit/log.ts';
 import { createKeyStore } from './auth/keys.ts';
 import { defenseGateFromEnv } from './security/defense.ts';
 import { ConfigError, isLoopbackHost, loadConfig, loopbackAddress, type DatabaseConfig } from './config.ts';
+import { DataService } from './data/service.ts';
+import { openDataStore, type BaseDataStore } from './data/store.ts';
 import { createDuckdbAdapter } from './engines/duckdb.ts';
 import { defaultEnginesDir, engineBinary } from './engines/paths.ts';
 import { createPostgresqlAdapter } from './engines/postgresql.ts';
@@ -86,12 +88,14 @@ async function main(): Promise<void> {
   }
   const auth = config.auth ? createKeyStore(config.auth.keysFile) : undefined;
   const audit = config.audit ? createAuditLog(config.audit.file) : undefined;
+  let dataStore: BaseDataStore | undefined;
   try {
-    // Fail at startup, not on the first request, when the key file is unreadable or the audit log cannot be written.
+    // Fail at startup, not on the first request, when the key file, audit log or shared data store cannot be used.
     await auth?.list();
     await audit?.record({ event: 'server.started' });
+    dataStore = config.data ? await openDataStore(config.data.file) : undefined;
   } catch (error) {
-    logger.fatal('the API key file or the audit log cannot be used', { err: error });
+    logger.fatal('the API key file, audit log or shared data store cannot be used', { err: error });
     process.exitCode = 1;
     return;
   }
@@ -99,13 +103,17 @@ async function main(): Promise<void> {
   if (!audit) logger.warn('the audit log is not configured: operations are not recorded');
   const defense = await defenseGateFromEnv(process.env);
   if (defense) logger.info('queries and commands are checked against DevMoter Security Agent countermeasures');
-  const server = createApiServer({ databases, logger, ...(auth ? { auth } : {}), ...(audit ? { audit } : {}), ...(defense ? { defense } : {}) });
+  const data = dataStore ? new DataService(dataStore) : undefined;
+  const server = createApiServer({ databases, logger, ...(auth ? { auth } : {}), ...(audit ? { audit } : {}), ...(defense ? { defense } : {}), ...(data ? { data } : {}) });
 
   const shutdown = (signal: string) => {
     logger.info('shutting down', { signal });
     void stopApiServer(server, SHUTDOWN_GRACE_MS)
       .then(() => Promise.allSettled(databases.map((database) => database.adapter.close())))
-      .then(() => process.exit(0));
+      .then(() => {
+        dataStore?.close();
+        process.exit(0);
+      });
     // Only reached if cancelling the running queries did not end them.
     setTimeout(() => process.exit(1), SHUTDOWN_GRACE_MS + 5_000).unref();
   };
@@ -124,7 +132,7 @@ async function main(): Promise<void> {
       logger.fatal('the server is not listening on a loopback address', { address: bound });
       process.exit(1);
     }
-    logger.info('listening', { host: bound, port: config.server.port, databases: databases.map((database) => database.name), enginesDir, apiKeys: auth !== undefined, auditLog: audit !== undefined });
+    logger.info('listening', { host: bound, port: config.server.port, databases: databases.map((database) => database.name), enginesDir, apiKeys: auth !== undefined, auditLog: audit !== undefined, sharedData: data !== undefined });
   });
 }
 

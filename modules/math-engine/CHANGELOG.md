@@ -7,8 +7,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 - License changed from MIT (planned `MIT OR Apache-2.0`) to **All Rights Reserved** (proprietary, no permissions granted).
 
-First development line: the v1 core plus the full v2 function set
-(100 functions, `docs/FUNCTION_PLAN_V2.md`).
+First development line: the v1 core plus the expanded standard function
+library (501 registered worksheet functions).
 
 ### Added — core engine
 
@@ -29,29 +29,25 @@ First development line: the v1 core plus the full v2 function set
 - `LET`/`LAMBDA` closures with scopes, `Invoke` evaluation, step budget
   (`MAX_EVAL_STEPS`) and depth limits.
 
-### Added — functions (100)
+### Added — functions
 
-- **aggregate (12):** SUM, AVERAGE, MIN, MAX, COUNT, COUNTA, PRODUCT,
-  SUMIF, SUMIFS, COUNTIF, COUNTIFS, SUMPRODUCT.
-- **logical (9):** IF, AND, OR, NOT, IFERROR, IFS, SWITCH, ISNUMBER,
-  ISTEXT.
-- **math (13):** ROUND, ABS, MOD, INT, TRUNC, POWER, CEILING.MATH,
-  FLOOR.MATH, LOG, EXP, SQRT, RAND, RANDBETWEEN.
-- **lookup (11):** INDEX, MATCH, XLOOKUP, VLOOKUP, HLOOKUP, LOOKUP,
-  CHOOSE, ROW, COLUMN, ROWS, COLUMNS.
-- **text (16):** LEFT, RIGHT, MID, LEN, TRIM, CONCAT, UPPER, LOWER,
-  PROPER, TEXT, VALUE, FIND, SEARCH, SUBSTITUTE, REPLACE, TEXTJOIN.
-- **datetime (12):** TODAY, DATE, NOW, TIME, YEAR, MONTH, DAY, HOUR,
-  MINUTE, SECOND, EDATE, EOMONTH.
-- **statistics (12):** STDEV.S, VAR.S, MEDIAN, CORREL, LARGE, SMALL,
-  PERCENTILE.INC, QUARTILE.INC, RANK.EQ, MODE.SNGL, SLOPE, INTERCEPT.
-- **array (11):** FILTER, SORT, UNIQUE, SEQUENCE, TRANSPOSE, TAKE, DROP,
-  VSTACK, HSTACK, TOCOL, TOROW.
-- **functional (4):** LET, LAMBDA, MAP, REDUCE.
+- 501 registered worksheet functions across aggregate, logical, math,
+  lookup, text, datetime, statistics, array, functional, engineering,
+  financial, compatibility, database, and information categories.
+- Machine-readable inventory through `calc_functions::registered_names()`,
+  `calc-cli functions`, and WASM `functionNames()`.
+- Documented per-function semantics in `docs/functions/`; unresolved
+  compatibility points stay explicit in `docs/SPEC-OPEN.md`.
 
 ### Added — infrastructure
 
-- `calc-cli` (`eval` command) and `calc-wasm` batch-API boundary.
+- `calc-cli` (`eval`, structured JSON `batch`, and `functions` commands)
+  and the `calc-wasm` typed-value boundary.
+- Configurable evaluation step budget, monotonic wall-clock deadline, and
+  cooperative cancellation token; WASM hosts can configure timeout and
+  step limits.
+- Integration contract v1 manifest (`devmoter.module.json`) and inventory
+  documentation (`docs/INTEGRATION.md`).
 - Golden fixture suite (`tests/fixtures/golden-*.json`, FORMAT.md
   format, `validate.py`) wired into `golden_*` test harnesses.
 - Criterion benchmarks: `parse_bench` and `recalc_bench` (plan §11
@@ -72,5 +68,6 @@ First development line: the v1 core plus the full v2 function set
   (e.g. intersection/union operators, `#`-spill references, whole-column
   references, locale-dependent `TEXT`/`VALUE` details); uncertain fixture
   expectations are marked `"specOpen": true` rather than guessed.
-- License: MIT text vendored; `MIT OR Apache-2.0` dual licensing pending
-  a maintainer decision.
+- Exact byte accounting for every workbook object is not implemented;
+  memory is constrained through input, array, text, and work limits plus
+  the host process boundary.
