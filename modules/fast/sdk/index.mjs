@@ -181,7 +181,15 @@ export class DevMoterClient {
       );
     }
 
-    const text = await response.text();
+    let text;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw new DevMoterError(
+        cause instanceof Error ? cause.message : String(cause),
+        { code: "network_error" }
+      );
+    }
     let payload = null;
     if (text) {
       try {
@@ -264,7 +272,15 @@ export class DevMoterClient {
     }
 
     if (!response.ok) {
-      const text = await response.text();
+      let text;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw new DevMoterError(
+        cause instanceof Error ? cause.message : String(cause),
+        { code: "network_error" }
+      );
+    }
       let payload = null;
       try { payload = text ? JSON.parse(text) : null; } catch {}
       throw new DevMoterError(
@@ -285,36 +301,60 @@ export class DevMoterClient {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamDone = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+    try {
+      while (true) {
+        let readResult;
         try {
-          yield JSON.parse(trimmed);
+          readResult = await reader.read();
+        } catch (cause) {
+          throw new DevMoterError(
+            cause instanceof Error ? cause.message : String(cause),
+            { code: "network_error" }
+          );
+        }
+        const { done, value } = readResult;
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            yield JSON.parse(trimmed);
+          } catch {
+            throw new DevMoterError("Invalid stream-JSON event", {
+              code: "invalid_stream_event",
+              data: { line: trimmed.slice(0, 500) }
+            });
+          }
+        }
+        if (done) {
+          streamDone = true;
+          break;
+        }
+      }
+
+      if (buffer.trim()) {
+        try {
+          yield JSON.parse(buffer.trim());
         } catch {
-          throw new DevMoterError("Invalid stream-JSON event", {
-            code: "invalid_stream_event",
-            data: { line: trimmed.slice(0, 500) }
+          throw new DevMoterError("Invalid final stream-JSON event", {
+            code: "invalid_stream_event"
           });
         }
       }
-      if (done) break;
-    }
-
-    if (buffer.trim()) {
-      try {
-        yield JSON.parse(buffer.trim());
-      } catch {
-        throw new DevMoterError("Invalid final stream-JSON event", {
-          code: "invalid_stream_event"
-        });
+    } finally {
+      if (!streamDone) {
+        try {
+          await reader.cancel();
+        } catch {}
       }
+      try {
+        reader.releaseLock();
+      } catch {}
     }
   }
 
