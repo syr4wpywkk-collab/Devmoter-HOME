@@ -59,3 +59,13 @@ export function parseFastExecution(value: unknown): FastExecution | null {
 export function isFastTurnFinished(execution: FastExecution | null, turnId: string): boolean {
   return execution?.turnId === turnId && ["completed", "failed", "interrupted"].includes(execution.state);
 }
+
+/** Cancellation is a distinct operation, never a generic RPC override. */
+export type FastInterruptRequest = { version: 1; backend: "codex"; action: "interrupt-turn"; threadId: string; turnId: string };
+export function parseFastInterruptRequest(value: unknown): FastInterruptRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (!exactKeys(v, ["version", "backend", "action", "threadId", "turnId"]) ||
+      v.version !== 1 || v.backend !== "codex" || v.action !== "interrupt-turn" || !isId(v.threadId) || !isId(v.turnId)) return null;
+  return { version: 1, backend: "codex", action: "interrupt-turn", threadId: v.threadId, turnId: v.turnId };
+}
