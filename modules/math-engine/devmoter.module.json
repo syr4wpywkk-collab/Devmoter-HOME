@@ -1,0 +1,41 @@
+{
+  "schemaVersion": 1,
+  "id": "math-engine",
+  "name": {
+    "ja": "Math Engine",
+    "en": "Math Engine"
+  },
+  "version": "0.1.0",
+  "kind": "library",
+  "description": {
+    "ja": "Rust 製の表計算数式エンジン。501 関数、差分再計算、CLI/WASM インターフェース。",
+    "en": "Rust spreadsheet formula engine: 501 functions, incremental recalculation, CLI/WASM interfaces."
+  },
+  "boundary": {
+    "process": "library",
+    "inbound": "none",
+    "egress": "none",
+    "authentication": ["none"],
+    "secrets": ["none"],
+    "telemetry": "disabled"
+  },
+  "capabilities": [
+    {
+      "id": "formulas",
+      "status": "available",
+      "label": {
+        "ja": "数式評価（CLI / WASM）",
+        "en": "Formula evaluation (CLI / WASM)"
+      }
+    },
+    {
+      "id": "calculator",
+      "status": "planned",
+      "label": {
+        "ja": "HOME の計算ツール",
+        "en": "Calculator in HOME"
+      }
+    }
+  ],
+  "dependencies": []
+}

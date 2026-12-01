@@ -57,9 +57,10 @@ export declare class WasmWorkbook {
   sheetNames(): string[];
 
   /**
-   * Store typed input: a leading `=` marks a formula, anything else is
-   * stored as literal text (the UI-typing convention). A formula that
-   * fails to parse throws and leaves the cell unchanged.
+   * Store input as typed into a cell: a leading `=` marks a formula,
+   * `'` forces text, `TRUE`/`FALSE` and number text (`42`, `-1.5`, `5%`)
+   * are typed values, `""` clears the cell, anything else is text. A
+   * formula that fails to parse throws and leaves the cell unchanged.
    */
   setCell(sheet: string, address: string, input: string): void;
 
@@ -89,6 +90,18 @@ export declare class WasmWorkbook {
 
   /** Recompute every dirty formula cell in dependency order. */
   recalculate(): RecalcReport;
+
+  /**
+   * Set the wall-clock timeout for one recalculation or scratch-formula
+   * evaluation. The default is 10,000 ms. Throws unless positive/finite.
+   */
+  setEvaluationTimeoutMs(timeoutMs: number): void;
+
+  /** Disable the wall-clock deadline; the step budget remains active. */
+  clearEvaluationTimeout(): void;
+
+  /** Override the evaluation step budget (default 1,000,000). */
+  setMaxEvalSteps(maxSteps: number): void;
 
   /**
    * Reseed the workbook's RNG (used by `RAND`/`RANDBETWEEN` at the next

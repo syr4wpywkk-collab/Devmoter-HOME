@@ -8,18 +8,27 @@
 //! dependency cycle evaluate to [`CalcError::Circ`].
 //!
 //! The evaluation step budget ([`MAX_EVAL_STEPS`]) spans a whole
-//! `recalculate` call: exceeding it aborts with
-//! [`EngineError::Eval`], leaving un-evaluated cells dirty.
+//! `recalculate` call (a rerun of dynamic references gets its own):
+//! exceeding it aborts with [`EngineError::Eval`], leaving un-evaluated
+//! cells dirty.
 
 use std::collections::{HashMap, HashSet};
 use std::fmt;
+use std::time::Duration;
 
 use crate::ast::Expr;
 use crate::cell::CellId;
 use crate::cell::CellRef;
 use crate::cell::RangeRef;
 use crate::error::CalcError;
-use crate::eval::{Clock, EvalContext, EvalError, RngSource, SplitMix64, SystemClock};
+#[cfg(target_arch = "wasm32")]
+use crate::eval::NoMonotonicClock;
+#[cfg(not(target_arch = "wasm32"))]
+use crate::eval::SystemMonotonicClock;
+use crate::eval::{
+    CancellationToken, Clock, EvalContext, EvalError, MonotonicClock, RngSource, SplitMix64,
+    SystemClock,
+};
 use crate::graph::{self, Dep};
 use crate::parser::{ParseError, parse};
 use crate::registry::{EmptyRegistry, FunctionRegistry};
@@ -77,6 +86,11 @@ impl From<EvalError> for EngineError {
 /// Cells still dirty at the bound stay dirty.
 pub const MAX_RECALC_PASSES: usize = 128;
 
+/// Default wall-clock budget for one recalculation or scratch-formula
+/// evaluation. Hosts can tighten, relax, or disable it through
+/// [`CalcEngine::set_evaluation_timeout`].
+pub const DEFAULT_EVALUATION_TIMEOUT: Duration = Duration::from_secs(10);
+
 /// Outcome of one [`CalcEngine::recalculate`] call.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RecalcReport {
@@ -120,9 +134,17 @@ pub struct CalcEngine {
     /// `set_cell`/`clear_cell`/`set_registry` so each `recalculate()`
     /// pass needn't rescan every parsed formula.
     volatile: HashSet<CellId>,
+    /// An input changed since volatile cells last ran: reads
+    /// (`get_value`/`eval_formula`) refresh them only then, so reading a
+    /// `RAND()` twice gives the same value (like Excel).
+    volatile_stale: bool,
     clock: Box<dyn Clock>,
     rng: Box<dyn RngSource>,
     registry: Box<dyn FunctionRegistry>,
+    monotonic: Box<dyn MonotonicClock>,
+    max_eval_steps: usize,
+    evaluation_timeout: Option<Duration>,
+    cancellation: Option<CancellationToken>,
 }
 
 impl CalcEngine {
@@ -135,6 +157,10 @@ impl CalcEngine {
     /// `SplitMix64` RNG seeded from `workbook.rng_seed()`.
     pub fn with_workbook(workbook: Workbook) -> CalcEngine {
         let rng = Box::new(SplitMix64::new(workbook.rng_seed()));
+        #[cfg(not(target_arch = "wasm32"))]
+        let monotonic: Box<dyn MonotonicClock> = Box::new(SystemMonotonicClock::new());
+        #[cfg(target_arch = "wasm32")]
+        let monotonic: Box<dyn MonotonicClock> = Box::new(NoMonotonicClock);
         CalcEngine {
             workbook,
             parsed: HashMap::new(),
@@ -146,22 +172,61 @@ impl CalcEngine {
             rev_cells: HashMap::new(),
             range_watchers: HashMap::new(),
             volatile: HashSet::new(),
+            volatile_stale: false,
             clock: Box::new(SystemClock),
             rng,
             registry: Box::new(EmptyRegistry),
+            monotonic,
+            max_eval_steps: crate::eval::MAX_EVAL_STEPS,
+            evaluation_timeout: Some(DEFAULT_EVALUATION_TIMEOUT),
+            cancellation: None,
         }
+    }
+
+    /// Override the evaluation step budget. The default is
+    /// [`crate::eval::MAX_EVAL_STEPS`] across a recalculation.
+    pub fn set_max_eval_steps(&mut self, max_eval_steps: usize) {
+        self.max_eval_steps = max_eval_steps;
+    }
+
+    pub fn max_eval_steps(&self) -> usize {
+        self.max_eval_steps
+    }
+
+    /// Set the wall-clock budget for one recalculation/scratch evaluation.
+    /// `None` disables deadline enforcement; the step budget still applies.
+    pub fn set_evaluation_timeout(&mut self, timeout: Option<Duration>) {
+        self.evaluation_timeout = timeout;
+    }
+
+    pub fn evaluation_timeout(&self) -> Option<Duration> {
+        self.evaluation_timeout
+    }
+
+    /// Inject a monotonic clock used exclusively for deadlines. This is
+    /// separate from the volatile date/time [`Clock`] so fixed test clocks
+    /// cannot accidentally disable or accelerate resource enforcement.
+    pub fn set_monotonic_clock(&mut self, monotonic: Box<dyn MonotonicClock>) {
+        self.monotonic = monotonic;
+    }
+
+    /// Attach or replace a cooperative cancellation token.
+    pub fn set_cancellation_token(&mut self, cancellation: Option<CancellationToken>) {
+        self.cancellation = cancellation;
     }
 
     /// Inject a clock for volatile functions (plan §5). Replaces the
     /// default [`SystemClock`].
     pub fn set_clock(&mut self, clock: Box<dyn Clock>) {
         self.clock = clock;
+        self.volatile_stale = true;
     }
 
     /// Inject the random source for volatile `RAND`-family functions.
     /// Replaces the default `SplitMix64` seeded per workbook.
     pub fn set_rng(&mut self, rng: Box<dyn RngSource>) {
         self.rng = rng;
+        self.volatile_stale = true;
     }
 
     /// Inject the function registry used to dispatch `Expr::Call` nodes
@@ -178,6 +243,7 @@ impl CalcEngine {
             .filter_map(|(id, expr)| expr_is_volatile(expr, registry.as_ref()).then_some(*id))
             .collect();
         self.registry = registry;
+        self.volatile_stale = true;
     }
 
     pub fn workbook(&self) -> &Workbook {
@@ -190,7 +256,9 @@ impl CalcEngine {
 
     /// Add a sheet (thin wrapper kept for API symmetry with §9).
     pub fn add_sheet(&mut self, name: &str) -> Result<u32, EngineError> {
-        Ok(self.workbook.add_sheet(name)?)
+        let id = self.workbook.add_sheet(name)?;
+        self.volatile_stale = true;
+        Ok(id)
     }
 
     /// Store `input` at `address` on `sheet`, update the dependency graph
@@ -258,6 +326,7 @@ impl CalcEngine {
             }
         }
         self.mark_dirty(id);
+        self.volatile_stale = true;
         Ok(())
     }
 
@@ -289,10 +358,30 @@ impl CalcEngine {
             }
         }
         // Clearing an anchor releases its whole spill.
-        for c in self.release_spill(id).into_keys() {
+        let released = self.release_spill(id);
+        // The freed cells may have blocked another anchor's spill:
+        // re-evaluate `#SPILL!` anchors above/left of them so they can spill.
+        let (max_row, max_col) = released
+            .keys()
+            .fold((r.row, r.col), |(mr, mc), c| (mr.max(c.row), mc.max(c.col)));
+        let blocked: Vec<CellId> = self
+            .values
+            .iter()
+            .filter(|(c, v)| {
+                c.sheet_id == sheet_id
+                    && c.row <= max_row
+                    && c.col <= max_col
+                    && matches!(v, Value::Error(CalcError::Spill))
+                    && self.parsed.contains_key(c)
+            })
+            .map(|(c, _)| *c)
+            .collect();
+        self.dirty.extend(blocked);
+        for c in released.into_keys() {
             self.mark_dependents_dirty(c);
         }
         self.mark_dependents_dirty(id);
+        self.volatile_stale = true;
         Ok(())
     }
 
@@ -303,7 +392,7 @@ impl CalcEngine {
             .sheet_id(sheet)
             .ok_or(WorkbookError::SheetNotFound)?;
         let r = CellRef::from_a1(address).map_err(WorkbookError::BadAddress)?;
-        self.recalculate()?;
+        self.recalculate_pending()?;
         Ok(self
             .values
             .get(&CellId {
@@ -323,13 +412,19 @@ impl CalcEngine {
             .workbook
             .sheet_id(sheet)
             .ok_or(WorkbookError::SheetNotFound)?;
-        self.recalculate()?;
+        self.recalculate_pending()?;
         let expr = parse(formula)?;
-        let mut ctx = self.make_ctx(CellId {
-            sheet_id,
-            row: 0,
-            col: 0,
-        });
+        let deadline = self.new_eval_deadline();
+        let mut ctx = self.make_ctx(
+            CellId {
+                sheet_id,
+                row: 0,
+                col: 0,
+            },
+            deadline,
+            self.max_eval_steps,
+        );
+        ctx.check_limits()?;
         Ok(cell_boundary_value(ctx.eval(&expr)?))
     }
 
@@ -359,11 +454,41 @@ impl CalcEngine {
     /// re-dirtied. Since that may dirty cells already visited this pass,
     /// evaluation runs in passes until the dirty set drains (bounded by
     /// [`MAX_RECALC_PASSES`] against pathological spill feedback).
+    ///
+    /// Volatile cells (RAND, RANDBETWEEN, TODAY, NOW per the registry)
+    /// rerun on every explicit `recalculate()`; reads only rerun them
+    /// after an input changed.
     pub fn recalculate(&mut self) -> Result<RecalcReport, EngineError> {
+        self.volatile_stale = true;
+        self.recalculate_pending()
+    }
+
+    /// Recalculate before a read: dirty cells, plus volatile cells only
+    /// if an input changed since they last ran. Volatile cells without a
+    /// random/clock call (`INDIRECT`, `OFFSET`) are deterministic, so they
+    /// rerun on every read to pick up targets evaluated after them or
+    /// sheets added since.
+    fn recalculate_pending(&mut self) -> Result<RecalcReport, EngineError> {
+        let deadline = self.new_eval_deadline();
         let mut report = RecalcReport::default();
-        // Volatile cells (RAND, RANDBETWEEN, TODAY, NOW per the
-        // registry) recalculate on every pass over recalculate().
-        self.mark_volatile_dirty();
+        if std::mem::take(&mut self.volatile_stale) {
+            self.mark_volatile_dirty();
+        } else {
+            let dynamic: Vec<CellId> = self
+                .volatile
+                .iter()
+                .filter(|id| {
+                    self.is_read_refreshable(id)
+                        && !matches!(self.values.get(id), Some(Value::Error(CalcError::Circ)))
+                })
+                .copied()
+                .collect();
+            self.dirty.extend(dynamic);
+        }
+        // A dynamic reference can read a formula evaluated after it in the
+        // same pass (no static edge orders them): rerun those once more.
+        let mut reran_dynamic = false;
+        let mut budget_base = 0;
         for _ in 0..MAX_RECALC_PASSES {
             if self.dirty.is_empty() {
                 return Ok(report);
@@ -380,10 +505,18 @@ impl CalcEngine {
             // Topological order over the remaining dirty cells (DFS post-order
             // on dependency edges restricted to the dirty set).
             let order = self.topo_order();
+            let mut early_dynamic = Vec::new();
+            let mut evaluated_any = false;
 
             for id in order {
                 if !self.dirty.contains(&id) {
                     continue;
+                }
+                if !early_dynamic.is_empty() {
+                    evaluated_any = true;
+                }
+                if self.is_dynamic(&id) {
+                    early_dynamic.push(id);
                 }
                 let expr = self.parsed[&id].clone();
                 // Release the old spill *before* evaluating so the
@@ -391,23 +524,69 @@ impl CalcEngine {
                 // `=SUM(C2:D3)` replacing a spiller must not read its
                 // stale spilled values).
                 let old = self.release_spill(id);
+                let was_spill =
+                    matches!(self.values.get(&id), Some(Value::Error(CalcError::Spill)));
+                let before = self
+                    .volatile
+                    .contains(&id)
+                    .then(|| self.values.get(&id).cloned());
                 let (value, steps) = {
-                    let mut ctx = self.make_ctx(id);
-                    let v = ctx.eval(&expr)?;
+                    let used = report.steps - budget_base;
+                    let remaining = self.max_eval_steps.saturating_sub(used);
+                    let mut ctx = self.make_ctx(id, deadline, remaining);
+                    ctx.check_limits()?;
+                    let v = cell_boundary_value(ctx.eval(&expr)?);
                     (v, ctx.steps())
                 };
                 report.steps += steps;
-                if report.steps > crate::eval::MAX_EVAL_STEPS {
+                if report.steps - budget_base > self.max_eval_steps {
                     return Err(EngineError::Eval(EvalError::StepBudgetExceeded));
                 }
                 for c in self.apply_result(id, value, old) {
                     self.mark_dependents_dirty(c);
                 }
+                // An anchor re-run because its obstruction was cleared:
+                // its dependents were not dirtied up front.
+                if was_spill
+                    && !matches!(self.values.get(&id), Some(Value::Error(CalcError::Spill)))
+                {
+                    self.mark_dependents_dirty(id);
+                }
+                // A rerun volatile cell's dependents were not dirtied up
+                // front: re-dirty them when its value changed.
+                if before.is_some_and(|b| b.as_ref() != self.values.get(&id)) {
+                    self.mark_dependents_dirty(id);
+                }
                 self.dirty.remove(&id);
                 report.evaluated.push(id);
             }
+            if evaluated_any && !reran_dynamic {
+                reran_dynamic = true;
+                budget_base = report.steps;
+                self.dirty.extend(early_dynamic);
+            }
         }
         Ok(report)
+    }
+
+    /// Dynamic references need repair even when the same expression also
+    /// contains a random/clock call. Classify calls individually rather than
+    /// excluding the whole expression because it is nondeterministic.
+    fn is_dynamic(&self, id: &CellId) -> bool {
+        self.volatile.contains(id)
+            && self.parsed.get(id).is_some_and(|e| {
+                expr_calls(e, &|n| {
+                    self.registry.is_volatile(n) && !is_nondeterministic(n)
+                })
+            })
+    }
+
+    /// Only deterministic dynamic formulas may refresh on otherwise clean
+    /// reads. Mixed formulas are repaired within a recalculation, but must
+    /// not regenerate their random/clock values on every get_value call.
+    fn is_read_refreshable(&self, id: &CellId) -> bool {
+        self.is_dynamic(id)
+            && self.parsed.get(id).is_some_and(|e| !expr_calls(e, &is_nondeterministic))
     }
 
     /// Store a formula result for `id`, handling spill bookkeeping.
@@ -430,7 +609,7 @@ impl CalcEngine {
         mut old: HashMap<CellId, Value>,
     ) -> Vec<CellId> {
         let Value::Array(a) = value else {
-            self.values.insert(id, value);
+            self.values.insert(id, value.normalize_zero());
             return old.into_keys().collect();
         };
 
@@ -459,8 +638,13 @@ impl CalcEngine {
         }
 
         self.spills.insert(id, (rows, cols));
-        self.values
-            .insert(id, a.get(0, 0).cloned().unwrap_or(Value::Blank));
+        self.values.insert(
+            id,
+            a.get(0, 0)
+                .cloned()
+                .unwrap_or(Value::Blank)
+                .normalize_zero(),
+        );
         let mut changed = Vec::new();
         for dr in 0..rows {
             for dc in 0..cols {
@@ -472,7 +656,11 @@ impl CalcEngine {
                     row: id.row + dr,
                     col: id.col + dc,
                 };
-                let v = a.get(dr, dc).cloned().unwrap_or(Value::Blank);
+                let v = a
+                    .get(dr, dc)
+                    .cloned()
+                    .unwrap_or(Value::Blank)
+                    .normalize_zero();
                 if old.remove(&c).unwrap_or(Value::Blank) != v {
                     changed.push(c);
                 }
@@ -639,15 +827,32 @@ impl CalcEngine {
         }
     }
 
-    fn make_ctx<'a>(&'a self, caller: CellId) -> EvalContext<'a> {
-        EvalContext::new(
+    fn new_eval_deadline(&self) -> Option<u64> {
+        let timeout = self.evaluation_timeout?;
+        let now = self.monotonic.now_millis()?;
+        let millis = timeout.as_millis().min(u128::from(u64::MAX)) as u64;
+        Some(now.saturating_add(millis))
+    }
+
+    fn make_ctx<'a>(
+        &'a self,
+        caller: CellId,
+        deadline: Option<u64>,
+        step_budget: usize,
+    ) -> EvalContext<'a> {
+        let mut ctx = EvalContext::new(
             &self.workbook,
             &self.values,
             self.clock.as_ref(),
             self.rng.as_ref(),
             self.registry.as_ref(),
             caller,
-        )
+        );
+        ctx.set_max_steps(step_budget);
+        ctx.set_monotonic_clock(self.monotonic.as_ref());
+        ctx.set_deadline_millis(deadline);
+        ctx.set_cancellation_token(self.cancellation.clone());
+        ctx
     }
 
     /// Mark `id` dirty (when a formula) plus every transitive dependent.
@@ -687,24 +892,32 @@ impl CalcEngine {
     }
 }
 
+/// Volatile functions whose result changes without any input change.
+const NONDETERMINISTIC: [&str; 5] = ["RAND", "RANDBETWEEN", "RANDARRAY", "NOW", "TODAY"];
+
+fn is_nondeterministic(name: &str) -> bool {
+    NONDETERMINISTIC.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
 /// Does `expr` contain a call the registry marks volatile?
 fn expr_is_volatile(expr: &Expr, registry: &dyn FunctionRegistry) -> bool {
+    expr_calls(expr, &|name| registry.is_volatile(name))
+}
+
+/// Does `expr` contain a call to a function matching `pred`?
+fn expr_calls(expr: &Expr, pred: &dyn Fn(&str) -> bool) -> bool {
     match expr {
         Expr::Literal(_)
         | Expr::Missing
         | Expr::Name(_)
         | Expr::CellRef { .. }
         | Expr::RangeRef { .. } => false,
-        Expr::Unary { operand, .. } | Expr::Percent(operand) => expr_is_volatile(operand, registry),
-        Expr::Binary { left, right, .. } => {
-            expr_is_volatile(left, registry) || expr_is_volatile(right, registry)
-        }
-        Expr::Call { name, args } => {
-            registry.is_volatile(name) || args.iter().any(|a| expr_is_volatile(a, registry))
-        }
-        Expr::ArrayLiteral(rows) => rows.iter().flatten().any(|a| expr_is_volatile(a, registry)),
+        Expr::Unary { operand, .. } | Expr::Percent(operand) => expr_calls(operand, pred),
+        Expr::Binary { left, right, .. } => expr_calls(left, pred) || expr_calls(right, pred),
+        Expr::Call { name, args } => pred(name) || args.iter().any(|a| expr_calls(a, pred)),
+        Expr::ArrayLiteral(rows) => rows.iter().flatten().any(|a| expr_calls(a, pred)),
         Expr::Invoke { callee, args } => {
-            expr_is_volatile(callee, registry) || args.iter().any(|a| expr_is_volatile(a, registry))
+            expr_calls(callee, pred) || args.iter().any(|a| expr_calls(a, pred))
         }
     }
 }
@@ -715,16 +928,59 @@ impl Default for CalcEngine {
     }
 }
 
-/// A lambda that reaches a cell boundary cannot be displayed; per the
-/// value-model spec (`docs/functions/LAMBDA.md`) it becomes `#VALUE!`
-/// (SPEC-OPEN: Excel shows `#CALC!` for an uncalled LAMBDA).
+/// A lambda that reaches a cell boundary (a cell or a spilled element)
+/// cannot be displayed; like Excel, an uncalled LAMBDA becomes `#CALC!`
+/// (`docs/functions/LAMBDA.md`).
 fn cell_boundary_value(v: Value) -> Value {
     match v {
-        Value::Lambda(_) => Value::Error(CalcError::Value),
+        Value::Lambda(_) => Value::Error(CalcError::Calc),
+        Value::Array(mut a) => {
+            for r in 0..a.rows() {
+                for c in 0..a.cols() {
+                    if let Some(cell) = a.get_mut(r, c) {
+                        *cell = cell_boundary_value(std::mem::replace(cell, Value::Blank));
+                    }
+                }
+            }
+            Value::Array(a)
+        }
         // The evaluator dereferences references before they can reach a
         // cell boundary; this arm is defensive for manually-constructed
         // evaluation paths.
         Value::Reference(_) => Value::Error(CalcError::Value),
         v => v,
+    }
+}
+
+#[cfg(test)]
+mod dynamic_repair_tests {
+    use super::*;
+
+    struct VolatileRegistry;
+    impl FunctionRegistry for VolatileRegistry {
+        fn lookup(&self, _name: &str) -> Option<crate::registry::Function> {
+            None
+        }
+
+        fn is_volatile(&self, name: &str) -> bool {
+            ["INDIRECT", "OFFSET", "RAND"].iter().any(|f| f.eq_ignore_ascii_case(name))
+        }
+    }
+
+    #[test]
+    fn mixed_volatile_formulas_are_repaired_but_not_refreshed_on_clean_reads() {
+        let mut engine = CalcEngine::new();
+        engine.set_registry(Box::new(VolatileRegistry));
+        let sheet_id = engine.add_sheet("Sheet1").unwrap();
+        for (address, formula, col, dynamic, refreshable) in [
+            ("A1", "=INDIRECT(\"D1\")+RAND()*0", 0, true, false),
+            ("B1", "=INDIRECT(\"D1\")", 1, true, true),
+            ("C1", "=RAND()", 2, false, false),
+        ] {
+            engine.set_cell("Sheet1", address, CellInput::from_typed(formula)).unwrap();
+            let id = CellId { sheet_id, row: 0, col };
+            assert_eq!(engine.is_dynamic(&id), dynamic, "{formula}");
+            assert_eq!(engine.is_read_refreshable(&id), refreshable, "{formula}");
+        }
     }
 }

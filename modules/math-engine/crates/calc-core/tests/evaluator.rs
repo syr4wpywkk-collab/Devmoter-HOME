@@ -3,7 +3,9 @@
 //! percent, cell chains, diamonds, cycles (SCC), dirty-only recalc, error
 //! propagation, range coercion, and the evaluation step budget.
 
+use std::cell::Cell;
 use std::collections::HashMap;
+use std::time::Duration;
 
 use calc_core::eval::{EvalContext, EvalError, FixedClock};
 use calc_core::parser::parse;
@@ -298,6 +300,10 @@ fn boolean_coerces_in_arithmetic() {
 #[test]
 fn percent_text_coerces() {
     assert_eq!(eval_num(&mut engine(), r#"="5%"+0"#), 0.05);
+    assert_eq!(
+        eval(&mut engine(), r#"=("35%"+0)=35%"#),
+        Value::Boolean(true)
+    );
 }
 
 #[test]
@@ -652,10 +658,16 @@ fn range_scalar_use_gives_array() {
 }
 
 #[test]
-fn range_in_arithmetic_is_value_error() {
+fn range_in_arithmetic_applies_element_wise() {
     let mut e = engine();
     set_num(&mut e, "A1", 1.0);
-    assert_eq!(err(&eval(&mut e, "=A1:A2+1")), CalcError::Value);
+    match eval(&mut e, "=A1:A2+1") {
+        Value::Array(a) => assert_eq!(
+            a.iter().cloned().collect::<Vec<_>>(),
+            vec![Value::Number(2.0), Value::Number(1.0)]
+        ),
+        other => panic!("expected array, got {other:?}"),
+    }
 }
 
 #[test]
@@ -732,6 +744,31 @@ fn step_budget_counts_range_cells() {
     );
     ctx.set_max_steps(5);
     let expr = parse("A1:Z100").unwrap();
+    assert_eq!(ctx.eval(&expr), Err(EvalError::StepBudgetExceeded));
+}
+
+#[test]
+fn step_budget_counts_array_operation_cells() {
+    let mut wb = Workbook::new();
+    wb.add_sheet("Sheet1").unwrap();
+    let values = HashMap::new();
+    let clock = FixedClock(0);
+    let rng = calc_core::SplitMix64::new(0);
+    let registry = calc_core::EmptyRegistry;
+    let mut ctx = EvalContext::new(
+        &wb,
+        &values,
+        &clock,
+        &rng,
+        &registry,
+        calc_core::CellId {
+            sheet_id: 0,
+            row: 0,
+            col: 0,
+        },
+    );
+    ctx.set_max_steps(20);
+    let expr = parse("{1,2,3,4,5}*{1;2;3;4;5}").unwrap();
     assert_eq!(ctx.eval(&expr), Err(EvalError::StepBudgetExceeded));
 }
 
@@ -844,4 +881,181 @@ fn bool_cell_arithmetic() {
     e.set_cell("Sheet1", "A1", CellInput::Value(Value::Boolean(true)))
         .unwrap();
     assert_eq!(eval_num(&mut e, "=A1+5"), 6.0);
+}
+
+#[test]
+fn implicit_text_conversion_matches_value() {
+    let mut e = engine();
+    for formula in [
+        "\"1,000\"+0",
+        "VALUE(\"1,000\")",
+        "\"$1,000\"+0",
+        "VALUE(\"$1,000\")",
+    ] {
+        assert_eq!(eval_num(&mut e, formula), 1000.0, "{formula}");
+    }
+}
+
+#[test]
+fn comparison_uses_fifteen_significant_digits() {
+    let mut e = engine();
+    assert_eq!(eval(&mut e, "0.1+0.2=0.3"), Value::Boolean(true));
+    assert_eq!(eval(&mut e, "0.1+0.2<>0.3"), Value::Boolean(false));
+    assert_eq!(eval(&mut e, "1=1.0000000000001"), Value::Boolean(false));
+    assert_eq!(eval(&mut e, "(0.1+0.2)&\"\""), Value::Text("0.3".into()));
+}
+
+#[test]
+fn overflow_is_num_error_never_infinity() {
+    let mut e = engine();
+    for formula in [
+        "1E308*10",
+        "-1E308*10",
+        "1E308+1E308",
+        "10^400",
+        "-(1E308*10)",
+        "1E308/1E-10",
+        "EXP(1000)",
+        "SUM(1E308,1E308)",
+    ] {
+        assert_eq!(err(&eval(&mut e, formula)), CalcError::Num, "{formula}");
+    }
+    assert_eq!(eval_num(&mut e, "1E308*1"), 1e308);
+    assert_eq!(err(&eval(&mut e, "1/0")), CalcError::DivZero);
+}
+
+#[test]
+fn array_overflow_is_num_per_element() {
+    assert_eq!(
+        eval(&mut engine(), "=INDEX({1E308,1}*10,1,1)"),
+        Value::Error(CalcError::Num)
+    );
+    assert_eq!(
+        eval(&mut engine(), "=INDEX({1E308,1}*10,1,2)"),
+        Value::Number(10.0)
+    );
+}
+
+// ---------- evaluation resource controls ----------
+
+/// Deterministic monotonic clock that advances one millisecond per read.
+/// Deadline creation consumes the first read, so a 10 ms deadline is
+/// crossed after several hundred accounted evaluation steps.
+#[derive(Default)]
+struct AdvancingMonotonicClock {
+    now: Cell<u64>,
+}
+
+impl calc_core::MonotonicClock for AdvancingMonotonicClock {
+    fn now_millis(&self) -> Option<u64> {
+        let now = self.now.get();
+        self.now.set(now + 1);
+        Some(now)
+    }
+}
+
+#[test]
+fn cancellation_token_aborts_evaluation() {
+    let mut e = engine();
+    let token = calc_core::CancellationToken::new();
+    e.set_cancellation_token(Some(token.clone()));
+    token.cancel();
+    let err = e.eval_formula("Sheet1", "1+1").unwrap_err();
+    assert!(matches!(
+        err,
+        calc_core::EngineError::Eval(EvalError::Cancelled)
+    ));
+}
+
+#[test]
+fn configured_step_budget_aborts_evaluation() {
+    let mut e = engine();
+    e.set_max_eval_steps(4);
+    let err = e.eval_formula("Sheet1", "1+1+1+1+1").unwrap_err();
+    assert!(matches!(
+        err,
+        calc_core::EngineError::Eval(EvalError::StepBudgetExceeded)
+    ));
+}
+
+#[test]
+fn monotonic_deadline_aborts_long_scalar_function_loop() {
+    let mut e = engine();
+    e.set_monotonic_clock(Box::new(AdvancingMonotonicClock::default()));
+    e.set_evaluation_timeout(Some(Duration::from_millis(10)));
+    // BINOM.INV scans one trial at a time; a huge trial count must still
+    // observe the engine deadline instead of monopolizing the host.
+    let err = e
+        .eval_formula("Sheet1", "BINOM.INV(1E12,0.5,1)")
+        .unwrap_err();
+    assert!(matches!(
+        err,
+        calc_core::EngineError::Eval(EvalError::Timeout)
+    ));
+}
+
+#[test]
+fn monotonic_deadline_is_checked_across_many_small_cells() {
+    let mut e = engine();
+    e.set_monotonic_clock(Box::new(AdvancingMonotonicClock::default()));
+    e.set_evaluation_timeout(Some(Duration::from_millis(10)));
+    // Each formula is far below the 64-step clock sampling interval. The
+    // deadline must still be enforced at cell boundaries across the whole
+    // recalculation, not only inside one long formula.
+    for row in 1..=20 {
+        set(&mut e, &format!("A{row}"), "=1");
+    }
+    let err = e.get_value("Sheet1", "A20").unwrap_err();
+    assert!(matches!(
+        err,
+        calc_core::EngineError::Eval(EvalError::Timeout)
+    ));
+}
+
+#[test]
+fn timeout_can_be_disabled_without_disabling_step_budget() {
+    let mut e = engine();
+    e.set_monotonic_clock(Box::new(AdvancingMonotonicClock::default()));
+    e.set_evaluation_timeout(None);
+    assert_eq!(eval_num(&mut e, "1+1"), 2.0);
+    e.set_max_eval_steps(1);
+    assert!(e.eval_formula("Sheet1", "1+1").is_err());
+}
+
+#[test]
+fn huge_overflowing_factorials_do_not_scan_their_input_magnitude() {
+    let mut e = engine();
+    // These overflow after a bounded number of multiplications. If the
+    // implementations iterated to the literal input magnitude, this test
+    // would not complete.
+    assert_eq!(err(&eval(&mut e, "FACTDOUBLE(1E308)")), CalcError::Num);
+    assert_eq!(
+        err(&eval(&mut e, "COMBIN(9007199254740990,4503599627370495)")),
+        CalcError::Num
+    );
+}
+
+#[test]
+fn lifted_text_results_obey_memory_limit_and_engine_remains_usable() {
+    let mut e = engine();
+    e.set_evaluation_timeout(None);
+    let result = e.eval_formula("Sheet1", "SEQUENCE(3000)&REPT(\"a\",32767)");
+    assert!(matches!(
+        result,
+        Err(calc_core::EngineError::Eval(EvalError::ArrayMemoryLimitExceeded))
+    ));
+    assert_eq!(eval_num(&mut e, "1+1"), 2.0);
+    let small = eval(&mut e, "{1;2}&\"あ\"");
+    let Value::Array(a) = small else { panic!("expected array"); };
+    assert_eq!(a.get(0, 0), Some(&Value::Text("1あ".into())));
+    assert_eq!(a.get(1, 0), Some(&Value::Text("2あ".into())));
+}
+
+#[test]
+fn adding_sheet_invalidates_mixed_volatile_formula() {
+    let mut e = engine();
+    set(&mut e, "A1", "=ISERROR(INDIRECT(\"Data!B1\"))+RAND()*0");
+    assert_eq!(get(&mut e, "A1"), Value::Number(1.0));
+    e.add_sheet("Data").unwrap();
+    assert_eq!(get(&mut e, "A1"), Value::Number(0.0));
 }

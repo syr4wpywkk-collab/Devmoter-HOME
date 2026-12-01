@@ -3,7 +3,7 @@
 `CONCAT(text1, [text2], ...)` — joins arguments into one text value.
 
 `CONCAT` is the modern successor to `CONCATENATE`; unlike `TEXTJOIN`
-(out of scope) it has no delimiter and does not skip blanks.
+it has no delimiter and does not skip blanks.
 
 ## Arguments
 - 1..255 arguments; each may be a scalar, cell ref, **or range**
@@ -25,9 +25,9 @@
 ## Errors
 - Any error argument or error cell inside a range propagates the
   first error encountered in evaluation order.
-- Result length: no documented Excel limit enforced initially;
-  **SPEC-OPEN** whether to cap output size (Excel caps cell text at
-  32767 chars — decide whether the engine truncates or errors).
+- Result length is capped at the shared 32,767-byte cell-text limit;
+  exceeding it returns `#CALC!`. This is a conservative engine resource
+  limit; the exact Excel error identity remains **SPEC-OPEN**.
 
 ## Edge cases
 - `CONCAT()` zero args -> parse/arity error (confirm arity floor).
@@ -36,5 +36,5 @@
 
 ## Open questions
 - Row-major vs column-major range flattening (expected row-major).
-- Output-length cap policy.
+- Exact Excel error identity for the output-length cap.
 - Number formatting shared with other text functions.
