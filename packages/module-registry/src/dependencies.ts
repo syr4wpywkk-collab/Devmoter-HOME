@@ -1,5 +1,11 @@
-import { isVersionRequirement, satisfiesVersionRequirement, type ModuleDependency } from "@devmoter/contracts";
+import { isVersionRequirement, satisfiesVersionRequirement, type ModuleDependency, type DeclaredCapabilityStatus } from "@devmoter/contracts";
 import type { ModuleDefinition } from "./types.ts";
+
+// Dependency validation accepts both HOME registry entries and canonical manifest
+// declarations. A not-integrated capability is known but unavailable.
+type DependencyDefinition = Pick<ModuleDefinition, "id" | "dependencies"> & {
+  capabilities: readonly { id: string; status: DeclaredCapabilityStatus }[];
+};
 
 export type DependencyIssueCode =
   | "self-dependency"
@@ -28,10 +34,10 @@ function issue(code: DependencyIssueCode, module: string, dependency: string | u
 }
 
 /** Validates cross-module references and detects cycles in the declared graph. */
-export function validateModuleDependencyGraph(definitions: readonly ModuleDefinition[]): ModuleDependencyIssue[] {
+export function validateModuleDependencyGraph(definitions: readonly DependencyDefinition[]): ModuleDependencyIssue[] {
   const issues: ModuleDependencyIssue[] = [];
   const ids = new Set<string>();
-  const byId = new Map<string, ModuleDefinition>();
+  const byId = new Map<string, DependencyDefinition>();
   for (const definition of definitions) {
     if (ids.has(definition.id)) issues.push(issue("duplicate-module", definition.id, undefined, "module id is registered more than once"));
     ids.add(definition.id);
@@ -119,7 +125,7 @@ export function dependencyOrder(definitions: readonly ModuleDefinition[]): strin
  * report because consumers need to distinguish absent and incompatible input.
  */
 export function validateDependencyVersions(
-  definitions: readonly ModuleDefinition[],
+  definitions: readonly DependencyDefinition[],
   versions: Readonly<Record<string, string | undefined>>
 ): ModuleDependencyIssue[] {
   const issues: ModuleDependencyIssue[] = [];

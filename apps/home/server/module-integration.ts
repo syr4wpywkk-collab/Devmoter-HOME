@@ -146,21 +146,23 @@ function secretFieldIssue(): ContractIssue {
 function contractValidator<T>(validate: (value: unknown) => boolean, moduleId: string, moduleValue: (value: T) => unknown): PayloadValidator<T> {
   return (value) => {
     if (!boundedReport(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response nesting exceeds limit")] };
+    // Report secret-shaped fields before schema validation, which also rejects
+    // them. The depth guard must remain first, and neither check is bypassed.
+    if (hasSecretLikeKey(value, REPORT_SECRET_KEY_PATTERN)) return { ok: false, issues: [secretFieldIssue()] };
     if (!validate(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response does not match the canonical schema")] };
     if (!identityMatches(moduleValue(value as T), moduleId)) return { ok: false, issues: [contractIssue("module.id", "module_mismatch", "response module identity does not match the probed module")] };
-    if (hasSecretLikeKey(value, REPORT_SECRET_KEY_PATTERN)) return { ok: false, issues: [secretFieldIssue()] };
     return { ok: true, value: value as T };
   };
 }
 
 const validateHealth = (moduleId: string): PayloadValidator<IntegrationHealthPayload> => (value) => {
   if (!boundedReport(value)) return { ok: false, issues: [contractIssue("", "invalid_response", "response nesting exceeds limit")] };
+  if (hasSecretLikeKey(value, REPORT_SECRET_KEY_PATTERN)) return { ok: false, issues: [secretFieldIssue()] };
   const normalized = normalizeModuleHealthReport(value);
   if (!normalized) return { ok: false, issues: [contractIssue("", "invalid_response", "health response is neither canonical nor a supported legacy shape")] };
   if (normalized.format === "current" && isModuleHealthReport(value) && value.module.id !== moduleId) {
     return { ok: false, issues: [contractIssue("module.id", "module_mismatch", "health response module identity does not match the probed module")] };
   }
-  if (hasSecretLikeKey(value, REPORT_SECRET_KEY_PATTERN)) return { ok: false, issues: [secretFieldIssue()] };
   return {
     ok: true,
     format: normalized.format,

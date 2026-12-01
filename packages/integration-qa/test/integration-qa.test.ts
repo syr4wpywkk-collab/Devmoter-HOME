@@ -288,3 +288,22 @@ test("a failed streamed body does not discard other endpoint results", async () 
   assert.equal(report.modules[0]?.endpoints.health.state, "error");
   assert.equal(report.modules[0]?.endpoints.capabilities.state, "available");
 });
+
+test("manifest-only dependency on a not-integrated capability is unavailable, not unknown", async () => {
+  const root = fixtureRoot();
+  const fast = validFastManifest() as { dependencies: { module: string; version: string; optional: boolean; capabilities: string[] }[] };
+  fast.dependencies.find(dependency => dependency.module === "base")!.capabilities.push("test-unintegrated");
+  const base = {
+    ...(validFastManifest() as Record<string, unknown>),
+    id: "base",
+    version: "0.1.0",
+    capabilities: [{ id: "rest-api", status: "available" }, { id: "admin-ui", status: "planned" }, { id: "test-unintegrated", status: "not-integrated" }],
+    dependencies: [{ module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["countermeasures"] }]
+  };
+  mkdirSync(path.join(root, "modules/base"), { recursive: true });
+  writeFileSync(path.join(root, "modules/base/package.json"), JSON.stringify({ version: "0.1.0" }));
+  writeFileSync(path.join(root, "modules/base/devmoter.module.json"), JSON.stringify(base));
+  writeFileSync(path.join(root, "modules/fast/devmoter.module.json"), JSON.stringify(fast));
+  const report = await auditIntegrationRepository({ root });
+  assert.ok(report.issues.some(issue => issue.code === "dependency-unavailable-capability" && issue.message.includes("test-unintegrated") && issue.message.includes("not-integrated")));
+});
