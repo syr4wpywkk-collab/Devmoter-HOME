@@ -94,3 +94,11 @@ FAST task handoff, BASE memory persistence, Office/Math/Wrapper invocation,
 module registration, shared health/capability publication and Security Agent
 fine-grained permission grants remain `not_connected`. They are intentionally
 absent rather than hidden behind optimistic UI.
+
+## Contract v1 adoption update
+
+The canonical manifest now declares public metadata-only health, readiness and
+capability discovery at `/v1/integration/*`. No canonical summary endpoint is
+advertised; the legacy `/api/home/summary` remains owner-session-only. The
+recovery stream distinguishes retained history from live events via an opt-in
+Hermes replay boundary; unfinished controls are checked against current policy.

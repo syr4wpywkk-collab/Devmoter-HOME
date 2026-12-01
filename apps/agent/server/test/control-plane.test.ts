@@ -325,3 +325,24 @@ it('replays settled approvals without reauthorizing history and checks a new liv
   expect(checks).toEqual(['terminal']);
   expect(engine.stopRun).toHaveBeenCalledTimes(1);
 });
+
+it('publishes canonical metadata without exposing owner-session summaries', async () => {
+  await boot();
+  try {
+    const health = await req('/v1/integration/health', { auth: false });
+    expect(health.status).toBe(200);
+    expect(health.body).toMatchObject({ schemaVersion: 1, module: { id: 'devagent', version: '0.1.0' }, status: 'pass' });
+    const readiness = await req('/v1/integration/readiness', { auth: false });
+    expect(readiness.status).toBe(200);
+    expect(readiness.body).toMatchObject({ status: 'ready' });
+    const caps = await req('/v1/integration/capabilities', { auth: false });
+    expect(caps.body.capabilities.find((item: { id: string }) => item.id === 'approvals').status).toBe('degraded');
+    expect((await req('/v1/integration/summary', { auth: false })).status).toBe(404);
+    expect((await req('/api/home/summary', { auth: false })).status).toBe(401);
+    engine.status = async () => { throw new Error('upstream private detail'); };
+    const notReady = await req('/v1/integration/readiness', { auth: false });
+    expect(notReady.status).toBe(503);
+    expect(notReady.body.status).toBe('not-ready');
+    expect(JSON.stringify(notReady.body)).not.toContain('upstream private detail');
+  } finally { close(); }
+});

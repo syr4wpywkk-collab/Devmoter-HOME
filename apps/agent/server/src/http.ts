@@ -119,7 +119,50 @@ export function createApp(deps: AppDeps): Server {
     }
   };
 
+  const moduleIdentity = { id: 'devagent', version: MODULE_VERSION };
+  // Coalesce concurrent status probes; a slow upstream must not hang HOME.
+  let factsInFlight: Promise<{ engine: Awaited<ReturnType<Engine['status']>> | null; security: Awaited<ReturnType<SecurityAuthorizer['status']>> | null }> | null = null;
+  const integrationFacts = async () => {
+    if (!factsInFlight) {
+      factsInFlight = Promise.all([
+        Promise.resolve().then(() => deps.engine.status()).catch(() => null),
+        Promise.resolve().then(() => deps.security.status()).catch(() => null),
+      ]).then(([engine, security]) => ({ engine, security })).finally(() => { factsInFlight = null; });
+    }
+    let timer: NodeJS.Timeout | undefined;
+    try {
+      return await Promise.race([
+        factsInFlight,
+        new Promise<{ engine: null; security: null }>(resolve => { timer = setTimeout(() => resolve({ engine: null, security: null }), 900); timer.unref?.(); }),
+      ]);
+    } finally {
+      if (timer) clearTimeout(timer);
+    }
+  };
+
   const publicRoutes: [string, RegExp, Handler][] = [
+    ['GET', /^\/v1\/integration\/health$/, async () => ({ schemaVersion: 1, module: moduleIdentity, status: 'pass', checkedAt: new Date().toISOString() })],
+    ['GET', /^\/v1\/integration\/readiness$/, async ({ res }) => {
+      const { engine, security } = await integrationFacts();
+      const ready = engine?.reachable === true && engine.authenticated === true && engine.capabilities.runs && engine.capabilities.sessions;
+      const checks = [
+        { id: 'execution-engine', required: true, status: ready ? 'pass' : 'fail' },
+        { id: 'security-agent', dependency: 'security-agent', required: false, status: security?.available ? 'pass' : security?.configured === false ? 'skipped' : 'fail' },
+      ];
+      send(res, ready ? 200 : 503, { schemaVersion: 1, module: moduleIdentity, status: ready ? 'ready' : 'not-ready', checkedAt: new Date().toISOString(), checks });
+      return undefined;
+    }],
+    ['GET', /^\/v1\/integration\/capabilities$/, async () => {
+      const { engine, security } = await integrationFacts();
+      const connected = engine?.reachable === true && engine.authenticated === true;
+      const status = (available: boolean | undefined) => connected && available ? 'available' : 'unavailable';
+      return { schemaVersion: 1, module: moduleIdentity, generatedAt: new Date().toISOString(), capabilities: [
+        { id: 'agent-runs', status: status(engine?.capabilities.runs) },
+        { id: 'sessions', status: status(engine?.capabilities.sessions) },
+        { id: 'approvals', status: connected && engine?.capabilities.approvals ? security?.available ? 'available' : 'degraded' : 'unavailable' },
+        { id: 'automations', status: 'planned' },
+      ] };
+    }],
     ['GET', /^\/healthz$/, async () => ({ ok: true, module: 'agent', version: MODULE_VERSION })],
     ['GET', /^\/api\/auth\/status$/, async ({ req }) => ({ authenticated: isAuthed(req) })],
     ['POST', /^\/api\/auth\/login$/, async ({ body, res }) => {
@@ -243,7 +286,11 @@ export function createApp(deps: AppDeps): Server {
       };
       const ctx = (params: string[]): Ctx => ({ req, res, url, params, body: () => readJson(req) });
       const pub = match(publicRoutes);
-      if (pub) return send(res, 200, await pub.h(ctx(pub.params)));
+      if (pub) {
+        const out = await pub.h(ctx(pub.params));
+        if (!res.writableEnded) send(res, 200, out);
+        return;
+      }
       if (url.pathname.startsWith('/api/')) {
         if (!isAuthed(req)) throw new HttpError(401, 'unauthorized', 'Sign in to DevMoter Agent first');
         const hit = match(routes);
@@ -252,6 +299,7 @@ export function createApp(deps: AppDeps): Server {
         if (out !== undefined) send(res, 200, out);
         return;
       }
+      if (url.pathname.startsWith('/v1/integration/')) throw new HttpError(404, 'not_found', 'No such integration endpoint');
       if (method === 'GET' || method === 'HEAD') return serveStatic(deps.staticDir, url.pathname, res);
       throw new HttpError(404, 'not_found', 'Not found');
     } catch (err) {
