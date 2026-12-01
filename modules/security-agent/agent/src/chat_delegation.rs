@@ -138,7 +138,7 @@ fn live_owner(view: &PolicyView<'_>, id: &str, binding: &ChatBinding) -> Option<
         || view.now - session.last_seen >= session.idle_timeout_ms
         || !session.device_id.as_deref().is_some_and(|d| d.starts_with("home-"))
         || !session.mfa
-        || !matches!(session.method, AuthMethod::Passkey | AuthMethod::Mfa)
+        || !matches!(session.method, AuthMethod::Passkey | AuthMethod::Mfa | AuthMethod::Password)
         || view.defense.fail_closed
     {
         return None;
@@ -397,11 +397,14 @@ mod tests {
     #[test]
     fn weak_assurance_or_missing_owner_cannot_mint() {
         let mut book = ChatDelegations::default();
-        for method in [AuthMethod::Password, AuthMethod::TrustedDevice, AuthMethod::Recovery, AuthMethod::ServiceToken] {
+        for method in [AuthMethod::TrustedDevice, AuthMethod::Recovery, AuthMethod::ServiceToken] {
             let f = Fixture::new(method, true);
             assert_eq!(book.mint(&f.view(NOW), &f.owner, send("hello"), audited), Err(DelegationError::Denied));
         }
-        let f = Fixture::new(AuthMethod::Mfa, true);
+        let weak = Fixture::new(AuthMethod::Password, false);
+        assert_eq!(book.mint(&weak.view(NOW), &weak.owner, send("hello"), audited), Err(DelegationError::Denied));
+        let f = Fixture::new(AuthMethod::Password, true);
+        assert!(book.mint(&f.view(NOW), &f.owner, send("hello"), audited).is_ok());
         let mut view = f.view(NOW);
         view.owner = None;
         assert_eq!(book.mint(&view, &f.owner, send("hello"), audited), Err(DelegationError::Denied));
