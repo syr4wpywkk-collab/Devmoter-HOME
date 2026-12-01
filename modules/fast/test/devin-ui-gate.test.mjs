@@ -76,12 +76,13 @@ test("backend source remains intact, and enabling one flag restores only Devin",
   ]);
   assert.match(flags, /Set DEVIN_UI_ENABLED to true/);
   assert.match(main, /mountDevinChat/);
-  assert.match(main, /const preserveHiddenDevin = !DEVIN_UI_ENABLED/);
+  assert.match(main, /shouldPreserveHiddenBackendPreference\(localStorage\.getItem\("opencode-pocket-backend"\), resolved\)/);
   assert.match(main, /devinView.classList.toggle\("hidden", !DEVIN_UI_ENABLED/);
   assert.match(source, /DEVIN_UI_ENABLED \? '<option value="devin">Devin<\/option>'/);
   assert.equal(restoredNavigation.isMainSurface("devin"), true);
   assert.equal(restoredNavigation.initialMainSurface("?surface=devin"), "devin");
   assert.equal(restoredNavigation.initialMainSurface("?backend=devin"), "devin");
+  assert.equal(restoredNavigation.initialMainSurface("?session=old", { savedBackend: "devin" }), "devin");
   assert.equal(restoredNavigation.isMainSurface("deepseek"), false);
 });
 
