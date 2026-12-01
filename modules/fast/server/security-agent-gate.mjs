@@ -37,23 +37,31 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
       if (typeof leaseId !== "string" || !/^lease_[A-Za-z0-9]{1,128}$/.test(leaseId)) return { ok: false, error: "invalid lease id" };
       return { ok: true, baseUrl: `${base.origin}/v1/broker/forward/${leaseId}${upstream.pathname.replace(/\/+$/, "")}`, apiKey: token };
     },
-    /** Passive loopback liveness probe for readiness reporting; never sends FAST's service token. */
+    /** Authenticated connectivity/permission probe for readiness reporting. */
     async ping() {
       let target;
       try {
-        target = new URL("/v1/health", url);
+        target = new URL("/v1/check", url);
       } catch {
         return { available: false, reason: "invalid url" };
       }
       if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname)) return { available: false, reason: "the agent url must be loopback http" };
+      if (!token) return { available: false, reason: "no token" };
+      target.searchParams.set("principal", FAST_AGENT_PRINCIPAL);
+      target.searchParams.set("op", "read");
       try {
-        const response = await fetchImpl(target, { redirect: "error", signal: AbortSignal.timeout(timeoutMs) });
+        const response = await fetchImpl(target, {
+          headers: { authorization: `Bearer ${token}` },
+          redirect: "error",
+          signal: AbortSignal.timeout(timeoutMs)
+        });
+        if (response.status === 401) return { available: false, reason: "service token rejected" };
+        if (response.status !== 200 && response.status !== 403) return { available: false, reason: `HTTP ${response.status}` };
         const text = await response.text();
         if (text.length > MAX_RESPONSE_CHARS) return { available: false, reason: "oversized response" };
         const body = JSON.parse(text);
-        return response.status === 200 && body?.ok === true
-          ? { available: true }
-          : { available: false, reason: "unexpected response" };
+        if (typeof body?.allowed !== "boolean" || body.allowed !== (response.status === 200)) return { available: false, reason: "malformed decision" };
+        return { available: true };
       } catch (error) {
         return { available: false, reason: error?.name === "TimeoutError" ? "timeout" : "unreachable" };
       }

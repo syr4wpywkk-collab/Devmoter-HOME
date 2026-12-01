@@ -33,10 +33,16 @@ ENV_DIR="$CONFIG_HOME/devmoter-home"
 ENV_FILE="$ENV_DIR/env"
 BANNER="# Managed by DevMoter HOME (scripts/install-systemd-user.sh); put local settings in $ENV_FILE"
 SECURITY_BIN="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}/devmoter-security"
+SERVICE_TOKEN_DIR="$ENV_DIR/service-tokens"
+HOME_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/home.token"
+FAST_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/fast.token"
+BASE_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/base.token"
+DEVAGENT_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/devagent.token"
 SAFE_PATH='^/[A-Za-z0-9_./+-]+$'
 
 # systemd unit values have their own escaping and % specifiers; only plain paths are rendered.
-for value in "$REPO" "$ENV_FILE" "$SECURITY_BIN" "${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}"; do
+for value in "$REPO" "$ENV_FILE" "$SECURITY_BIN" "${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}" \
+  "$SERVICE_TOKEN_DIR" "$HOME_SERVICE_TOKEN_FILE" "$FAST_SERVICE_TOKEN_FILE" "$BASE_SERVICE_TOKEN_FILE" "$DEVAGENT_SERVICE_TOKEN_FILE"; do
   if [[ ! "$value" =~ $SAFE_PATH ]]; then
     echo "Path contains characters unsafe for the systemd unit: $value" >&2
     exit 1
@@ -96,6 +102,18 @@ for module in ${DEVMOTER_HOME_MODULES:-}; do
 done
 has_module() { local m; for m in "${MODULES[@]}"; do [ "$m" = "$1" ] && return 0; done; return 1; }
 
+SECURITY_AGENT_SETTING="$(setting DEVMOTER_SECURITY_AGENT on)"
+case "$SECURITY_AGENT_SETTING" in
+  on) SECURITY_AGENT_ENABLED=1 ;;
+  off) SECURITY_AGENT_ENABLED=0 ;;
+  *) echo "DEVMOTER_SECURITY_AGENT must be on or off." >&2; exit 1 ;;
+esac
+FAST_SIGN_IN_USER="$(setting DEVMOTER_SECURITY_AGENT_SIGN_IN_USER "")"
+if [ -n "$FAST_SIGN_IN_USER" ] && [[ ! "$FAST_SIGN_IN_USER" =~ ^[A-Za-z0-9._-]{1,64}$ ]]; then
+  echo "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER must be a Security Agent account name (1-64 letters, digits, dot, underscore or hyphen)." >&2
+  exit 1
+fi
+
 NODE="${DEVMOTER_HOME_NODE:-$(command -v node || true)}"
 if [ -z "$NODE" ]; then
   echo "node was not found on PATH; install Node.js 22.18+ or set DEVMOTER_HOME_NODE=/absolute/path/to/node." >&2
@@ -112,7 +130,16 @@ if ! "$NODE" -e 'const [a,b]=process.versions.node.split(".").map(Number); proce
   exit 1
 fi
 
-SECURITY_TOKEN="${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}/api-token"
+HOME_SECURITY_ENV="" FAST_SECURITY_ENV="" BASE_SECURITY_ENV="" AGENT_SECURITY_ENV=""
+if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
+  SECURITY_URL="http://127.0.0.1:$SECURITY_PORT"
+  HOME_SECURITY_ENV="Environment=DEVMOTER_HOME_SERVICE_TOKEN_FILE=$HOME_SERVICE_TOKEN_FILE\n"
+  FAST_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$FAST_SERVICE_TOKEN_FILE\n"
+  if [ -n "$FAST_SIGN_IN_USER" ]; then FAST_SECURITY_ENV+="Environment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"; fi
+  BASE_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$BASE_SERVICE_TOKEN_FILE\n"
+  AGENT_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$DEVAGENT_SERVICE_TOKEN_FILE\n"
+fi
+
 render() {
   local urls=""
   if [ "$1" = devmoter-home.service ]; then
@@ -123,19 +150,29 @@ render() {
   printf '%s\n' "$BANNER"
   sed -e "s#@WORKDIR@#$REPO#g" -e "s#@PORT@#$PORT#g" -e "s#@NODE@#$NODE#g" -e "s#@ENVFILE@#$ENV_FILE#g" \
       -e "s#@NODEDIR@#${NODE%/*}#g" -e "s#@CONFIGDIR@#$ENV_DIR#g" -e "s#@BASE_CONFIG@#$ENV_DIR/base.config.json#g" \
-      -e "s#@SECURITY_TOKEN@#$SECURITY_TOKEN#g" -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
+      -e "s#@FAST_PORT@#$FAST_PORT#g" -e "s#@AGENT_PORT@#$AGENT_PORT#g" \
       -e "s#@HERMES_PORT@#$HERMES_PORT#g" -e "s#@OPENCODE_PORT@#$OPENCODE_PORT#g" \
       -e "s#@HOME_AFTER@#$HOME_AFTER#g" -e "s#@HOME_WANTS@#$HOME_WANTS#g" \
       -e "s#@FAST_AFTER@#$FAST_AFTER#g" -e "s#@FAST_WANTS@#$FAST_WANTS#g" \
       -e "s#@BASE_AFTER@#$BASE_AFTER#g" -e "s#@BASE_WANTS@#$BASE_WANTS#g" \
       -e "s#@AGENT_AFTER@#$AGENT_AFTER#g" -e "s#@AGENT_WANTS@#$AGENT_WANTS#g" \
       -e "s#@SECURITY_PORT@#$SECURITY_PORT#g" -e "s#@SECURITY_BIN@#$SECURITY_BIN#g" "$REPO/systemd/$1.in" |
-    awk -v urls="$urls" '{ print } /^Environment=DEVMOTER_HOME_SECURITY_URL=/ && urls != "" { printf "%s", urls }' | sed 's/[[:space:]]*$//'
+    awk -v urls="$urls" -v home_security="$HOME_SECURITY_ENV" -v fast_security="$FAST_SECURITY_ENV" \
+        -v base_security="$BASE_SECURITY_ENV" -v agent_security="$AGENT_SECURITY_ENV" \
+        -v strip_security="$((1 - SECURITY_AGENT_ENABLED))" '
+      strip_security { gsub(/ devmoter-security\.service/, "") }
+      $0 == "@HOME_SECURITY_ENV@" { printf "%s", home_security; next }
+      $0 == "@FAST_SECURITY_ENV@" { printf "%s", fast_security; next }
+      $0 == "@BASE_SECURITY_ENV@" { printf "%s", base_security; next }
+      $0 == "@AGENT_SECURITY_ENV@" { printf "%s", agent_security; next }
+      { print }
+      /^Environment=DEVMOTER_HOME_SECURITY_URL=/ && urls != "" { printf "%s", urls }
+    ' | sed 's/[[:space:]]*$//'
 }
 
 # The Security Agent unit is managed once its binary is installed (scripts/build-security-agent.sh).
 UNITS=(devmoter-home.service)
-if [ -x "$SECURITY_BIN" ]; then UNITS=(devmoter-security.service devmoter-home.service); fi
+if [ "$SECURITY_AGENT_ENABLED" -eq 1 ] && [ -x "$SECURITY_BIN" ]; then UNITS=(devmoter-security.service devmoter-home.service); fi
 if has_module fast; then UNITS+=(devmoter-home-fast.service); fi
 if has_module base; then UNITS+=(devmoter-home-base.service); fi
 if has_module agent; then UNITS+=(devmoter-home-hermes.service devmoter-home-agent.service); fi
@@ -224,6 +261,9 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
+      echo "# DEVMOTER_SECURITY_DIR=$HOME/.devmoter/security"
+      echo "# DEVMOTER_SECURITY_BIN_DIR=$HOME/.local/share/devmoter-home/bin"
+      echo "# Optional FAST owner sign-in account: DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=NAME"
       echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
       echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
@@ -237,6 +277,16 @@ if [ ! -e "$ENV_FILE" ]; then
     } > "$ENV_FILE"
   )
   echo "created: $ENV_FILE${ts_name:+ (Tailscale: $ts_name)}"
+fi
+
+if [ "$MODE" = "install" ] && [ "$SECURITY_AGENT_ENABLED" -eq 1 ] && [ -x "$SECURITY_BIN" ]; then
+  token_bindings=(home)
+  if has_module fast; then token_bindings+=(fast); fi
+  if has_module base; then token_bindings+=(base); fi
+  if has_module agent; then token_bindings+=(devagent); fi
+  if ! XDG_CONFIG_HOME="$CONFIG_HOME" DEVMOTER_SECURITY_BIN_DIR="${SECURITY_BIN%/*}" "$NODE" "$REPO/runtime/src/cli.ts" provision-service-tokens "${token_bindings[@]}"; then
+    echo "warning: per-service Security Agent tokens could not all be provisioned; protected operations will fail closed until devmoter provisions them." >&2
+  fi
 fi
 
 changed=()
