@@ -177,3 +177,13 @@ export function SettingsPage({ preferences, update, auth, recovery, onAuthChange
     </section>
   );
 }
+
+export function VaultPage({ auth }: { auth: HomeAuthStatus | null }) {
+  const { t } = useI18n();
+  return (
+    <section className="dm-section">
+      <h1>{t("vault.title")}</h1>
+      {auth?.session ? <VaultCenter /> : <p className="dm-muted">{t("vault.error.locked")}</p>}
+    </section>
+  );
+}

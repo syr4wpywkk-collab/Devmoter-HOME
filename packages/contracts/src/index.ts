@@ -27,6 +27,7 @@ export type NavSection =
   | "office"
   | "mathematics"
   | "security"
+  | "vault"
   | "projects"
   | "activity"
   | "settings";
@@ -460,6 +461,38 @@ export interface HomeVault {
   status: HomeVaultStatus;
   secrets: HomeVaultSecret[];
   leases: HomeVaultLease[];
+}
+
+/** Strict AI-visible Vault catalog entry; never contains secret values, body, username, email, or freeform notes. */
+export interface VaultCatalogEntry {
+  opaqueRef: string;
+  name: string;
+  service: string;
+  category: VaultCategory;
+  exists: true;
+}
+
+/** Per-item AI catalog visibility grant; default-deny and separate external AI permission. */
+export interface VaultCatalogGrant {
+  secretId: string;
+  opaqueRef: string;
+  service: string;
+  allowedForLocalAi: boolean;
+  allowedForExternalAi: boolean;
+  revokedAt?: string;
+}
+
+export interface VaultCatalogAuditEvent {
+  at: string;
+  action: "catalog_search" | "catalog_grant_revoked" | "catalog_denied";
+  actor: "local_ai" | "external_ai";
+  queryHash?: string;
+  resultCount: number;
+}
+
+export interface VaultCatalogSearchResult {
+  entries: VaultCatalogEntry[];
+  truncated: boolean;
 }
 
 export interface HomePermissions {

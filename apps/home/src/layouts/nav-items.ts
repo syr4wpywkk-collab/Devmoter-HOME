@@ -10,6 +10,7 @@ export const NAV_ITEMS: readonly { section: NavSection; icon: IconName; label: M
   { section: "office", icon: "document", label: "nav.office" },
   { section: "mathematics", icon: "sigma", label: "nav.mathematics" },
   { section: "security", icon: "shield", label: "nav.security" },
+  { section: "vault", icon: "shield", label: "nav.vault" },
   { section: "projects", icon: "folder", label: "nav.projects" },
   { section: "activity", icon: "activity", label: "nav.activity" },
   { section: "settings", icon: "settings", label: "nav.settings" }
