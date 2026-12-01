@@ -14,8 +14,17 @@ const NOW = "2026-01-01T00:00:00.000Z";
 function fixtureRoot(): string {
   const root = mkdtempSync(path.join(tmpdir(), "integration-qa-static-"));
   mkdirSync(path.join(root, "modules/fast"), { recursive: true });
-  mkdirSync(path.join(root, "modules"), { recursive: true });
+  mkdirSync(path.join(root, "modules/wrapper/docs"), { recursive: true });
   writeFileSync(path.join(root, "modules/fast/package.json"), JSON.stringify({ version: "0.2.0" }));
+  writeFileSync(path.join(root, "modules/wrapper/PROVENANCE.json"), JSON.stringify({
+    schemaVersion: 1,
+    module: "wrapper",
+    origin: "first-party-in-tree",
+    repository: "https://github.com/syr4wpywkk-collab/Devmoter-HOME.git",
+    path: "modules/wrapper",
+    upstreamSnapshot: null
+  }));
+  writeFileSync(path.join(root, "modules/wrapper/docs/OSS_LICENSES.md"), "# test fixture\n");
   writeFileSync(path.join(root, "modules/SOURCES.tsv"), [
     "module\trepository\tref\tcommit",
     "fast\thttps://example.invalid/fast\tmain\t0123456789abcdef0123456789abcdef01234567",

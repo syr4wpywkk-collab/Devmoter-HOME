@@ -38,6 +38,7 @@ export interface ModuleAudit {
 export interface ProvenanceAudit {
   module: string;
   sourceRow: boolean;
+  origin: "upstream-snapshot" | "first-party-in-tree" | null;
   repository: string | null;
   commit: string | null;
   notices: string[];
@@ -208,7 +209,7 @@ const NOTICE_CANDIDATES: Record<string, string[]> = {
   "math-engine": ["modules/math-engine/LICENSE"],
   "security-agent": ["modules/security-agent/upstream/ast-grep/LICENSE"],
   devagent: ["modules/devagent/LICENSE"],
-  wrapper: []
+  wrapper: ["modules/wrapper/PROVENANCE.json", "modules/wrapper/docs/OSS_LICENSES.md"]
 };
 
 async function auditProvenance(root: string, issues: QaIssue[]): Promise<ProvenanceAudit[]> {
@@ -225,11 +226,24 @@ async function auditProvenance(root: string, issues: QaIssue[]): Promise<Provena
     issues.push(issue("blocker", "sources-missing", "modules/SOURCES.tsv is missing or unreadable", undefined, "modules/SOURCES.tsv"));
   }
 
+  let wrapperFirstParty = false;
+  try {
+    const value = JSON.parse(await readFile(path.join(root, "modules/wrapper/PROVENANCE.json"), "utf8")) as {
+      schemaVersion?: unknown; module?: unknown; origin?: unknown; repository?: unknown; path?: unknown; upstreamSnapshot?: unknown;
+    };
+    wrapperFirstParty = value.schemaVersion === 1 && value.module === "wrapper" && value.origin === "first-party-in-tree" &&
+      value.repository === "https://github.com/syr4wpywkk-collab/Devmoter-HOME.git" && value.path === "modules/wrapper" && value.upstreamSnapshot === null;
+    if (!wrapperFirstParty) throw new Error("unexpected first-party provenance fields");
+  } catch {
+    issues.push(issue("blocker", "wrapper-provenance-invalid", "modules/wrapper/PROVENANCE.json is missing or does not truthfully record wrapper as first-party in-tree source", "wrapper", "modules/wrapper/PROVENANCE.json"));
+  }
+
   const modules = [...new Set([...EXPECTED_SOURCES, "wrapper"])];
   return modules.map((module) => {
     const row = rows.get(module) ?? null;
-    if (!row && module !== "wrapper") {
-      issues.push(issue("blocker", "source-row-missing", `modules/SOURCES.tsv has no provenance row for ${module}`, module, "modules/SOURCES.tsv"));
+    const firstParty = module === "wrapper" && wrapperFirstParty && !row;
+    if (!row && !firstParty) {
+      issues.push(issue("blocker", "source-row-missing", `modules/SOURCES.tsv has no upstream provenance row for ${module}${module === "wrapper" ? " and no valid first-party provenance record" : ""}`, module, "modules/SOURCES.tsv"));
     }
     if (row && !/^[0-9a-f]{40}$/i.test(row.commit)) {
       issues.push(issue("blocker", "source-commit-invalid", `provenance commit for ${module} is not a full hex commit id`, module, "modules/SOURCES.tsv"));
@@ -240,7 +254,15 @@ async function auditProvenance(root: string, issues: QaIssue[]): Promise<Provena
     if (candidates.length > 0 && notices.length === 0) {
       issues.push(issue("warning", "license-provenance-missing", "no expected license/provenance file was found for an upstream-bearing module", module));
     }
-    return { module, sourceRow: !!row, repository: row?.repository ?? null, commit: row?.commit ?? null, notices, missingNotices };
+    return {
+      module,
+      sourceRow: !!row || firstParty,
+      origin: row ? "upstream-snapshot" : firstParty ? "first-party-in-tree" : null,
+      repository: row?.repository ?? (firstParty ? "https://github.com/syr4wpywkk-collab/Devmoter-HOME.git" : null),
+      commit: row?.commit ?? null,
+      notices,
+      missingNotices
+    };
   });
 }
 
@@ -425,7 +447,7 @@ export function formatAuditMarkdown(report: IntegrationAuditReport): string {
   for (const note of report.architecture.notes) lines.push(`- ${note}`);
   lines.push("", "## Provenance", "");
   for (const row of report.provenance) {
-    lines.push(`- ${row.module}: source row ${row.sourceRow ? "present" : "missing"}${row.commit ? `, commit \`${row.commit}\`` : ""}; notices: ${row.notices.join(", ") || "none recorded"}`);
+    lines.push(`- ${row.module}: ${row.origin ?? "unknown"} source record ${row.sourceRow ? "present" : "missing"}${row.commit ? `, commit \`${row.commit}\`` : ""}; notices: ${row.notices.join(", ") || "none recorded"}`);
   }
   lines.push("");
   return lines.join("\n");

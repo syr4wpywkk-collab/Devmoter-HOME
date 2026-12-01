@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "module": "wrapper",
+  "origin": "first-party-in-tree",
+  "repository": "https://github.com/syr4wpywkk-collab/Devmoter-HOME.git",
+  "path": "modules/wrapper",
+  "upstreamSnapshot": null,
+  "packageLicense": "UNLICENSED",
+  "licenseRecords": [
+    "modules/wrapper/docs/OSS_LICENSES.md",
+    "packages/wrapper-contracts/src/frameworks.ts"
+  ],
+  "notes": [
+    "Wrapper is first-party HOME source, not an imported upstream snapshot; the containing HOME commit is its authoritative revision.",
+    "UNLICENSED is the package metadata for this private module, not an upstream license grant."
+  ]
+}
