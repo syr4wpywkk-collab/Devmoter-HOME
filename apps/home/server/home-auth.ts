@@ -234,6 +234,7 @@ export interface HomeAuth {
   mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }>;
   mintFastSend(req: IncomingMessage, threadId: string, requestId: string, text: string): Promise<{ ticket: string } | { status: number }>;
   mintFastInterrupt(req: IncomingMessage, threadId: string, turnId: string): Promise<{ ticket: string } | { status: number }>;
+  mintFastAccept(req: IncomingMessage, threadId: string, turnId: string, approvalId: string): Promise<{ ticket: string } | { status: number }>;
   mintFastDecline(req: IncomingMessage, threadId: string, turnId: string, approvalId: string): Promise<{ ticket: string } | { status: number }>;
   /** Handles `<prefix>/auth/*`; `sub` is the part after `/auth`. */
   handle(req: IncomingMessage, res: ServerResponse, sub: string): Promise<void>;
@@ -722,14 +723,14 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     sendJson(res, 404, { error: "not-found" });
   }
 
-  async function mintFastTicket(req: IncomingMessage, threadId: string, send?: { requestId: string; text: string }, turnId?: string, approvalId?: string): Promise<{ ticket: string } | { status: number }> {
+  async function mintFastTicket(req: IncomingMessage, threadId: string, send?: { requestId: string; text: string }, turnId?: string, approvalId?: string, accepting = false): Promise<{ ticket: string } | { status: number }> {
     const token = sessionToken(req), device = deviceId(req);
     if (mode !== "required" || !token || !device) return { status: 401 };
     if (!/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) return { status: 400 };
     if (send && (!/^[A-Za-z0-9_-]{1,128}$/.test(send.requestId) || !send.text.trim() || send.text.includes("\0") || Buffer.byteLength(send.text, "utf8") > 16384)) return { status: 400 };
     if (turnId !== undefined && !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) return { status: 400 };
     if (approvalId !== undefined && (turnId === undefined || !/^[0-9a-f]{64}$/.test(approvalId))) return { status: 400 };
-    const input = approvalId !== undefined ? { version: 1, backend: "codex", action: "decline-approval", threadId, turnId, approvalId } : turnId !== undefined ? { version: 1, backend: "codex", action: "interrupt-turn", threadId, turnId } : send ? { version: 1, backend: "codex", action: "send-message", threadId, requestId: send.requestId, textDigest: createHash("sha256").update(send.text, "utf8").digest("hex") }
+    const input = approvalId !== undefined ? { version: 1, backend: "codex", action: accepting ? "accept-approval" : "decline-approval", threadId, turnId, approvalId } : turnId !== undefined ? { version: 1, backend: "codex", action: "interrupt-turn", threadId, turnId } : send ? { version: 1, backend: "codex", action: "send-message", threadId, requestId: send.requestId, textDigest: createHash("sha256").update(send.text, "utf8").digest("hex") }
       : { version: 1, backend: "codex", action: "read-thread", threadId };
     const reply = await agent("POST", "/v1/auth/chat-delegation/mint", token, JSON.stringify(input), false, device);
     if (reply === "not-connected" || reply.status === "unreachable") return { status: 503 };
@@ -742,6 +743,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     mintFastRead: (req, threadId) => mintFastTicket(req, threadId),
     mintFastSend: (req, threadId, requestId, text) => mintFastTicket(req, threadId, { requestId, text }),
     mintFastInterrupt: (req, threadId, turnId) => mintFastTicket(req, threadId, undefined, turnId),
-    mintFastDecline: (req, threadId, turnId, approvalId) => mintFastTicket(req, threadId, undefined, turnId, approvalId)
+    mintFastDecline: (req, threadId, turnId, approvalId) => mintFastTicket(req, threadId, undefined, turnId, approvalId),
+    mintFastAccept: (req, threadId, turnId, approvalId) => mintFastTicket(req, threadId, undefined, turnId, approvalId, true)
   };
 }
