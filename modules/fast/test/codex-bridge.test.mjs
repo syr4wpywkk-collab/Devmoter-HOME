@@ -50,3 +50,42 @@ test("Codex bridge rejects pending requests when the CLI exits non-zero", async 
   await assert.rejects(bridge.start(), /exited \(code=7/);
   assert.equal(bridge.ready, false);
 });
+
+test("Codex bridge clears pending state on exit and supports reconnect", async () => {
+  const children = [];
+  const bridge = new CodexBridge({
+    prepareCli: readyCli,
+    spawnImpl: () => {
+      const child = fakeChild();
+      children.push(child);
+      child.stdin.on("data", chunk => {
+        for (const line of chunk.toString().split("\n").filter(Boolean)) {
+          const msg = JSON.parse(line);
+          if (msg.method === "initialize") {
+            child.stdout.write(`${JSON.stringify({ id: msg.id, result: { session: children.length } })}\n`);
+          }
+        }
+      });
+      return child;
+    }
+  });
+
+  const firstInfo = await bridge.start();
+  assert.deepEqual(firstInfo, { session: 1 });
+  assert.equal(bridge.ready, true);
+
+  children[0].stdout.write(`${JSON.stringify({ id: 99, method: "item/commandExecution/requestApproval", params: {} })}\n`);
+  await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(bridge.serverRequests.size, 1);
+
+  const pendingReq = bridge.request("thread/list", {}, { timeoutMs: 1000 });
+  queueMicrotask(() => children[0].emit("exit", 1, null));
+  await assert.rejects(pendingReq, /exited \(code=1/);
+  assert.equal(bridge.ready, false);
+  assert.equal(bridge.pending.size, 0);
+  assert.equal(bridge.serverRequests.size, 0);
+
+  const secondInfo = await bridge.start();
+  assert.deepEqual(secondInfo, { session: 2 });
+  assert.equal(bridge.ready, true);
+});
