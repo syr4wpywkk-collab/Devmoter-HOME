@@ -10,7 +10,7 @@ import type { OverviewState } from "../hooks/useOverview.ts";
 export function HomePage({ overview, modules }: { overview: OverviewState; modules: readonly ModuleDefinition[] }) {
   return (
     <>
-      <SystemOverview overview={overview} moduleTotal={modules.length} />
+      <SystemOverview overview={overview} modules={modules} />
       <IntegrationDashboard modules={modules} reports={overview.data?.modules} connection={overview.connection} security={overview.data?.security} />
       <ModuleLauncher modules={modules} reports={overview.data?.modules} connection={overview.connection} />
       <div className="dm-split">
