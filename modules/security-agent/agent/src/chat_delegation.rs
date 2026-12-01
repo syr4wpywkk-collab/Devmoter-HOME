@@ -1,4 +1,4 @@
-//! In-memory, one-use HOME → FAST chat delegation. No HTTP routes are exposed.
+//! In-memory, one-use HOME → FAST chat delegation.
 //! The runtime must supply a freshly authenticated HOME session and authenticated
 //! FAST service principal, and hold the identity lock across authorization/audit.
 use dsa_core::accounts::LOCKOUT_WINDOW_MS;
@@ -29,6 +29,10 @@ fn valid_id(id: &str) -> bool {
     !id.is_empty() && id.len() <= 128 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
 }
 
+fn valid_digest(raw: &str) -> bool {
+    raw.len() == 64 && raw.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
 impl ChatBinding {
     pub fn read(thread_id: &str) -> Option<Self> {
         valid_id(thread_id).then(|| Self {
@@ -41,11 +45,19 @@ impl ChatBinding {
         if !valid_id(thread_id) || !valid_id(request_id) || text.trim().is_empty() || text.contains('\0') || text.len() > MAX_TEXT_BYTES {
             return None;
         }
+        Self::send_digest(thread_id, request_id, &sha256_hex(text.as_bytes()))
+    }
+
+    /// Wire adapter accepts only a digest; FAST must recompute it from the exact validated prompt.
+    pub fn send_digest(thread_id: &str, request_id: &str, digest: &str) -> Option<Self> {
+        if !valid_id(thread_id) || !valid_id(request_id) || !valid_digest(digest) {
+            return None;
+        }
         Some(Self {
             thread_id: thread_id.into(),
             operation: Operation::Send {
                 request_id: request_id.into(),
-                text_digest: sha256_hex(text.as_bytes()),
+                text_digest: digest.into(),
             },
         })
     }
@@ -209,7 +221,7 @@ impl ChatDelegations {
             return Err(DelegationError::Denied);
         }
         let raw = ticket.strip_prefix("dsachat_").ok_or(DelegationError::Invalid)?;
-        if raw.len() != 64 || !raw.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b)) {
+        if !valid_digest(raw) {
             return Err(DelegationError::Invalid);
         }
         let pending = self.pending.remove(&sha256_hex(ticket.as_bytes())).ok_or(DelegationError::Invalid)?;
