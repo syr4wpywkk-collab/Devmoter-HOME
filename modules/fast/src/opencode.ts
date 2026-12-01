@@ -2409,6 +2409,13 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     } satisfies PendingAttachment;
   }
 
+  function discardUploadedAttachment(attachment: PendingAttachment) {
+    if (!attachment.uploadId) return;
+    void devmoterApi(`/api/codex/upload/${encodeURIComponent(attachment.uploadId)}`, {
+      method: "DELETE"
+    }).catch(() => {});
+  }
+
   function renderAttachments() {
     attachmentStrip.replaceChildren();
     attachmentStrip.classList.toggle("hidden", pendingAttachments.length === 0);
@@ -2431,6 +2438,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
       remove.type = "button";
       remove.textContent = "×";
       remove.addEventListener("click", () => {
+        discardUploadedAttachment(attachment);
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
         renderAttachments();
       });

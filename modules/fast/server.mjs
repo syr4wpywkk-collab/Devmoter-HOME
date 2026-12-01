@@ -39,6 +39,7 @@ import { createAuthAudit } from "./server/auth-audit.mjs";
 import { createHostAdapter } from "./server/host/adapters.mjs";
 import { createAutomationApi, AUTOMATION_API_VERSION } from "./server/automation-api.mjs";
 import { createUploadRegistry } from "./server/upload-registry.mjs";
+import { cleanupTemporaryUploads, removeTemporaryUploadFile, writeTemporaryUploadFile } from "./server/upload-temp-files.mjs";
 import { ControlPlane } from "./server/control-plane.mjs";
 import { createWorkspaceControl, handleWorkspaceControlRequest } from "./server/workspace-control.mjs";
 import { createHomeIntegrationAuth, createHomeSummaryService } from "./server/home-integration.mjs";
@@ -201,6 +202,19 @@ const operationRegistry = createOperationRegistry({
 });
 const multiApiVaultMigrations = new Set();
 const uploadRegistry = createUploadRegistry();
+async function sweepTemporaryUploads() {
+  try {
+    const result = await cleanupTemporaryUploads(UPLOAD_DIR);
+    if (result.errors.length) {
+      console.warn("temporary upload cleanup incomplete", redactLog(errorMessage(result.errors[0])));
+    }
+  } catch (error) {
+    console.warn("temporary upload cleanup failed", redactLog(errorMessage(error)));
+  }
+}
+void sweepTemporaryUploads();
+const temporaryUploadSweeper = setInterval(() => void sweepTemporaryUploads(), 10 * 60 * 1000);
+temporaryUploadSweeper.unref?.();
 const openCodeSessionModes = createSessionModeMap();
 const codex = new CodexBridge({
   bin: process.env.CODEX_BIN || "codex",
@@ -246,9 +260,16 @@ const multiApiStore = createMultiApiStore({ filePath: MULTI_API_FILE, env: proce
 const qwenRuns = createQwenRunRegistry();
 const secretStore = createSecretStore({ filePath: SECRET_VAULT_FILE });
 const multiApiAttachments = createMultiApiAttachmentStore({ directory: MULTI_API_IMAGE_DIR });
-void multiApiAttachments.cleanup().catch(error => {
-  console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
-});
+async function sweepMultiApiAttachments() {
+  try {
+    await multiApiAttachments.cleanup();
+  } catch (error) {
+    console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
+  }
+}
+void sweepMultiApiAttachments();
+const multiApiAttachmentSweeper = setInterval(() => void sweepMultiApiAttachments(), 10 * 60 * 1000);
+multiApiAttachmentSweeper.unref?.();
 const passkeys = new PasskeyAuth({
   configDir: PROJECT_CONFIG_DIR, publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionResolver: req => externalAuth.session(req),
@@ -2871,9 +2892,8 @@ async function codexUpload(req, res) {
 
     const { buffer } = decodeUploadDataUrl(data);
 
-    await mkdir(UPLOAD_DIR, { recursive: true, mode: 0o700 });
     const { path } = createUploadPath(UPLOAD_DIR, name);
-    await writeFile(path, buffer, { mode: 0o600 });
+    await writeTemporaryUploadFile(UPLOAD_DIR, path, buffer);
 
     const uploadId = uploadRegistry.add({
       path,
@@ -2893,6 +2913,24 @@ async function codexUpload(req, res) {
     json(res, 400, {
       error: errorMessage(error)
     });
+  }
+}
+
+async function codexUploadDelete(uploadId, res) {
+  try {
+    let entry = null;
+    try {
+      entry = uploadRegistry.get(uploadId);
+    } catch {
+      entry = null;
+    }
+    if (entry) {
+      uploadRegistry.remove(uploadId);
+      await removeTemporaryUploadFile(UPLOAD_DIR, entry.path);
+    }
+    json(res, 200, { ok: true, removed: Boolean(entry) });
+  } catch (error) {
+    json(res, 400, { error: errorMessage(error) });
   }
 }
 
@@ -4664,6 +4702,13 @@ const server = http.createServer(async (req, res) => {
     if (req.method === "POST" && url.pathname === "/api/codex/upload") {
       if (!claimOperation(req, res, `${req.method}:${url.pathname}`)) return;
       await codexUpload(req, res);
+      return;
+    }
+
+    const codexUploadMatch = url.pathname.match(/^\/api\/codex\/upload\/([^/]+)$/);
+    if (req.method === "DELETE" && codexUploadMatch) {
+      if (!claimOperation(req, res, `${req.method}:${url.pathname}`)) return;
+      await codexUploadDelete(decodeURIComponent(codexUploadMatch[1]), res);
       return;
     }
 

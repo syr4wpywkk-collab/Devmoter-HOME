@@ -144,6 +144,58 @@ test("durable queue applies a finite item limit", async () => withHome(async hom
   assert.equal((await request(control, "GET", "/api/session-control/state")).queue.length, 200);
 }));
 
+test("checkpoint source points must be integers inside the stored message range", async () => withHome(async homeDir => {
+  const control = createSessionControl({
+    homeDir,
+    inspectSession: async () => ({ active: false }),
+    dispatchQueued: async () => {},
+    interruptSession: async () => {}
+  });
+  const messages = [{ role: "user", text: "first" }, { role: "assistant", text: "second" }];
+  for (const sourcePoint of [0, -1, 1.5, 3, "2"]) {
+    const response = await request(control, "POST", "/api/session-control/checkpoints", {
+      backend: "codex", sessionId: "session-1", messages, sourcePoint
+    });
+    assert.equal(response.status, 400, `sourcePoint ${sourcePoint} must be rejected`);
+  }
+  const valid = await request(control, "POST", "/api/session-control/checkpoints", {
+    backend: "codex", sessionId: "session-1", messages, sourcePoint: 2
+  });
+  assert.equal(valid.status, 201);
+  assert.equal(valid.checkpoint.sourcePoint, 2);
+}));
+
+test("persisted checkpoints are rebound to consistent bounded state on restart", async () => withHome(async homeDir => {
+  const file = statePath(homeDir);
+  await mkdir(dirname(file), { recursive: true });
+  await writeFile(file, JSON.stringify({
+    version: 1,
+    queue: [], budgets: {}, ownership: {}, events: [],
+    checkpoints: [
+      {
+        id: "valid", backend: "codex", sessionId: "session-1", title: "valid",
+        sourcePoint: 99,
+        messages: [{ role: "user", text: "kept" }], files: ["src/a.ts"], createdAt: 1
+      },
+      {
+        id: "invalid", backend: "codex", sessionId: "session-1", title: "invalid",
+        sourcePoint: 1, messages: [], files: [], createdAt: 1
+      }
+    ]
+  }));
+  const control = createSessionControl({
+    homeDir,
+    inspectSession: async () => ({ active: false }),
+    dispatchQueued: async () => {},
+    interruptSession: async () => {}
+  });
+  const state = await request(control, "GET", "/api/session-control/state");
+  assert.equal(state.checkpoints.length, 1);
+  assert.equal(state.checkpoints[0].id, "valid");
+  assert.equal(state.checkpoints[0].sourcePoint, 1, "out-of-range legacy points are clamped to the stored transcript");
+  assert.deepEqual(state.checkpoints[0].messages, [{ role: "user", text: "kept" }]);
+}));
+
 test("budget stop failures remain pending and retry safely until acknowledged", async () => withHome(async homeDir => {
   let turns = 0;
   let attempts = 0;

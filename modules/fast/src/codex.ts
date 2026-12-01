@@ -1838,6 +1838,14 @@ export function mountCodexRemote(
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 160)}px`;
   }
 
+  function discardUploadedAttachment(attachment: PendingAttachment) {
+    if (!attachment.uploadId) return;
+    void fetch(`/api/codex/upload/${encodeURIComponent(attachment.uploadId)}`, {
+      method: "DELETE",
+      headers: { "x-pocket-operation-id": uid() }
+    }).catch(() => {});
+  }
+
   function renderAttachments() {
     attachmentStrip.replaceChildren();
     attachmentStrip.classList.toggle("hidden", pendingAttachments.length === 0);
@@ -1866,6 +1874,7 @@ export function mountCodexRemote(
       remove.type = "button";
       remove.textContent = "×";
       remove.addEventListener("click", () => {
+        discardUploadedAttachment(attachment);
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
         renderAttachments();
       });

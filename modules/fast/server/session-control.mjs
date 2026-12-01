@@ -69,6 +69,42 @@ function boundedFiles(value) {
   return [...new Set((Array.isArray(value) ? value : []).map(item => String(item || "").slice(0, 400)).filter(Boolean))].slice(0, 80);
 }
 
+function normalizeSourcePoint(value, messageCount) {
+  const point = value === undefined || value === null || value === "" ? messageCount : value;
+  if (typeof point !== "number") {
+    throw new Error("Checkpoint source point must refer to the stored message range");
+  }
+  if (!Number.isInteger(point) || point < 1 || point > messageCount) {
+    throw new Error("Checkpoint source point must refer to the stored message range");
+  }
+  return point;
+}
+
+function sanitizeCheckpoint(item) {
+  if (!item || !isBackend(item.backend) || typeof item.sessionId !== "string" || !item.sessionId) return null;
+  const messages = boundedMessages(item.messages);
+  if (!messages.length) return null;
+  let sourcePoint = messages.length;
+  try {
+    sourcePoint = normalizeSourcePoint(item.sourcePoint, messages.length);
+  } catch {
+    sourcePoint = messages.length;
+  }
+  return {
+    id: typeof item.id === "string" ? item.id : randomUUID(),
+    backend: item.backend,
+    sessionId: item.sessionId,
+    sessionKey: keyOf(item.backend, item.sessionId),
+    title: String(item.title || "Checkpoint").slice(0, 180),
+    project: String(item.project || "").slice(0, 1000),
+    projectId: item.projectId ? String(item.projectId).slice(0, 160) : null,
+    sourcePoint,
+    messages,
+    files: boundedFiles(item.files),
+    createdAt: Number.isFinite(item.createdAt) ? item.createdAt : Date.now()
+  };
+}
+
 function sanitizeState(raw) {
   const state = defaultState();
   if (!raw || raw.version !== 1) return state;
@@ -87,7 +123,9 @@ function sanitizeState(raw) {
     }));
   state.budgets = raw.budgets && typeof raw.budgets === "object" ? raw.budgets : {};
   state.ownership = raw.ownership && typeof raw.ownership === "object" ? raw.ownership : {};
-  state.checkpoints = Array.isArray(raw.checkpoints) ? raw.checkpoints.slice(-MAX_CHECKPOINTS) : [];
+  state.checkpoints = (Array.isArray(raw.checkpoints) ? raw.checkpoints.slice(-MAX_CHECKPOINTS) : [])
+    .map(sanitizeCheckpoint)
+    .filter(Boolean);
   state.events = Array.isArray(raw.events) ? raw.events.slice(-MAX_EVENTS) : [];
   return state;
 }
@@ -308,7 +346,7 @@ export function createSessionControl({ homeDir, inspectSession, dispatchQueued, 
           title: String(payload.title || "Checkpoint").slice(0, 180),
           project: String(payload.project || "").slice(0, 1000),
           projectId: payload.projectId ? String(payload.projectId).slice(0, 160) : null,
-          sourcePoint: Number(payload.sourcePoint || messages.length),
+          sourcePoint: normalizeSourcePoint(payload.sourcePoint, messages.length),
           messages,
           files: boundedFiles(payload.files),
           createdAt: Date.now()

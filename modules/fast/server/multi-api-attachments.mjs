@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, mkdir, readFile, rename, rm, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readHandle, withOpenFile } from "./safe-file.mjs";
@@ -63,10 +63,21 @@ export function createMultiApiAttachmentStore({
       createdAt
     };
     const target = paths(id, extension);
+    const temporaryImage = join(directory, `.${id}${extension}.${process.pid}.${randomUUID()}.tmp`);
+    const temporaryMetadata = join(directory, `.${id}.json.${process.pid}.${randomUUID()}.tmp`);
 
-    await writeFile(target.image, buffer, { mode: 0o600 });
+    try {
+      await writeFile(temporaryImage, buffer, { mode: 0o600, flag: "wx" });
+      await rename(temporaryImage, target.image);
+      await writeFile(temporaryMetadata, JSON.stringify(record), { mode: 0o600, flag: "wx" });
+      await rename(temporaryMetadata, target.metadata);
+    } catch (error) {
+      await rm(temporaryImage, { force: true }).catch(() => {});
+      await rm(temporaryMetadata, { force: true }).catch(() => {});
+      await rm(target.image, { force: true }).catch(() => {});
+      throw error;
+    }
     await chmod(target.image, 0o600).catch(() => {});
-    await writeFile(target.metadata, JSON.stringify(record), { mode: 0o600 });
     await chmod(target.metadata, 0o600).catch(() => {});
 
     return {
@@ -110,15 +121,9 @@ export function createMultiApiAttachmentStore({
 
   async function remove(idValue) {
     const id = assertId(idValue);
-    let record = null;
-    try {
-      record = JSON.parse(await readFile(join(directory, `${id}.json`), "utf8"));
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+    for (const extension of ALLOWED_IMAGE_TYPES.values()) {
+      await rm(join(directory, `${id}${extension}`), { force: true });
     }
-
-    const extension = ALLOWED_IMAGE_TYPES.get(record?.mime);
-    if (extension) await rm(join(directory, `${id}${extension}`), { force: true });
     await rm(join(directory, `${id}.json`), { force: true });
     return { ok: true };
   }
@@ -127,17 +132,70 @@ export function createMultiApiAttachmentStore({
     await ensureDirectory();
     const { readdir } = await import("node:fs/promises");
     const entries = await readdir(directory, { withFileTypes: true });
+    const files = new Set(entries.filter(entry => entry.isFile()).map(entry => entry.name));
     const now = Date.now();
+    const incompleteGraceMs = Math.min(5 * 60 * 1000, maxAgeMs);
+    const valid = new Map();
+
+    async function ageOf(name) {
+      try {
+        return now - (await stat(join(directory, name))).mtimeMs;
+      } catch {
+        return -1;
+      }
+    }
 
     for (const entry of entries) {
       if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const id = entry.name.slice(0, -5);
-      if (!ID_PATTERN.test(id)) continue;
+      const id = entry.name.slice(0, 36);
+      if (!ID_PATTERN.test(id) || entry.name !== `${id}.json`) continue;
+
+      let record = null;
       try {
-        const record = JSON.parse(await readFile(join(directory, entry.name), "utf8"));
-        if (now - Number(record?.createdAt || 0) <= maxAgeMs) continue;
-        await remove(id);
+        record = JSON.parse(await readFile(join(directory, entry.name), "utf8"));
       } catch {
+        record = null;
+      }
+      const expectedExtension = ALLOWED_IMAGE_TYPES.get(record?.mime);
+      const wellFormed = record?.id === id && expectedExtension && record.extension === expectedExtension;
+      if (!wellFormed) {
+        if (await ageOf(entry.name) >= incompleteGraceMs) {
+          await rm(join(directory, entry.name), { force: true }).catch(() => {});
+        }
+        continue;
+      }
+      if (now - Number(record.createdAt || 0) > maxAgeMs) {
+        await remove(id).catch(() => {});
+        continue;
+      }
+      valid.set(id, { ...record, extension: expectedExtension, metadataName: entry.name });
+    }
+
+    for (const [id, record] of [...valid]) {
+      const imageName = `${id}${record.extension}`;
+      if (!files.has(imageName) && await ageOf(record.metadataName) >= incompleteGraceMs) {
+        await remove(id).catch(() => {});
+        valid.delete(id);
+      }
+    }
+
+    for (const entry of entries) {
+      if (!entry.isFile()) continue;
+      const id = entry.name.slice(0, 36);
+      if (!ID_PATTERN.test(id)) continue;
+      if (entry.name.endsWith(".json")) continue;
+      const extension = entry.name.slice(36);
+      const record = valid.get(id);
+      if (record && entry.name === `${id}${record.extension}`) continue;
+      if (![...ALLOWED_IMAGE_TYPES.values()].includes(extension)) continue;
+      if (await ageOf(entry.name) >= incompleteGraceMs) {
+        await rm(join(directory, entry.name), { force: true }).catch(() => {});
+      }
+    }
+
+    for (const entry of entries) {
+      if (!entry.isFile() || !entry.name.endsWith(".tmp")) continue;
+      if (await ageOf(entry.name) >= incompleteGraceMs) {
         await rm(join(directory, entry.name), { force: true }).catch(() => {});
       }
     }
