@@ -94,7 +94,7 @@ import { createAgentRunService } from "./server/agent-run-service.mjs";
 import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
 import { HOME_CHAT_SEND_PATH, claimSend, prepareDelegatedSend } from "./server/home-chat-send.mjs";
 import { HOME_CHAT_INTERRUPT_PATH, interruptDelegatedTurn } from "./server/home-chat-interrupt.mjs";
-import { HOME_CHAT_DECLINE_PATH, projectPendingApprovals, declineDelegatedApproval } from "./server/home-chat-approval.mjs";
+import { HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH, projectPendingApprovals, declineDelegatedApproval, acceptDelegatedApproval } from "./server/home-chat-approval.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -3512,10 +3512,12 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if ([HOME_CHAT_READ_PATH, HOME_CHAT_SEND_PATH, HOME_CHAT_INTERRUPT_PATH, HOME_CHAT_DECLINE_PATH].includes(url.pathname)) {
+    if ([HOME_CHAT_READ_PATH, HOME_CHAT_SEND_PATH, HOME_CHAT_INTERRUPT_PATH, HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH].includes(url.pathname)) {
       const sending = url.pathname === HOME_CHAT_SEND_PATH;
       const interrupting = url.pathname === HOME_CHAT_INTERRUPT_PATH;
       const declining = url.pathname === HOME_CHAT_DECLINE_PATH;
+      const accepting = url.pathname === HOME_CHAT_ACCEPT_PATH;
+      if (accepting && (process.env.DEVMOTER_HOME_FAST_ACCEPT !== "1" || process.env.DEVMOTER_HOME_FAST_DECLINE !== "1")) { json(res, 404, { error: "not-found" }); return; }
       if (declining && process.env.DEVMOTER_HOME_FAST_DECLINE !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (interrupting && process.env.DEVMOTER_HOME_FAST_INTERRUPT !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (sending && process.env.DEVMOTER_HOME_FAST_SEND !== "1") { json(res, 404, { error: "not-found" }); return; }
@@ -3536,6 +3538,21 @@ const server = http.createServer(async (req, res) => {
       let payload;
       try { payload = await readJson(req, sending ? 128 * 1024 : 4096); }
       catch { json(res, 400, { error: "invalid-request" }); return; }
+      if (accepting) {
+        const reply = await acceptDelegatedApproval(payload, {
+          authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatAccept(ticket, threadId, turnId, approvalId)) === owner,
+          requests: codex.serverRequests,
+          safety, redact: redactText,
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          accept: (id, decision) => codex.respondApproval(id, decision)
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
       if (declining) {
         const reply = await declineDelegatedApproval(payload, {
           authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatDecline(ticket, threadId, turnId, approvalId)) === owner,
@@ -3578,7 +3595,7 @@ const server = http.createServer(async (req, res) => {
       });
       res.setHeader("cache-control", "no-store");
       if (reply.status === 200 && process.env.DEVMOTER_HOME_FAST_DECLINE === "1") {
-        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText, safety);
+        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText, safety, process.env.DEVMOTER_HOME_FAST_ACCEPT === "1");
       }
       json(res, reply.status, reply.body);
       return;
