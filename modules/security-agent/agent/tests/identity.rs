@@ -839,3 +839,106 @@ fn signing_out_with_the_replaced_token_ends_the_session() {
     assert_eq!(e.call("POST", "/v1/auth/logout", Some(&old), "{}", t1 + 500).0, 200);
     assert_eq!(e.call("GET", "/v1/auth/session", Some(&next), "", t1 + 1_000).0, 401);
 }
+
+#[test]
+fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
+    use dsa_core::totp;
+    let e = Env::new("integrated-state");
+    let now = 1_234_567_890_000;
+    let service_device = "fast-1";
+    let service_store = e.dir.join("service-tokens.json");
+    let mut service_tokens = devmoter_security::service_tokens::ServiceTokens::default();
+    let (fast_service_id, fast_service_token) = service_tokens.issue(Principal::new(PrincipalKind::Service, "fast"), now).unwrap();
+    service_tokens.tokens.get_mut(&fast_service_id).unwrap().sign_in = true;
+    service_tokens.save(&service_store).unwrap();
+    server::accept_service_tokens(service_store);
+    let service_call = |method: &str, path: &str, session: Option<&str>, body: &str, at: u64| {
+        let paths = AuthPaths {
+            store: &e.store,
+            defense: &e.defense,
+            audit: None,
+        };
+        let authn = |req: &AuthRequest| identity::handle(&paths, req, at);
+        let req = AuthRequest {
+            method,
+            path,
+            session,
+            body,
+            passive: false,
+            device: session.map(|_| service_device),
+            service: false,
+        };
+        let bearer = format!("Bearer {fast_service_token}");
+        let r = server::route_auth(Some("127.0.0.1"), Some(&bearer), "owner-token", &req, &authn);
+        (r.status, serde_json::from_str::<Value>(&r.body).unwrap())
+    };
+    let service_login = |code: Option<&str>, at: u64| {
+        let mut body = serde_json::json!({ "user": "owner", "password": PW, "device": service_device });
+        if let Some(code) = code {
+            body["code"] = code.into();
+        }
+        service_call("POST", "/v1/auth/login", None, &body.to_string(), at)
+    };
+    let service_status = |path: &str, token: &str, at: u64| {
+        service_call(
+            if path.ends_with("/logout") { "POST" } else { "GET" },
+            path,
+            Some(token),
+            if path.ends_with("/logout") { "{}" } else { "" },
+            at,
+        )
+        .0
+    };
+
+    let home = e.login(PW, now).1["token"].as_str().unwrap().to_string();
+    assert_eq!(service_login(None, now).0, 200);
+    let fast = service_login(None, now + 1).1["token"].as_str().unwrap().to_string();
+    assert_eq!(service_status("/v1/auth/session", &fast, now + 2), 200);
+
+    let enrolled = e.call(
+        "POST",
+        "/v1/auth/mfa/enroll",
+        Some(&home),
+        &serde_json::json!({ "password": PW }).to_string(),
+        now + 10,
+    );
+    assert_eq!(enrolled.0, 200, "{}", enrolled.1);
+    let secret = enrolled.1["secret"].as_str().unwrap();
+    let code = |at: u64| totp::code(&totp::base32_decode(secret).unwrap(), totp::step_at(at));
+    let confirmed = e.call(
+        "POST",
+        "/v1/auth/mfa/confirm",
+        Some(&home),
+        &serde_json::json!({ "code": code(now + 10) }).to_string(),
+        now + 10,
+    );
+    assert_eq!(confirmed.0, 200, "{}", confirmed.1);
+    let home_mfa = confirmed.1["token"].as_str().unwrap().to_string();
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home), "", now + 11).0, 401, "the pre-MFA HOME token is replaced");
+    assert_eq!(service_status("/v1/auth/session", &fast, now + 12), 401, "the service's password-only session is revoked too");
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 13).0, 200);
+
+    assert_eq!(service_login(None, now + 20).1["error"], "mfa-required");
+    let service_mfa = service_login(Some(&code(now + 31_000)), now + 31_000);
+    assert_eq!(service_mfa.0, 200, "{}", service_mfa.1);
+    assert_eq!(service_mfa.1["session"]["mfa"], true);
+    let fast_mfa = service_mfa.1["token"].as_str().unwrap().to_string();
+    assert_eq!(service_status("/v1/auth/session", &fast_mfa, now + 32_000), 200);
+    assert_eq!(service_status("/v1/auth/session", &home_mfa, now + 33_000), 401, "the service cannot inspect HOME's session");
+    assert_eq!(service_status("/v1/auth/logout", &fast_mfa, now + 34_000), 200);
+    assert_eq!(service_status("/v1/auth/session", &fast_mfa, now + 35_000), 401);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 36_000).0, 200, "service logout does not end HOME");
+
+    let off = e.call(
+        "POST",
+        "/v1/auth/mfa/disable",
+        Some(&home_mfa),
+        &serde_json::json!({ "password": PW, "code": code(now + 60_000) }).to_string(),
+        now + 60_000,
+    );
+    assert_eq!(off.0, 200, "{}", off.1);
+    assert_eq!(e.login(PW, now + 61_000).0, 200, "password sign-in is allowed again after MFA is disabled");
+    let revoked = e.call("POST", "/v1/auth/revoke", Some(&home_mfa), r#"{"all":true}"#, now + 62_000);
+    assert_eq!(revoked.0, 200);
+    assert_eq!(e.call("GET", "/v1/auth/session", Some(&home_mfa), "", now + 63_000).0, 401, "explicit revocation is immediate");
+}
