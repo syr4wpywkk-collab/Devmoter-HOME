@@ -8,7 +8,7 @@ export interface CreateAppInput {
   requirements: string;
   platforms: OutputTarget[];
   mode: GenerationMode | "auto";
-  database: "auto" | "none" | "sqlite";
+  database: "auto" | "none" | "sqlite" | "postgresql" | "duckdb" | "valkey";
   allowedOrigins: string[];
   allowPrivateNetwork: boolean;
   enhancements: string[];
@@ -53,7 +53,7 @@ export function parseCreateAppInput(body: unknown): CreateAppInput {
   const mode = (b.mode ?? "auto") as GenerationMode | "auto";
   if (mode !== "auto" && !GENERATION_MODES.includes(mode)) issues.push("mode: 未知の生成モード");
   const database = (b.database ?? "auto") as CreateAppInput["database"];
-  if (!["auto", "none", "sqlite"].includes(database)) issues.push("database: auto / none / sqlite のいずれか");
+  if (!["auto", "none", "sqlite", "postgresql", "duckdb", "valkey"].includes(database)) issues.push("database: auto / none / sqlite / postgresql / duckdb / valkey のいずれか");
   const allowedOrigins: string[] = [];
   for (const raw of Array.isArray(b.allowedOrigins) ? b.allowedOrigins : []) {
     const u = typeof raw === "string" ? parseOrigin(raw.trim()) : null;

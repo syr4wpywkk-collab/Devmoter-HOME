@@ -248,7 +248,16 @@ carried a duplicated `modules/fast/math-engine/` source/fixture tree; that
 duplicate (and the duplicated `modules/fast/base/` tree) was removed by the
 storage cleanup for #248, leaving `modules/math-engine` and `modules/base`
 as the only canonical sources. The vendored `calc-wasm` build artifact above
-remains a build copy, regenerated from the canonical tree.
+remains a build copy.
+
+Verification in #271 identified artifact drift: FAST's compiled artifact exposes
+the old constructor/getValue surface but lacks canonical `WasmWorkbook.empty()`,
+`getCalculatedValue()`, `setEvaluationTimeoutMs()` and `setMaxEvalSteps()`.
+FAST's adapter probes the artifact and fails closed for workbook shapes the old
+artifact cannot represent. A complete fix requires rebuilding the WASM artifact
+from the canonical tree (see `modules/fast/vendor/calc-wasm/NOTICE.md`) and
+refreshing FAST's generated bundle; until then the runtime must be reported as
+the legacy path, not as completed canonical Math Engine integration.
 
 ### DevAgent
 

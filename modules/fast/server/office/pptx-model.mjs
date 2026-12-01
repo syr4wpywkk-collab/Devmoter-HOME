@@ -17,6 +17,7 @@ import {
   renderExtDeck,
   zipInternal,
 } from "./pptx-engine.mjs";
+import { assertOoxmlWithinLimits } from "./canonical-ooxml.mjs";
 
 export const PPTX_LIMITS = Object.freeze({
   slides: 200,
@@ -49,7 +50,9 @@ const textOk = (value, limit = PPTX_LIMITS.textBytes) =>
 export async function parseDeck(bytes) {
   let outline;
   try {
-    outline = await readOutline(new Uint8Array(bytes));
+    const data = new Uint8Array(bytes);
+    await assertOoxmlWithinLimits(data);
+    outline = await readOutline(data);
   } catch {
     throw fail("PPTXファイルを読み込めません。");
   }
