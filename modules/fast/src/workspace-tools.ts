@@ -22,6 +22,7 @@ type GitStatus = {
 
 type GitFile = {
   path: string;
+  originalPath?: string | null;
   status: string[];
   additions: number | null;
   deletions: number | null;
@@ -40,9 +41,11 @@ type GitFiles = {
 type GitDiff = {
   isGit: boolean;
   path: string | null;
+  originalPath?: string | null;
   diff: string;
   truncated: boolean;
   scope: string;
+  binary?: boolean;
   status?: string[];
 };
 
@@ -352,6 +355,19 @@ export function mountWorkspaceTools() {
     return row;
   }
 
+  function displayPath(file: GitFile) {
+    return file.originalPath ? file.originalPath + " → " + file.path : file.path;
+  }
+
+  function fileMetaKey(file: GitFile) {
+    if (file.binary) return "workspaceTools.fileMeta.binary";
+    if (file.status.includes("renamed")) return "workspaceTools.fileMeta.renamed";
+    if (file.status.includes("deleted")) return "workspaceTools.fileMeta.deleted";
+    if (file.status.includes("untracked")) return "workspaceTools.fileMeta.untracked";
+    if (file.status.includes("added")) return "workspaceTools.fileMeta.added";
+    return "workspaceTools.fileMeta.changed";
+  }
+
   function renderList() {
     body.replaceChildren();
     renderStatus(body);
@@ -378,19 +394,16 @@ export function mountWorkspaceTools() {
       const copy = document.createElement("span");
       copy.className = "pocket-git-file-copy";
       const name = document.createElement("strong");
-      name.textContent = file.path;
+      name.textContent = displayPath(file);
       const meta = document.createElement("small");
-      const counts = file.additions === null || file.deletions === null
+      const counts = file.additions === null || file.deletions === null || file.additions + file.deletions === 0
         ? ""
         : "+" + file.additions + " −" + file.deletions;
-      const fallbackMeta = file.binary
-        ? "workspaceTools.fileMeta.binary"
-        : file.status.includes("untracked") ? "workspaceTools.fileMeta.untracked" : "workspaceTools.fileMeta.changed";
-      meta.textContent = counts || t(fallbackMeta);
+      meta.textContent = counts || t(fileMetaKey(file));
       copy.append(name, meta);
       const badges = document.createElement("span");
       badges.className = "pocket-git-file-badges";
-      for (const value of file.status) badges.appendChild(badge(value));
+      for (const value of file.status) badges.appendChild(badge(value, t(`workspaceTools.badge.${value}`)));
       button.append(copy, badges);
       button.addEventListener("click", () => void openDiff(file));
       list.appendChild(button);
@@ -432,7 +445,7 @@ export function mountWorkspaceTools() {
     back.addEventListener("click", renderList);
 
     const title = document.createElement("strong");
-    title.textContent = selected.path;
+    title.textContent = displayPath(selected);
 
     const mode = document.createElement("div");
     mode.className = "pocket-diff-mode";
@@ -485,18 +498,23 @@ export function mountWorkspaceTools() {
     fileDetails.className = "pocket-diff-file";
     fileDetails.open = true;
     const fileSummary = document.createElement("summary");
-    fileSummary.textContent = t("workspaceTools.collapseExpandFile", { path: selected.path });
+    fileSummary.textContent = t("workspaceTools.collapseExpandFile", { path: displayPath(selected) });
     fileDetails.appendChild(fileSummary);
 
     const viewer = document.createElement("div");
     viewer.className = "pocket-diff-viewer " + (wrap ? "wrap" : "nowrap");
     const hunks = parseUnifiedDiff(currentDiff.diff);
-    if (!hunks.length) {
+    const hasPatchHunks = hunks.some(hunk => hunk.header.startsWith("@@"));
+    if (!hasPatchHunks) {
+      const binary = currentDiff.binary ?? selected.binary;
       const empty = document.createElement("div");
       empty.className = "pocket-git-empty";
-      empty.textContent = selected.binary ? t("workspaceTools.binaryChanged") : t("workspaceTools.noTextDiff");
+      empty.textContent = binary
+        ? t("workspaceTools.binaryChanged")
+        : selected.status.includes("renamed") ? t("workspaceTools.renameOnly") : t("workspaceTools.noTextDiff");
       viewer.appendChild(empty);
-    } else {
+    }
+    if (hunks.length) {
       const useSplit = view === "split" && !window.matchMedia("(max-width: 899px)").matches;
       for (const hunk of hunks) viewer.appendChild(useSplit ? splitHunk(hunk) : unifiedHunk(hunk));
     }

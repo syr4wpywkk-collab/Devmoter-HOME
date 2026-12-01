@@ -109,7 +109,7 @@ test("task-first navigator has no fake execution, server state or permission han
   // while overlay panels/drawers clear the floating top-left menu button.
   assert.ok(!moduleCode.includes("<header"), "no header markup rendered in unified workspace nav");
   assert.ok(!moduleCode.includes("dm-task-first-header"), "header class removed from unified workspace nav");
-  assert.ok(css.includes(":is(.cx-app, .ocx-app, .api-app, .ix-app, .qx-app)"));
+  assert.ok(css.includes(":is(.cx-app, .ocx-app, .api-app, .ix-app, .qx-app, .dv-app)"));
   assert.ok(css.includes("top: var(--dm-viewport-offset-top, 0px);"));
   assert.ok(css.includes("height: var(--dm-viewport-height, 100dvh);"));
   assert.ok(!css.includes("--dw-bottom-height"), "no bottom tab bar reserves space");

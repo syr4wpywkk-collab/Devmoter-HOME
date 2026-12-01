@@ -10,7 +10,7 @@ body.devin-mode { padding: 0; overflow: hidden; background: var(--canvas-base); 
   --dv-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
   --dv-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
   position: fixed;
-  inset: 0;
+  inset: var(--dm-viewport-offset-top, 0px) 0 0 0;
   z-index: 20;
   height: var(--dm-viewport-height, 100dvh);
   max-height: var(--dm-viewport-height, 100dvh);

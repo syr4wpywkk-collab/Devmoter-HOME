@@ -9,10 +9,13 @@ struct CodeTextView: UIViewRepresentable {
     @Binding var text: String
     let language: String
     let editable: Bool
+    @Environment(\.sizeCategory) private var sizeCategory
 
     func makeUIView(context: Context) -> UITextView {
         let view = UITextView(usingTextLayoutManager: true)
         view.font = Syntax.font
+        view.adjustsFontForContentSizeCategory = true
+        view.accessibilityLabel = editable ? "コード編集" : "コード表示"
         view.autocorrectionType = .no
         view.autocapitalizationType = .none
         view.spellCheckingType = .no
@@ -39,7 +42,12 @@ struct CodeTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        _ = sizeCategory
         context.coordinator.parent = self
+        if view.font?.pointSize != Syntax.font.pointSize {
+            view.font = Syntax.font
+            context.coordinator.highlight(view)
+        }
         if view.isEditable != editable {
             view.isEditable = editable
             view.inputAccessoryView = editable ? context.coordinator.bar : nil
@@ -91,7 +99,9 @@ struct CodeTextView: UIViewRepresentable {
 }
 
 enum Syntax {
-    static let font = UIFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+    static var font: UIFont {
+        UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont.monospacedSystemFont(ofSize: 14, weight: .regular))
+    }
     private static let keywords = ["func", "let", "var", "if", "else", "for", "while", "return", "import", "struct", "class", "enum",
                                    "case", "switch", "guard", "const", "function", "async", "await", "export", "from", "def",
                                    "true", "false", "nil", "null", "undefined", "try", "catch", "throw", "new", "self", "this",
