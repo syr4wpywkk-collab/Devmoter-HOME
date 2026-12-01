@@ -1,6 +1,7 @@
 import { randomBytes } from "node:crypto";
 
 export const HOME_CHAT_DECLINE_PATH = "/v1/home/chat/decline";
+export const HOME_CHAT_ACCEPT_PATH = "/v1/home/chat/accept";
 const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const DIGEST = /^[0-9a-f]{64}$/;
 const TICKET = /^dsachat_[0-9a-f]{64}$/;
@@ -12,12 +13,13 @@ const identities = new WeakMap();
 const inspected = new WeakSet();
 
 function instanceId(request) {
-  let id = identities.get(request);
-  if (!id) {
-    id = randomBytes(32).toString("hex");
-    identities.set(request, id);
+  const fingerprint = JSON.stringify([request.id, request.method, request.params]);
+  let instance = identities.get(request);
+  if (!instance || instance.fingerprint !== fingerprint) {
+    instance = { id: randomBytes(32).toString("hex"), fingerprint };
+    identities.set(request, instance);
   }
-  return id;
+  return instance.id;
 }
 function matches(request, threadId, turnId) {
   return request && typeof request === "object" &&
@@ -53,7 +55,26 @@ export function inspectApprovalSafety(request, safety) {
     return scan.dangerous ? "high-risk" : "review-required";
   } catch { return "unavailable"; }
 }
-export function projectPendingApprovals(requests, threadId, turnId, redact, safety) {
+/** The HOME accept path is intentionally limited to fully displayable ordinary
+ * command requests. Complex permission amendments, file changes, redacted or
+ * truncated reviews must still use the existing FAST interface. */
+export function fullCommandReview(request, redact) {
+  if (request?.method !== "item/commandExecution/requestApproval") return null;
+  const p = request.params;
+  if (!p || typeof p !== "object" || Array.isArray(p)) return null;
+  const allowed = new Set(["threadId", "turnId", "itemId", "command", "cwd", "reason", "availableDecisions"]);
+  if (Object.keys(p).some(key => !allowed.has(key) && p[key] !== null && p[key] !== undefined)) return null;
+  if (!ID.test(p.threadId ?? "") || !ID.test(p.turnId ?? "") || !ID.test(p.itemId ?? "")) return null;
+  if (p.availableDecisions != null && (!Array.isArray(p.availableDecisions) || !p.availableDecisions.includes("accept"))) return null;
+  if (typeof p.command !== "string" || !p.command.trim() || typeof p.cwd !== "string" || !p.cwd.startsWith("/")) return null;
+  if (p.reason != null && typeof p.reason !== "string") return null;
+  const review = { command: p.command, cwd: p.cwd, reason: p.reason ?? "", itemId: p.itemId };
+  for (const value of Object.values(review)) {
+    if (value.length > 2048 || /[\u0000-\u0008\u000b-\u001f\u007f]/.test(value) || redact(value) !== value) return null;
+  }
+  return review;
+}
+export function projectPendingApprovals(requests, threadId, turnId, redact, safety, allowAccept = false) {
   if (!(requests instanceof Map) || !ID.test(threadId) || typeof turnId !== "string" || !ID.test(turnId)) return [];
   const result = [];
   for (const request of requests.values()) {
@@ -62,20 +83,25 @@ export function projectPendingApprovals(requests, threadId, turnId, redact, safe
     const command = typeof request.params.command === "string" ? request.params.command : "";
     const reason = typeof request.params.reason === "string" ? request.params.reason : "";
     const description = redact(kind === "command" ? command || reason : reason);
-    result.push({ approvalId: instanceId(request), turnId, kind, description: String(description || "").slice(0, 2048), safety: inspectApprovalSafety(request, safety) });
+    const state = inspectApprovalSafety(request, safety);
+    const review = allowAccept && state === "review-required" ? fullCommandReview(request, redact) : null;
+    result.push({ approvalId: instanceId(request), turnId, kind, description: String(description || "").slice(0, 2048), safety: state, ...(review ? { review } : {}) });
     if (result.length >= 10) break;
   }
   return result;
 }
-export function parseDecline(value) {
+function parseDecision(value, action) {
   if (!value || typeof value !== "object" || Array.isArray(value) || Object.keys(value).length !== 7 ||
-      value.version !== 1 || value.backend !== "codex" || value.action !== "decline-approval" ||
+      value.version !== 1 || value.backend !== "codex" || value.action !== action ||
       typeof value.threadId !== "string" || !ID.test(value.threadId) ||
       typeof value.turnId !== "string" || !ID.test(value.turnId) ||
       typeof value.approvalId !== "string" || !DIGEST.test(value.approvalId) ||
       typeof value.ticket !== "string" || !TICKET.test(value.ticket)) return null;
   return { threadId: value.threadId, turnId: value.turnId, approvalId: value.approvalId, ticket: value.ticket };
 }
+export const parseDecline = value => parseDecision(value, "decline-approval");
+export const parseAccept = value => parseDecision(value, "accept-approval");
+
 /** Resolve the original pending object immediately before the synchronous response.
  * A reused RPC id or restarted backend cannot match an old approval instance.
  * Deliberately no accept / acceptForSession path.
@@ -88,10 +114,34 @@ export async function declineDelegatedApproval(payload, { authorize, requests, d
   try {
     if (!await authorize(input)) return fail(403, "delegation-denied");
     for (const [key, request] of requests.entries()) {
-      if (!matches(request, input.threadId, input.turnId) || identities.get(request) !== input.approvalId) continue;
+      if (!matches(request, input.threadId, input.turnId) || instanceId(request) !== input.approvalId) continue;
       if (requests.get(key) !== request || String(request.id) !== String(key)) return fail(409, "approval-stale");
       dispatched = true;
       decline(request.id, "decline");
+      return { status: 200, body: { version: 1, backend: "codex", accepted: true, threadId: input.threadId, turnId: input.turnId, approvalId: input.approvalId } };
+    }
+    return fail(409, "approval-stale");
+  } catch { return fail(503, "approval-unavailable", dispatched ? "unknown" : "not-dispatched"); }
+}
+
+/** A human can approve one ordinary, completely reviewed command. Re-evaluate
+ * the original request after asynchronous policy checks and before responding. */
+export async function acceptDelegatedApproval(payload, { authorize, requests, checkExecution, safety, redact, accept }) {
+  const input = parseAccept(payload);
+  const fail = (status, error, outcome = "not-dispatched") => ({ status, body: { error, outcome } });
+  if (!input) return fail(400, "invalid-request");
+  let dispatched = false;
+  try {
+    if (!await authorize(input)) return fail(403, "delegation-denied");
+    for (const [key, request] of requests.entries()) {
+      if (!matches(request, input.threadId, input.turnId) || instanceId(request) !== input.approvalId) continue;
+      if (!fullCommandReview(request, redact) || inspectApprovalSafety(request, safety) !== "review-required") return fail(403, "manual-fast-review-required");
+      await checkExecution();
+      if (requests.get(key) !== request || String(request.id) !== String(key) ||
+          !matches(request, input.threadId, input.turnId) || instanceId(request) !== input.approvalId ||
+          !fullCommandReview(request, redact) || inspectApprovalSafety(request, safety) !== "review-required") return fail(409, "approval-stale-or-blocked");
+      dispatched = true;
+      accept(request.id, "accept");
       return { status: 200, body: { version: 1, backend: "codex", accepted: true, threadId: input.threadId, turnId: input.turnId, approvalId: input.approvalId } };
     }
     return fail(409, "approval-stale");
