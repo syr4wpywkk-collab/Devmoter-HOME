@@ -6,7 +6,6 @@ import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
-import { StartGuide } from "../features/launcher/StartGuide.tsx";
 import { localModuleLink } from "../hooks/route.ts";
 import type { Connection } from "../hooks/useOverview.ts";
 
@@ -50,7 +49,6 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
       </div>
       {module.id === "fast" ? <><p><a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a></p><FastWorkspace /></> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
-      <StartGuide module={module} />
     </section>
   );
 }
