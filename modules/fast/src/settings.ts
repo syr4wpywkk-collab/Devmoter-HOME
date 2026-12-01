@@ -203,13 +203,13 @@ export function mountSettingsPanel() {
   const root = document.createElement("div");
   root.className = "devmoter-settings-root";
   root.innerHTML = `
-    <button class="devmoter-settings-trigger" type="button" aria-label="${escapeHtml(t("settings.openAria"))}">${ICONS.settings}</button>
-    <div class="devmoter-settings-modal hidden" role="dialog" aria-modal="true" aria-label="${escapeHtml(t("settings.dialogAria"))}">
+    <button class="devmoter-settings-trigger" type="button" aria-label="${escapeHtml(t("settings.openAria"))}" aria-haspopup="dialog" aria-expanded="false" aria-controls="devmoterSettingsModal">${ICONS.settings}</button>
+    <div id="devmoterSettingsModal" class="devmoter-settings-modal hidden" role="dialog" aria-modal="true" aria-labelledby="devmoterSettingsTitle">
       <section class="devmoter-settings-sheet">
         <header class="devmoter-settings-head">
           <button class="devmoter-settings-back hidden" type="button" aria-label="${escapeHtml(t("settings.backAria"))}">‹</button>
           <div>
-            <strong data-settings-title>${escapeHtml(t("settings.title"))}</strong>
+            <strong id="devmoterSettingsTitle" data-settings-title>${escapeHtml(t("settings.title"))}</strong>
             <small data-settings-subtitle>${escapeHtml(t("settings.subtitleDefault"))}</small>
           </div>
           <button class="devmoter-settings-close" type="button" aria-label="${escapeHtml(t("common.close"))}">×</button>
@@ -244,12 +244,47 @@ export function mountSettingsPanel() {
   let pendingPairingToken = "";
   let pairingExpiryTimer: number | undefined;
   let githubLink: Json | null = null;
+  let settingsReturnFocus: HTMLElement | null = null;
+
+  function isVisibleFocusTarget(target: HTMLElement | null): target is HTMLElement {
+    return Boolean(target?.isConnected && !target.closest('.hidden, [hidden], [inert], [aria-hidden="true"]') && target.getClientRects().length);
+  }
+
+  function focusableControls() {
+    return Array.from(modal.querySelectorAll<HTMLElement>(
+      'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+    )).filter(isVisibleFocusTarget);
+  }
+
+  function focusSettingsStart() {
+    if (page === "root") {
+      const first = scroll.querySelector<HTMLElement>('button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href]');
+      if (isVisibleFocusTarget(first)) {
+        first.focus({ preventScroll: true });
+        return;
+      }
+    }
+    const target = page === "root" ? closeButton : backButton;
+    target.focus({ preventScroll: true });
+  }
+
+  function focusAction(action: string) {
+    const target = Array.from(scroll.querySelectorAll<HTMLElement>("[data-action]")).find(element => element.dataset.action === action);
+    if (target && isVisibleFocusTarget(target)) target.focus({ preventScroll: true });
+  }
+
+  function restoreSettingsFocus() {
+    if (isVisibleFocusTarget(settingsReturnFocus)) settingsReturnFocus.focus({ preventScroll: true });
+    else if (isVisibleFocusTarget(trigger)) trigger.focus({ preventScroll: true });
+  }
 
   function toast(message: string) {
     let node = root.querySelector<HTMLDivElement>(".devmoter-settings-toast");
     if (!node) {
       node = document.createElement("div");
       node.className = "devmoter-settings-toast";
+      node.setAttribute("role", "status");
+      node.setAttribute("aria-live", "polite");
       root.appendChild(node);
     }
     node.textContent = message;
@@ -263,6 +298,7 @@ export function mountSettingsPanel() {
     badge?: string;
     danger?: boolean;
     disabled?: boolean;
+    selected?: boolean;
     /** Leaves the app (new tab): trailing external icon instead of the chevron. */
     external?: string;
   } = {}) {
@@ -280,6 +316,7 @@ export function mountSettingsPanel() {
         data-kind="${kind}"
         ${options.action ? `data-action="${escapeHtml(options.action)}"` : ""}
         ${options.disabled ? "disabled" : ""}
+        ${options.selected ? 'aria-current="true"' : ""}
         ${options.external ? `aria-label="${escapeHtml(t("settings.externalAria", { label, target: options.external }))}"` : ""}
       >
         ${rowIcon(icon)}
@@ -309,6 +346,7 @@ export function mountSettingsPanel() {
     page = next;
     scroll.scrollTop = 0;
     void renderPage();
+    if (!modal.classList.contains("hidden")) window.setTimeout(focusSettingsStart, 0);
   }
 
   function setHeader(titleText: string, subtitleText = t("settings.subtitleDefault")) {
@@ -395,13 +433,13 @@ export function mountSettingsPanel() {
     const density = localStorage.getItem(DENSITY_KEY) || "comfortable";
     scroll.innerHTML = `
       ${section(t("settings.appearance.themeSection"),
-        row("system", t("settings.theme.system"), { action: "theme:system", value: theme === "system" ? t("settings.selected") : "" }) +
-        row("light", t("settings.theme.light"), { action: "theme:light", value: theme === "light" ? t("settings.selected") : "" }) +
-        row("dark", t("settings.theme.dark"), { action: "theme:dark", value: theme === "dark" ? t("settings.selected") : "" })
+        row("system", t("settings.theme.system"), { action: "theme:system", value: theme === "system" ? t("settings.selected") : "", selected: theme === "system" }) +
+        row("light", t("settings.theme.light"), { action: "theme:light", value: theme === "light" ? t("settings.selected") : "", selected: theme === "light" }) +
+        row("dark", t("settings.theme.dark"), { action: "theme:dark", value: theme === "dark" ? t("settings.selected") : "", selected: theme === "dark" })
       )}
       ${section(t("settings.appearance.densitySection"),
-        row("density-comfortable", t("settings.density.comfortable"), { action: "density:comfortable", value: density === "comfortable" ? t("settings.selected") : t("settings.density.comfortableHint") }) +
-        row("density-compact", t("settings.density.compact"), { action: "density:compact", value: density === "compact" ? t("settings.selected") : t("settings.density.compactHint") })
+        row("density-comfortable", t("settings.density.comfortable"), { action: "density:comfortable", value: density === "comfortable" ? t("settings.selected") : t("settings.density.comfortableHint"), selected: density === "comfortable" }) +
+        row("density-compact", t("settings.density.compact"), { action: "density:compact", value: density === "compact" ? t("settings.selected") : t("settings.density.compactHint"), selected: density === "compact" })
       )}
       <div class="devmoter-settings-note">
         ${escapeHtml(t("settings.appearance.note"))}
@@ -599,7 +637,7 @@ export function mountSettingsPanel() {
         <div class="devmoter-settings-card devmoter-settings-form-card">
           ${canIssuePairing ? `<button type="button" data-action="device:create-code">${escapeHtml(t("settings.devices.createCode"))}</button>` : ""}
           ${pairingCodeCard}
-          <input data-pair-code type="password" inputmode="text" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(pendingPairingToken)}" placeholder="${escapeHtml(t("settings.devices.pairPlaceholder"))}" />
+          <input data-pair-code type="password" inputmode="text" maxlength="1024" autocomplete="off" autocapitalize="none" spellcheck="false" value="${escapeHtml(pendingPairingToken)}" placeholder="${escapeHtml(t("settings.devices.pairPlaceholder"))}" aria-label="${escapeHtml(t("settings.devices.pairPlaceholder"))}" />
           <button type="button" data-action="device:claim">${escapeHtml(t("settings.devices.pairButton"))}</button>
         </div>
       </section>
@@ -993,10 +1031,10 @@ export function mountSettingsPanel() {
     const lang = getLanguage();
     scroll.innerHTML = `
       ${section(t("settings.appearance.languageSection"),
-        row("language", t("language.ja"), { action: "lang:ja", value: lang === "ja" ? t("settings.selected") : "" }) +
-        row("language", t("language.en"), { action: "lang:en", value: lang === "en" ? t("settings.selected") : "" }) +
-        row("language", t("language.zh-Hans"), { action: "lang:zh-Hans", value: lang === "zh-Hans" ? t("settings.selected") : "" }) +
-        row("language", t("language.zh-Hant"), { action: "lang:zh-Hant", value: lang === "zh-Hant" ? t("settings.selected") : "" })
+        row("language", t("language.ja"), { action: "lang:ja", value: lang === "ja" ? t("settings.selected") : "", selected: lang === "ja" }) +
+        row("language", t("language.en"), { action: "lang:en", value: lang === "en" ? t("settings.selected") : "", selected: lang === "en" }) +
+        row("language", t("language.zh-Hans"), { action: "lang:zh-Hans", value: lang === "zh-Hans" ? t("settings.selected") : "", selected: lang === "zh-Hans" }) +
+        row("language", t("language.zh-Hant"), { action: "lang:zh-Hant", value: lang === "zh-Hant" ? t("settings.selected") : "", selected: lang === "zh-Hant" })
       )}
       <div class="devmoter-settings-note">
         ${escapeHtml(t("settings.appearance.languageNote"))}
@@ -1053,6 +1091,7 @@ export function mountSettingsPanel() {
 
   function close() {
     const wasOpen = !modal.classList.contains("hidden");
+    const restoreFocus = wasOpen && modal.contains(document.activeElement);
     issuedPairing = null;
     pendingPairingToken = "";
     window.clearTimeout(pairingExpiryTimer);
@@ -1060,9 +1099,12 @@ export function mountSettingsPanel() {
     const secretInput = scroll.querySelector<HTMLInputElement>("[data-pair-code]");
     if (secretInput) secretInput.value = "";
     modal.classList.add("hidden");
+    trigger.setAttribute("aria-expanded", "false");
     document.body.classList.remove("devmoter-settings-open");
     page = "root";
     if (wasOpen) window.dispatchEvent(new CustomEvent("devmoter:settings-closed"));
+    if (restoreFocus) restoreSettingsFocus();
+    settingsReturnFocus = null;
   }
 
   const clickFirst = (selector: string) => {
@@ -1183,6 +1225,7 @@ export function mountSettingsPanel() {
         if (action.startsWith("theme:")) {
           applyTheme(action.slice(6) as "system" | "light" | "dark");
           renderAppearance();
+          focusAction(action);
           return;
         }
         if (action.startsWith("density:")) {
@@ -1190,6 +1233,7 @@ export function mountSettingsPanel() {
           localStorage.setItem(DENSITY_KEY, density);
           document.documentElement.dataset.devmoterDensity = density;
           renderAppearance();
+          focusAction(action);
           return;
         }
         if (action.startsWith("lang:")) {
@@ -1516,9 +1560,16 @@ export function mountSettingsPanel() {
   }
 
   function open(targetPage: SettingsPage = "root") {
+    const wasOpen = !modal.classList.contains("hidden");
+    if (!wasOpen) {
+      const activeElement = document.activeElement as HTMLElement | null;
+      settingsReturnFocus = activeElement && activeElement !== document.body && typeof activeElement.focus === "function" && typeof activeElement.closest === "function" ? activeElement : trigger;
+    }
     page = targetPage;
     modal.classList.remove("hidden");
+    trigger.setAttribute("aria-expanded", "true");
     document.body.classList.add("devmoter-settings-open");
+    closeButton.focus({ preventScroll: true });
     window.dispatchEvent(new CustomEvent("devmoter:settings-opened", { detail: { page } }));
     void refresh();
   }
@@ -1563,11 +1614,28 @@ export function mountSettingsPanel() {
     if (event.target === modal) close();
   });
   document.addEventListener("keydown", event => {
-    if (event.key !== "Escape" || modal.classList.contains("hidden")) return;
-    event.preventDefault();
-    event.stopPropagation();
-    if (page !== "root") setPage("root");
-    else close();
+    if (modal.classList.contains("hidden")) return;
+    if (event.key === "Escape") {
+      event.preventDefault();
+      event.stopPropagation();
+      if (page !== "root") setPage("root");
+      else close();
+      return;
+    }
+    if (event.key !== "Tab") return;
+    const controls = focusableControls();
+    if (!controls.length) {
+      event.preventDefault();
+      closeButton.focus({ preventScroll: true });
+      return;
+    }
+    const first = controls[0];
+    const last = controls.at(-1)!;
+    const active = document.activeElement;
+    if (!modal.contains(active) || (event.shiftKey ? active === first : active === last)) {
+      event.preventDefault();
+      (event.shiftKey ? last : first).focus({ preventScroll: true });
+    }
   });
 
   const initialDensity = localStorage.getItem(DENSITY_KEY);
