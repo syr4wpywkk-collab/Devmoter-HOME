@@ -62,6 +62,10 @@ async function main(argv: string[]): Promise<number> {
     const modules: LiveProbeInput[] = [];
     const tokenFile = optionValue(args, "--service-token-file");
     const token = await readToken(tokenFile);
+    if (args.includes("--service-token-file") && token === null) {
+      console.error("Explicit service token file is missing, unreadable, empty or invalid");
+      return 2;
+    }
     for (let index = 0; index < args.length; index += 1) {
       if (args[index] !== "--module") continue;
       const value = args[index + 1];
