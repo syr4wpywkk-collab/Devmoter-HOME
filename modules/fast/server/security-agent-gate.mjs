@@ -18,6 +18,26 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
   return {
     /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
     signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
+    /** Redeem a HOME-issued read ticket using FAST's own credential, never HOME's session. */
+    async redeemChatRead(ticket, threadId) {
+      let target;
+      try { target = new URL("/v1/auth/chat-delegation/redeem", url); }
+      catch { return null; }
+      if (target.protocol !== "http:" || !LOOPBACK.has(target.hostname) || !/^dsasvc_[0-9a-f]{64}$/.test(token || "")) return null;
+      if (!/^dsachat_[0-9a-f]{64}$/.test(ticket) || !/^[A-Za-z0-9_-]{1,128}$/.test(threadId)) return null;
+      try {
+        const res = await fetchImpl(target, {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(timeoutMs),
+          headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+          body: JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId, ticket })
+        });
+        if (res.status !== 200) { await res.body?.cancel(); return null; }
+        const text = await res.text();
+        if (text.length > 2048) return null;
+        const result = JSON.parse(text);
+        return result?.allowed === true && typeof result.owner === "string" && result.owner.length <= 64 ? result.owner : null;
+      } catch { return null; }
+    },
     /**
      * Base URL and API key that send a provider's requests through the
      * Agent's Secret Broker (`/v1/broker/forward/<lease>`); the key is FAST's
