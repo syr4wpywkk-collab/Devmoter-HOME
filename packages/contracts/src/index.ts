@@ -496,3 +496,4 @@ export interface HomeLoginActivity {
 export * from "./integration/index.ts";
 
 export * from "./fast-chat.ts";
+export * from "./vault-policy.ts";
