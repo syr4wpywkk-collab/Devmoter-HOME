@@ -50,3 +50,108 @@ test("Codex bridge rejects pending requests when the CLI exits non-zero", async 
   await assert.rejects(bridge.start(), /exited \(code=7/);
   assert.equal(bridge.ready, false);
 });
+
+test("Codex bridge handles delayed interrupt response and out-of-order notifications", async () => {
+  const child = fakeChild();
+  const written = [];
+  child.stdin.on("data", chunk => {
+    for (const line of chunk.toString("utf8").split("\n")) {
+      if (!line.trim()) continue;
+      const msg = JSON.parse(line);
+      written.push(msg);
+      if (msg.method === "initialize") {
+        queueMicrotask(() => {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: { server: "mock" } })}\n`);
+        });
+      } else if (msg.method === "turn/start") {
+        queueMicrotask(() => {
+          child.stdout.write(`${JSON.stringify({ id: msg.id, result: { turnId: "t1", status: "running" } })}\n`);
+        });
+      } else if (msg.method === "turn/interrupt") {
+        // Out-of-order: notification arrives before the delayed interrupt RPC response
+        queueMicrotask(() => {
+          child.stdout.write(`${JSON.stringify({ method: "turn/completed", params: { turnId: "t1", status: "interrupted" } })}\n`);
+          setTimeout(() => {
+            child.stdout.write(`${JSON.stringify({ id: msg.id, result: { ok: true } })}\n`);
+          }, 15);
+        });
+      }
+    }
+  });
+
+  const bridge = new CodexBridge({ prepareCli: readyCli, spawnImpl: () => child });
+  await bridge.start();
+
+  const notifications = [];
+  bridge.on("notification", n => notifications.push(n));
+
+  const startRes = await bridge.request("turn/start", { threadId: "th1" });
+  assert.equal(startRes.turnId, "t1");
+
+  const interruptRes = await bridge.request("turn/interrupt", { turnId: "t1" });
+  assert.equal(interruptRes.ok, true);
+  assert.equal(notifications.length, 1);
+  assert.equal(notifications[0].method, "turn/completed");
+  assert.equal(notifications[0].params.status, "interrupted");
+  assert.equal(bridge.pending.size, 0);
+  bridge.readline?.close();
+});
+
+test("Codex bridge rejects pending turns on exit and restarts cleanly without double-execution", async () => {
+  const children = [];
+  const writtenByChild = [];
+
+  const bridge = new CodexBridge({
+    prepareCli: readyCli,
+    spawnImpl: () => {
+      const child = fakeChild();
+      const idx = children.length;
+      children.push(child);
+      writtenByChild.push([]);
+      child.stdin.on("data", chunk => {
+        for (const line of chunk.toString("utf8").split("\n")) {
+          if (!line.trim()) continue;
+          const msg = JSON.parse(line);
+          writtenByChild[idx].push(msg);
+          if (msg.method === "initialize") {
+            queueMicrotask(() => {
+              child.stdout.write(`${JSON.stringify({ id: msg.id, result: { server: `mock-${idx}` } })}\n`);
+            });
+          } else if (msg.method === "turn/start" && idx === 1) {
+            queueMicrotask(() => {
+              child.stdout.write(`${JSON.stringify({ id: msg.id, result: { turnId: "t2", status: "running" } })}\n`);
+            });
+          }
+        }
+      });
+      return child;
+    }
+  });
+
+  await bridge.start();
+  assert.equal(bridge.ready, true);
+
+  let offlineCount = 0;
+  bridge.on("offline", () => { offlineCount += 1; });
+
+  const pendingTurn = bridge.request("turn/start", { threadId: "th1" });
+  children[0].emit("exit", 1, null);
+  children[0].stdout.end();
+
+  await assert.rejects(pendingTurn, /exited \(code=1/);
+  assert.equal(bridge.ready, false);
+  assert.equal(offlineCount, 1);
+  assert.equal(bridge.pending.size, 0);
+
+  // Restart spawns a new child and does not replay the old turn/start
+  const info = await bridge.start();
+  assert.equal(info.server, "mock-1");
+  assert.equal(bridge.ready, true);
+
+  const res = await bridge.request("turn/start", { threadId: "th2" });
+  assert.equal(res.turnId, "t2");
+  const child1TurnStarts = writtenByChild[1].filter(m => m.method === "turn/start");
+  assert.equal(child1TurnStarts.length, 1);
+  assert.equal(child1TurnStarts[0].params.threadId, "th2");
+  bridge.readline?.close();
+});

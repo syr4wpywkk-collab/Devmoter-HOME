@@ -272,3 +272,41 @@ test("SSE reader yields complete JSON frames across chunk boundaries", () => {
   assert.deepEqual(read('pe":"b"}\r\n\r\n: comment\n\nevent: x\ndata: not-json\n\n'), [{ type: "b" }]);
   assert.deepEqual(read("data: {\"type\":\ndata: \"c\"}\n\n"), [{ type: "c" }]);
 });
+
+test("A/B session switching with delayed responses, cancel, and resume keeps session contexts isolated", () => {
+  const sessionAMsgs = [
+    { info: { id: "a_u1", sessionID: "ses_A", role: "user", time: { created: 100 } }, parts: [{ type: "text", text: "prompt A1" }] },
+    {
+      info: {
+        id: "a_a1",
+        sessionID: "ses_A",
+        role: "assistant",
+        time: { created: 110, completed: 120 },
+        error: { name: "MessageAbortedError", data: { message: "Aborted" } }
+      },
+      parts: [{ type: "text", text: "partial A1" }]
+    }
+  ];
+  const sessionBMsgs = [
+    { info: { id: "b_u1", sessionID: "ses_B", role: "user", time: { created: 105 } }, parts: [{ type: "text", text: "prompt B1" }] },
+    { info: { id: "b_a1", sessionID: "ses_B", role: "assistant", time: { created: 115, completed: 130 } }, parts: [{ type: "text", text: "reply B1" }] }
+  ];
+
+  // Cancel A, switch to B, then resume A
+  const ctxA = classicMessagesToContext(sessionAMsgs);
+  const ctxB = classicMessagesToContext(sessionBMsgs);
+
+  assert.equal(ctxA.at(-1).outcome, "interrupted");
+  assert.equal(ctxB.at(-1).outcome, "succeeded");
+  assert.ok(ctxB.every(item => item.role !== "user" || item.content[0].text === "prompt B1"));
+  assert.ok(!ctxB.some(item => JSON.stringify(item).includes("partial A1")));
+
+  // Resume A with a new turn
+  const resumedA = classicMessagesToContext([
+    ...sessionAMsgs,
+    { info: { id: "a_u2", sessionID: "ses_A", role: "user", time: { created: 200 } }, parts: [{ type: "text", text: "prompt A2" }] },
+    { info: { id: "a_a2", sessionID: "ses_A", role: "assistant", time: { created: 210, completed: 220 } }, parts: [{ type: "text", text: "reply A2" }] }
+  ]);
+  assert.equal(resumedA.at(-1).outcome, "succeeded");
+  assert.ok(!resumedA.some(item => JSON.stringify(item).includes("reply B1")));
+});
