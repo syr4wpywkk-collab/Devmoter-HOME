@@ -144,7 +144,9 @@ test("static recovery guidance uses the installed commands and current HOME port
   assert.ok(html.includes("devmoter security scan --root"));
   assert.ok(html.includes("8788"));
   assert.ok(!html.includes("devmoter-recovery account reset"));
-  assert.ok(!html.includes("8790"));
+  assert.ok(html.includes("systemd では 8788"));
+  assert.ok(html.includes("開発サーバーでは 8790"));
+  assert.ok(html.includes("DEVMOTER_HOME_PORT"));
 });
 
 test("Detection Center filters by disposition and severity, and caps expiry by decision", () => {
