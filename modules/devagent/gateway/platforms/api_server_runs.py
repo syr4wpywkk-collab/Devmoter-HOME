@@ -1291,9 +1291,13 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
                 response.force_close()
             raise
 
-    async def _write_event(seq: int, event: dict[str, Any]) -> None:
+    replay_boundary = request.headers.get("X-Devmoter-Replay-Boundary") == "1"
+
+    async def _write_event(seq: int, event: dict[str, Any], *, replayed: bool = False) -> None:
         payload = dict(event)
         payload["seq"] = seq
+        if replay_boundary:
+            payload["devmoter_replayed"] = replayed
         await _write(_api_server._sse_frame(payload, id=seq))
 
     prepared = False
@@ -1313,12 +1317,16 @@ async def _handle_run_events(self, request: web.Request, *, _api_server) -> web.
             )
             if raw_last_seq is not None:
                 truncation["requested_seq"] = last_seq
+            if replay_boundary:
+                truncation["devmoter_replayed"] = True
             await _write(_api_server._sse_frame(truncation))
         for seq, event in replay:
             if event is None:
                 await _write(b": stream closed\n\n")
                 return response
-            await _write_event(seq, event)
+            await _write_event(seq, event, replayed=True)
+        if replay_boundary:
+            await _write(_api_server._sse_frame({"event": "devmoter.replay.complete"}))
         if stream.terminal and q.empty():
             await _write(b": stream closed\n\n")
             return response

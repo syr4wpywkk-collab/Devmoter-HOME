@@ -101,7 +101,7 @@ export function normalizeHermesEvent(raw: Json): AgentEvent | null {
     }),
     'approval.settled': () => ({
       type: 'approval.resolved',
-      requestId: String(raw.prompt_id ?? ''),
+      requestId: String(raw.prompt_id ?? raw.request_id ?? ''),
       choice: String(raw.choice ?? 'settled'),
       by: 'user',
     }),
@@ -120,6 +120,7 @@ export function normalizeHermesEvent(raw: Json): AgentEvent | null {
       by: 'engine',
     }),
     'run.steered': () => ({ type: 'run.steered', accepted: raw.accepted === true }),
+    'devmoter.replay.complete': () => ({ type: 'replay.complete' }),
     'replay.truncated': () => ({
       type: 'replay.truncated',
       oldestRetainedSeq: num(raw.oldest_retained_seq) ?? 0,
@@ -279,7 +280,7 @@ export class HermesEngine implements Engine {
   }
 
   async *streamRun(runId: string, signal: AbortSignal, lastEventId?: string | null): AsyncIterable<EngineFrame> {
-    const headers: Record<string, string> = { Accept: 'text/event-stream' };
+    const headers: Record<string, string> = { Accept: 'text/event-stream', 'X-Devmoter-Replay-Boundary': '1' };
     if (lastEventId) headers['Last-Event-ID'] = lastEventId;
     const res = await this.request(`/v1/runs/${encodeURIComponent(runId)}/events`, { signal, headers });
     if (!res.body) throw new EngineError(502, 'engine_stream', 'Hermes returned an empty event stream');
@@ -292,9 +293,10 @@ export class HermesEngine implements Engine {
         continue;
       }
       const usage = raw.event === 'run.completed' || raw.event === 'run.failed' ? usageFrom(raw) : null;
-      if (usage) yield { id: null, event: usage };
+      const replayed = raw.devmoter_replayed === true;
+      if (usage) yield { id: null, event: usage, replayed };
       const event = normalizeHermesEvent(raw);
-      if (event) yield { id: msg.id, event };
+      if (event) yield { id: msg.id, event, replayed };
     }
   }
 

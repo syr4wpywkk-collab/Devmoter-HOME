@@ -2,7 +2,7 @@ import { chmodSync, existsSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path';
 import type { AuditLog } from './audit.ts';
 import { TERMINAL_EVENTS, type AgentEvent } from './events.ts';
-import { EngineError, type Engine, type StartRunInput } from './engines/types.ts';
+import { EngineError, type Engine, type EngineFrame, type StartRunInput } from './engines/types.ts';
 import { checkToolForMode, MODES, type ModePolicy } from './policy/modes.ts';
 import type { SecurityAuthorizer } from './policy/security.ts';
 import { classifyTool } from './policy/tools.ts';
@@ -54,6 +54,7 @@ interface LiveRun extends RunRecord {
   controller: AbortController;
   lastEventId: string | null;
   timer: NodeJS.Timeout | null;
+  recovering: boolean;
 }
 
 const EVENT_BUFFER_LIMIT = 5000;
@@ -150,6 +151,7 @@ export class RunSupervisor {
         controller: new AbortController(),
         lastEventId: null,
         timer: null,
+        recovering: true,
       };
       this.armBudget(run);
       this.runs.set(run.runId, run);
@@ -204,6 +206,7 @@ export class RunSupervisor {
       controller: new AbortController(),
       lastEventId: null,
       timer: null,
+      recovering: false,
     };
     this.armBudget(run);
     this.runs.set(runId, run);
@@ -281,9 +284,9 @@ export class RunSupervisor {
     const pending = run.pending.get(requestId);
     if (!pending) throw new RunError(409, 'approval_not_pending', 'No matching approval request is pending');
     if (!pending.choices.includes(choice)) throw new RunError(400, 'approval_choice_not_allowed', 'Choice is not allowed for this request');
-    if (choice === 'session' || choice === 'always') {
+    if (choice !== 'deny') {
       const decision = await this.security.authorize({
-        action: 'approval.widen', tool: pending.tool, mode: run.mode.id, sessionId: run.sessionId, risk: classifyTool(pending.tool).risk,
+        action: choice === 'session' || choice === 'always' ? 'approval.widen' : 'approval.grant', tool: pending.tool, mode: run.mode.id, sessionId: run.sessionId, risk: classifyTool(pending.tool).risk,
       });
       this.audit.record({ kind: 'approval.widen', runId, tool: pending.tool, decision: decision.allow ? 'allow' : 'deny', reason: decision.reason });
       if (!decision.allow) throw new RunError(403, 'security_denied', decision.reason);
@@ -305,9 +308,32 @@ export class RunSupervisor {
     for (let attempt = 0; attempt <= STREAM_RETRIES && !isTerminal(run.status); attempt++) {
       if (attempt > 0) await this.sleep(500 * attempt);
       try {
+        const history: EngineFrame[] = [];
         for await (const frame of this.engine.streamRun(run.runId, run.controller.signal, run.lastEventId)) {
-          if (frame.id) run.lastEventId = frame.id;
+          if (frame.event.type === 'replay.complete') {
+            if (run.recovering) {
+              await this.restoreReplay(run, history);
+              run.recovering = false;
+              if (isTerminal(run.status)) return;
+            }
+            continue;
+          }
+          if (run.recovering && frame.replayed === true) {
+            if (history.length >= EVENT_BUFFER_LIMIT) {
+              await this.violate(run, 'recovery_replay_overflow', 'Recovery history exceeds the safe limit');
+              return;
+            }
+            history.push(frame);
+            continue;
+          }
+          // Old engines provide no replay metadata. Never bypass the live policy in that case.
+          if (run.recovering && history.length > 0) {
+            await this.violate(run, 'recovery_replay_incomplete', 'Engine did not finish recovery history');
+            return;
+          }
+          run.recovering = false;
           await this.handle(run, frame.event);
+          if (frame.id) run.lastEventId = frame.id;
           if (isTerminal(run.status)) return;
         }
       } catch (err) {
@@ -324,6 +350,59 @@ export class RunSupervisor {
       this.audit.record({ kind: 'run.stop_error', runId: run.runId, reason: 'engine_stream_lost' });
     }
     if (!isTerminal(run.status)) this.finish(run, { type: 'run.failed', error: 'engine_stream_lost' });
+  }
+
+  /** Rebuild settled history without repeating past authorization side effects.
+   * Unsettled requests and in-flight tools still pass the current live policy.
+   * The engine marks the exact replay/live boundary on its authenticated stream.
+   */
+  private async restoreReplay(run: LiveRun, history: readonly EngineFrame[]): Promise<void> {
+    if (history.some(({ event }) => event.type === 'replay.truncated')) {
+      await this.violate(run, 'recovery_replay_truncated', 'Recovery history is incomplete');
+      return;
+    }
+    const activeTools = new Map<string, Extract<AgentEvent, { type: 'tool.started' }>>();
+    const approvals = new Map<string, Extract<AgentEvent, { type: 'approval.request' }>>();
+    const clarifications = new Map<string, Extract<AgentEvent, { type: 'clarification.request' }>>();
+    for (const { event } of history) {
+      switch (event.type) {
+        case 'tool.started': activeTools.set(event.toolCallId, event); break;
+        case 'tool.completed': activeTools.delete(event.toolCallId); break;
+        case 'approval.request': approvals.set(event.requestId, event); break;
+        case 'approval.resolved': approvals.delete(event.requestId); break;
+        case 'clarification.request': clarifications.set(event.requestId, event); break;
+        case 'clarification.resolved': clarifications.delete(event.requestId); break;
+      }
+    }
+    const terminal = history.some(({ event }) => TERMINAL_EVENTS.has(event.type));
+    for (const { event, id } of history) {
+      if (id) run.lastEventId = id;
+      if (event.type === 'tool.started') {
+        run.currentTool = event.tool;
+        this.emit(run, { ...event, preview: event.preview === undefined ? undefined : redact(event.preview) });
+      } else if (event.type === 'approval.request') {
+        if (!approvals.has(event.requestId) || terminal) {
+          this.emit(run, { ...event, choices: [], description: redact(event.description), command: event.command === undefined ? undefined : redact(event.command) });
+        }
+      } else if (event.type === 'approval.resolved') {
+        this.emit(run, event);
+      } else if (event.type === 'clarification.request') {
+        if (!clarifications.has(event.requestId) || terminal) this.emit(run, { ...event, choices: [], question: redact(event.question) });
+      } else {
+        await this.handle(run, event);
+      }
+      if (isTerminal(run.status)) return;
+    }
+    if (!['running', 'waiting_for_approval'].includes(run.status)) return;
+    for (const event of activeTools.values()) {
+      await this.checkLiveTool(run, event);
+      if (!['running', 'waiting_for_approval'].includes(run.status)) return;
+    }
+    for (const event of approvals.values()) {
+      await this.onApproval(run, event, event.tool);
+      if (!['running', 'waiting_for_approval'].includes(run.status)) return;
+    }
+    for (const event of clarifications.values()) await this.onClarification(run, event);
   }
 
   /** Ask Hermes for the authoritative run state after its event stream drops or ends.
@@ -396,6 +475,10 @@ export class RunSupervisor {
   private async onToolStarted(run: LiveRun, event: Extract<AgentEvent, { type: 'tool.started' }>): Promise<void> {
     run.currentTool = event.tool;
     this.emit(run, { ...event, preview: event.preview === undefined ? undefined : redact(event.preview) });
+    await this.checkLiveTool(run, event);
+  }
+
+  private async checkLiveTool(run: LiveRun, event: Extract<AgentEvent, { type: 'tool.started' }>): Promise<void> {
     const policy = classifyTool(event.tool);
     const verdict = checkToolForMode(run.mode, policy);
     if (!verdict.allowed) {
@@ -408,8 +491,7 @@ export class RunSupervisor {
     if (!decision.allow) await this.violate(run, 'security_denied', `${event.tool}: ${decision.reason}`);
   }
 
-  private async onApproval(run: LiveRun, event: Extract<AgentEvent, { type: 'approval.request' }>): Promise<void> {
-    const tool = run.currentTool ?? event.tool;
+  private async onApproval(run: LiveRun, event: Extract<AgentEvent, { type: 'approval.request' }>, tool = run.currentTool ?? event.tool): Promise<void> {
     const policy = classifyTool(tool);
     const verdict = checkToolForMode(run.mode, policy);
     const decision = verdict.allowed
@@ -421,6 +503,10 @@ export class RunSupervisor {
         await this.engine.respondApproval(run.runId, event.requestId, event.generation, 'deny');
       } catch (err) {
         // A run we already stopped rejects late approval answers; that is not a failure.
+        if (err instanceof EngineError && err.status === 409 && err.code === 'approval_not_pending') {
+          // A replayed request may have been settled after the engine took its history snapshot.
+          return;
+        }
         if (run.status !== 'stopping') {
           this.audit.record({ kind: 'approval.respond_error', runId: run.runId, tool, reason: redact((err as Error).message) });
           await this.stop(run.runId, 'approval_auto_deny_failed');

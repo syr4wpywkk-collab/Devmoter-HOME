@@ -297,3 +297,31 @@ describe('units', () => {
     expect(normalizeHermesEvent({ event: 'unknown.thing' })).toBeNull();
   });
 });
+
+it('replays settled approvals without reauthorizing history and checks a new live tool', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'dm-agent-replay-'));
+  writeFileSync(join(dir, 'runs.json'), JSON.stringify({ version: 1, runs: [{ runId: 'recover', sessionId: 's', mode: 'agent', startedAt: Date.now() }] }));
+  const engine = new MockEngine();
+  const checks: string[] = [];
+  const security: SecurityAuthorizer = {
+    ...allowAll,
+    authorize: async request => { checks.push(request.tool); return { allow: false, reason: 'unavailable', source: 'fail-closed' }; }
+  };
+  const deny = vi.fn(async () => { throw new Error('historical approval must not be denied'); });
+  engine.respondApproval = deny;
+  engine.stopRun = vi.fn(async () => {});
+  engine.streamRun = async function* () {
+    yield { id: '1', replayed: true, event: { type: 'tool.started', toolCallId: 'old', tool: 'terminal' } };
+    yield { id: '2', replayed: true, event: { type: 'approval.request', requestId: 'old', generation: 1, tool: 'terminal', description: 'old', choices: ['once', 'deny'] } };
+    yield { id: '3', replayed: true, event: { type: 'approval.resolved', requestId: 'old', choice: 'once', by: 'user' } };
+    yield { id: '4', replayed: true, event: { type: 'tool.completed', toolCallId: 'old', tool: 'terminal', ok: true } };
+    yield { id: null, event: { type: 'replay.complete' } };
+    yield { id: '5', event: { type: 'tool.started', toolCallId: 'new', tool: 'terminal' } };
+    yield { id: '6', event: { type: 'run.cancelled' } };
+  };
+  const runs = new RunSupervisor(engine, security, new AuditLog(null), async () => {}, dir);
+  await vi.waitFor(() => expect(runs.get('recover')?.status).toBe('cancelled'));
+  expect(deny).not.toHaveBeenCalled();
+  expect(checks).toEqual(['terminal']);
+  expect(engine.stopRun).toHaveBeenCalledTimes(1);
+});

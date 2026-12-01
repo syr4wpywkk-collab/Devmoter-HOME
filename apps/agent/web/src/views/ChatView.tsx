@@ -7,7 +7,7 @@ import { useI18n, type TKey } from '../lib/i18n';
 interface ToolItem { kind: 'tool'; id: string; tool: string; preview?: string; state: 'running' | 'ok' | 'failed'; durationMs?: number; progress?: string }
 interface SubagentItem { kind: 'subagent'; id: string; goal: string; state: 'running' | 'ok' | 'failed'; summary?: string }
 interface ApprovalItem { kind: 'approval'; requestId: string; tool: string; description: string; command?: string; choices: string[]; resolved?: { choice: string; by: 'user' | 'policy' } }
-interface ClarificationItem { kind: 'clarification'; requestId: string; question: string; choices: string[]; resolved?: { answer?: string; by: 'user' | 'engine' } }
+interface ClarificationItem { kind: 'clarification'; requestId: string; question: string; choices: string[]; multiSelect?: boolean; resolved?: { answer?: string; by: 'user' | 'engine' } }
 interface NoteItem { kind: 'note'; tone: 'warn' | 'error' | 'info'; text: string }
 interface SteerItem { kind: 'steer'; accepted: boolean }
 interface ReasoningItem { kind: 'reasoning'; text: string }
@@ -33,7 +33,7 @@ const REDUCERS: { [K in AgentEvent['type']]?: (r: LiveRun, e: Extract<AgentEvent
     const waiting = items.some((i) => (i.kind === 'approval' || i.kind === 'clarification') && !i.resolved);
     return { ...r, status: waiting ? 'waiting' : r.status === 'waiting' ? 'running' : r.status, items };
   },
-  'clarification.request': (r, e) => ({ ...r, status: 'waiting', items: [...r.items, { kind: 'clarification', requestId: e.requestId, question: e.question, choices: e.choices }] }),
+  'clarification.request': (r, e) => ({ ...r, status: 'waiting', items: [...r.items, { kind: 'clarification', requestId: e.requestId, question: e.question, choices: e.choices, multiSelect: e.multiSelect }] }),
   'clarification.resolved': (r, e) => {
     const items = r.items.map((i) => (i.kind === 'clarification' && i.requestId === e.requestId ? { ...i, resolved: { answer: e.answer ?? i.resolved?.answer, by: e.by } } : i));
     const waiting = items.some((i) => (i.kind === 'approval' || i.kind === 'clarification') && !i.resolved);
@@ -323,7 +323,7 @@ export function ChatView({ status }: { status: Status | null }) {
           ))}
           {live && (
             <article className="msg assistant live">
-              {live.items.map((it, i) => <LiveItemView key={i} item={it} runId={live.runId} />)}
+              {live.items.map((it, i) => <LiveItemView key={`${live.runId}:${i}`} item={it} runId={live.runId} />)}
               {live.text && <Markdown text={live.text} />}
               {busy && !live.text && <span className="typing" aria-label={t('run.running')}><i /><i /><i /></span>}
             </article>
@@ -387,6 +387,7 @@ function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
   const { t } = useI18n();
   const [busy, setBusy] = useState(false);
   const [answer, setAnswer] = useState('');
+  const [selected, setSelected] = useState<string[]>([]);
   const [err, setErr] = useState<string | null>(null);
   if (item.kind === 'tool') {
     return (
@@ -425,7 +426,16 @@ function LiveItemView({ item, runId }: { item: LiveItem; runId: string }) {
           <p className="muted">{t('clarify.answered')}{item.resolved.answer ? `: ${item.resolved.answer}` : ''}</p>
         ) : (
           <div className="row">
-            {item.choices.length > 0 ? item.choices.map((choice) => (
+            {item.choices.length > 0 ? item.multiSelect ? (
+              <>
+                {item.choices.map((choice) => (
+                  <label key={choice}>
+                    <input type="checkbox" checked={selected.includes(choice)} disabled={busy} onChange={(e) => { const checked = e.target.checked; setSelected(previous => checked ? [...previous, choice] : previous.filter(value => value !== choice)); }} /> {choice}
+                  </label>
+                ))}
+                <button className="btn sm primary" disabled={busy || selected.length === 0} onClick={() => void respond(JSON.stringify(item.choices.filter(choice => selected.includes(choice))))}>{t('clarify.submit')}</button>
+              </>
+            ) : item.choices.map((choice) => (
               <button key={choice} className="btn sm primary" disabled={busy} onClick={() => void respond(choice)}>{choice}</button>
             )) : (
               <>

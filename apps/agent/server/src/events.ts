@@ -42,6 +42,8 @@ export const AgentEvent = z.discriminatedUnion('type', [
   }),
   z.object({ type: z.literal('clarification.resolved'), requestId: z.string(), answer: z.string().optional(), by: z.enum(['user', 'engine']) }),
   z.object({ type: z.literal('run.steered'), accepted: z.boolean() }),
+  // Internal engine transport marker; never emitted to UI clients.
+  z.object({ type: z.literal('replay.complete') }),
   z.object({ type: z.literal('replay.truncated'), oldestRetainedSeq: z.number(), requestedSeq: z.number().optional() }),
   z.object({
     type: z.literal('usage'),

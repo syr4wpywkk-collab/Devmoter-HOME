@@ -4,6 +4,8 @@ import type { AgentEvent } from '../events.ts';
 export interface EngineFrame {
   id: string | null;
   event: AgentEvent;
+  /** Set only by the authenticated engine for frames replayed at stream attachment. */
+  replayed?: boolean;
 }
 
 export interface SessionSummary {
