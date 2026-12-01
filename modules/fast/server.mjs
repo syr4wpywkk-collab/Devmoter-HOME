@@ -92,6 +92,7 @@ import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
 import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
+import { HOME_CHAT_SEND_PATH, claimSend, prepareDelegatedSend } from "./server/home-chat-send.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -2778,9 +2779,9 @@ async function proxy(req, res, { upstreamUrl, policyPath }) {
   }
 }
 
-async function codexRpc(req, res) {
+async function codexRpc(req, res, delegatedPayload = null) {
   try {
-    const payload = await readJson(req, 2 * 1024 * 1024);
+    const payload = delegatedPayload ?? await readJson(req, 2 * 1024 * 1024);
     const method = payload?.method;
     let params = payload?.params ?? {};
 
@@ -2851,8 +2852,17 @@ async function codexRpc(req, res) {
       params,
       inventoryMethod ? { timeoutMs: 8000 } : {}
     );
+    if (delegatedPayload) {
+      const turnId = result?.turn?.id;
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) {
+        json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return;
+      }
+      json(res, 200, { version: 1, backend: "codex", accepted: true, turnId });
+      return;
+    }
     json(res, 200, { result });
   } catch (error) {
+    if (delegatedPayload) { json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return; }
     const message = errorMessage(error);
     const status = Number(error?.status || (message === "Request body too large" ? 413 : 502));
     const code = launchCode(error);
@@ -3500,7 +3510,9 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
-    if (url.pathname === HOME_CHAT_READ_PATH) {
+    if (url.pathname === HOME_CHAT_READ_PATH || url.pathname === HOME_CHAT_SEND_PATH) {
+      const sending = url.pathname === HOME_CHAT_SEND_PATH;
+      if (sending && process.env.DEVMOTER_HOME_FAST_SEND !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (process.env.DEVMOTER_HOME_FAST_CHAT !== "1") { json(res, 404, { error: "not-found" }); return; }
       if (req.method !== "POST") { json(res, 405, { error: "method-not-allowed" }); return; }
       if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host) || req.headers.origin ||
@@ -3516,8 +3528,24 @@ const server = http.createServer(async (req, res) => {
       const serviceAuth = await homeIntegrationAuth.authenticate(req);
       if (!serviceAuth.ok) { json(res, serviceAuth.status || 403, { error: "service-denied" }); return; }
       let payload;
-      try { payload = await readJson(req, 4096); }
+      try { payload = await readJson(req, sending ? 128 * 1024 : 4096); }
       catch { json(res, 400, { error: "invalid-request" }); return; }
+      if (sending) {
+        const prepared = await prepareDelegatedSend(payload, {
+          authorize: async ({ ticket, threadId, requestId }, digest) => {
+            const verified = await securityAgentGate.redeemChatSend(ticket, threadId, requestId, digest);
+            return verified === owner ? verified : null;
+          },
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          claim: (actor, threadId, requestId) => claimSend(join(PROJECT_CONFIG_DIR, "home-chat-claims"), actor, threadId, requestId)
+        });
+        if (!prepared.payload) { json(res, prepared.status, prepared.body); return; }
+        await codexRpc(req, res, prepared.payload);
+        return;
+      }
       const reply = await readDelegatedThread(payload, {
         authorize: async ({ ticket, threadId }) => (await securityAgentGate.redeemChatRead(ticket, threadId)) === owner,
         readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true })
