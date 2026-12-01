@@ -6,7 +6,7 @@ import type { projectFastWorkspace } from "../../../server/fast-workspace.ts";
 
 import { classifySendReply, validChatText, type SendOutcome } from "./fast-chat-client.ts";
 
-type Workspace = NonNullable<ReturnType<typeof projectFastWorkspace>> & { chat?: { historyEnabled: boolean; sendEnabled: boolean } };
+type Workspace = NonNullable<ReturnType<typeof projectFastWorkspace>> & { chat?: { historyEnabled: boolean; sendEnabled: boolean; interruptEnabled?: boolean } };
 type State = { kind: "loading" | "unavailable" | "unauthorized" } | { kind: "ready"; data: Workspace };
 const BACKENDS = ["codex", "opencode", "devin"] as const;
 const nullableText = (v: unknown) => v === null || typeof v === "string";
@@ -14,7 +14,7 @@ const nullableBoolean = (v: unknown) => v === null || typeof v === "boolean";
 const nullableCount = (v: unknown) => v === null || (typeof v === "number" && Number.isSafeInteger(v) && v >= 0);
 function validWorkspace(v: unknown): v is Workspace {
   return isObject(v) && v.schemaVersion === 1 && v.module === "fast" && v.mode === "read-only" &&
-    (v.chat === undefined || (isObject(v.chat) && typeof v.chat.historyEnabled === "boolean" && typeof v.chat.sendEnabled === "boolean" && (!v.chat.sendEnabled || v.chat.historyEnabled))) &&
+    (v.chat === undefined || (isObject(v.chat) && typeof v.chat.historyEnabled === "boolean" && typeof v.chat.sendEnabled === "boolean" && (!v.chat.sendEnabled || v.chat.historyEnabled) && (v.chat.interruptEnabled === undefined || (typeof v.chat.interruptEnabled === "boolean" && (!v.chat.interruptEnabled || v.chat.historyEnabled))))) &&
     nullableText(v.generatedAt) && nullableCount(v.total) && nullableCount(v.active) &&
     Array.isArray(v.backends) && v.backends.length === 3 &&
     v.backends.every((b, i) => isObject(b) && b.id === BACKENDS[i] && nullableBoolean(b.available) && nullableCount(b.total) && nullableCount(b.active)) &&
@@ -81,12 +81,12 @@ export function FastWorkspace() {
           <span className="dm-muted">{s.active === true ? t("integration.active") : ""} {s.updatedAt ? formatTime(s.updatedAt) : "—"}</span>
         </li>)}
       </ul> : <p>{t("workspace.fast.noSessions")}</p>}
-      {thread && data.chat?.historyEnabled ? <ThreadHistory key={thread} threadId={thread} sendEnabled={data.chat.sendEnabled} onClose={() => setThread(null)} /> : null}
+      {thread && data.chat?.historyEnabled ? <ThreadHistory key={thread} threadId={thread} sendEnabled={data.chat.sendEnabled} interruptEnabled={data.chat.interruptEnabled === true} onClose={() => setThread(null)} /> : null}
     </> : null}
   </section>;
 }
 
-function ThreadHistory({ threadId, sendEnabled, onClose }: { threadId: string; sendEnabled: boolean; onClose: () => void }) {
+function ThreadHistory({ threadId, sendEnabled, interruptEnabled, onClose }: { threadId: string; sendEnabled: boolean; interruptEnabled: boolean; onClose: () => void }) {
   const { t } = useI18n();
   const [result, setResult] = useState<{ messages: { role: "user" | "assistant"; text: string }[]; truncated: boolean; execution: FastExecution | null } | null>(null);
   const [status, setStatus] = useState<"loading" | "unavailable" | "unauthorized" | "ready">("loading");
@@ -161,6 +161,7 @@ function ThreadHistory({ threadId, sendEnabled, onClose }: { threadId: string; s
     {status !== "ready" ? <p role="status">{t(`workspace.fast.${status}` as MessageKey)}</p> : null}
     {result?.truncated ? <p className="dm-muted">{t("workspace.fast.historyTruncated")}</p> : null}
     {result?.messages.map((m, i) => <div className="dm-card" key={i}><strong>{m.role === "user" ? t("workspace.fast.you") : "Codex"}</strong><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</pre></div>)}
+    {interruptEnabled && result?.execution?.turnId ? <InterruptControl key={result.execution.turnId} threadId={threadId} execution={result.execution} ready={status === "ready"} onSettled={() => { setWatch(null); setStatus("loading"); setRevision(n => n + 1); }} /> : null}
     {sendEnabled ? <ChatComposer threadId={threadId} ready={status === "ready" && !watch && !["running", "waiting_for_approval", "waiting_for_input"].includes(result?.execution?.state ?? "")} onSettled={(turnId) => turnId ? startWatch(turnId) : refresh()} /> : null}
   </section>;
 }
@@ -209,4 +210,42 @@ function ChatComposer({ threadId, ready, onSettled }: { threadId: string; ready:
     {uncertainId ? <p className="dm-muted">{t("workspace.fast.requestId")}: <code>{uncertainId}</code></p> : null}
     {outcome === "unknown" ? <button type="button" className="dm-button" disabled={!ready} onClick={() => { setDraft(""); setUncertainId(null); setOutcome("idle"); }}>{t("workspace.fast.ackUnknown")}</button> : null}
   </form>;
+}
+
+function InterruptControl({ threadId, execution, ready, onSettled }: { threadId: string; execution: FastExecution; ready: boolean; onSettled: () => void }) {
+  const { t } = useI18n();
+  const [state, setState] = useState<"idle" | "sending" | "accepted" | "unknown" | "not-dispatched">("idle");
+  const pending = useRef<AbortController | null>(null);
+  useEffect(() => () => { const controller = pending.current; pending.current = null; controller?.abort(); }, []);
+  const active = ["running", "waiting_for_approval", "waiting_for_input"].includes(execution.state);
+  async function stop() {
+    const turnId = execution.turnId;
+    if (!ready || !active || !turnId || pending.current || state !== "idle") return;
+    const controller = new AbortController();
+    pending.current = controller;
+    setState("sending");
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    let outcome: "accepted" | "unknown" | "not-dispatched" = "unknown";
+    try {
+      const reply = await fetch(`${HOME_API_PREFIX}/workspaces/fast/chat/interrupt`, {
+        method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ version: 1, backend: "codex", action: "interrupt-turn", threadId, turnId })
+      });
+      const value: unknown = await reply.json();
+      if (isObject(value)) {
+        if (reply.status === 200 && value.version === 1 && value.backend === "codex" && value.accepted === true && value.threadId === threadId && value.turnId === turnId) outcome = "accepted";
+        else if (!reply.ok && value.outcome === "not-dispatched") outcome = "not-dispatched";
+      }
+    } catch { /* Do not repeat an uncertain interrupt. */ }
+    finally { clearTimeout(timeout); }
+    if (pending.current !== controller) return;
+    pending.current = null;
+    setState(outcome);
+    onSettled();
+  }
+  return <div>
+    <button type="button" className="dm-button" disabled={!ready || !active || state !== "idle"} onClick={() => void stop()}>{t("workspace.fast.interrupt")}</button>
+    {state !== "idle" ? <p role="status">{t(`workspace.fast.interruptOutcome.${state}` as MessageKey)}</p> : null}
+  </div>;
 }
