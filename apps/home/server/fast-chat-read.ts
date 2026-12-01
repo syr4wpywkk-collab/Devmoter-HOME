@@ -1,0 +1,78 @@
+import type { IncomingMessage, ServerResponse } from "node:http";
+import { parseFastChatRequest, isObject } from "@devmoter/contracts";
+import type { HomeAuth, AuthFetcher } from "./home-auth.ts";
+import { parseLoopbackUrl } from "./loopback.ts";
+import { readHomeServiceToken } from "./service-token.ts";
+import { readCapped } from "./module-status.ts";
+import { sendJson } from "./http.ts";
+
+function originMatches(req: IncomingMessage): boolean {
+  try {
+    const origin = new URL(req.headers.origin ?? "");
+    return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host &&
+      !origin.username && !origin.password && origin.pathname === "/" && !origin.search && !origin.hash;
+  } catch { return false; }
+}
+
+async function body(req: IncomingMessage): Promise<unknown> {
+  const chunks: Buffer[] = [];
+  let size = 0;
+  for await (const chunk of req) {
+    const data = Buffer.from(chunk);
+    size += data.length;
+    if (size > 4096) throw new Error("body-too-large");
+    chunks.push(data);
+  }
+  return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+}
+
+export function projectHistory(value: unknown, threadId: string) {
+  if (!isObject(value) || value.version !== 1 || value.backend !== "codex" || value.threadId !== threadId ||
+      typeof value.truncated !== "boolean" || !Array.isArray(value.messages) || value.messages.length > 100) return null;
+  const messages: { role: "user" | "assistant"; text: string }[] = [];
+  let size = 0;
+  for (const item of value.messages) {
+    if (!isObject(item) || (item.role !== "user" && item.role !== "assistant") || typeof item.text !== "string" ||
+        item.text.length > 8192) return null;
+    size += item.text.length;
+    if (size > 65536) return null;
+    messages.push({ role: item.role, text: item.text });
+  }
+  return { version: 1, backend: "codex", threadId, messages, truncated: value.truncated };
+}
+
+export async function handleFastChatRead(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
+  fetcher: AuthFetcher = (url, init) => fetch(url, init)): Promise<void> {
+  const fail = (status: number) => sendJson(res, status, { error: status === 401 ? "login-required" : status === 403 ? "history-denied" : "history-unavailable" });
+  if (env.DEVMOTER_HOME_FAST_CHAT !== "1") { fail(404); return; }
+  if (req.method !== "POST") { res.setHeader("Allow", "POST"); fail(405); return; }
+  if (auth.mode !== "required") { fail(401); return; }
+  if (!originMatches(req) || req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") { fail(403); return; }
+  let input;
+  try { input = parseFastChatRequest(await body(req)); }
+  catch { fail(400); return; }
+  if (!input || input.action !== "read-thread") { fail(400); return; }
+  const base = parseLoopbackUrl(env.DEVMOTER_HOME_FAST_URL);
+  const credential = await readHomeServiceToken(env);
+  if (!base || !credential) { fail(503); return; }
+  try {
+    const minted = await auth.mintFastRead(req, input.threadId);
+    if ("status" in minted) { fail(minted.status); return; }
+    const response = await fetcher(new URL("/v1/home/chat/read", base), {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(15000),
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ ...input, ticket: minted.ticket })
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      fail([401,403,429].includes(response.status) ? response.status : 503); return;
+    }
+    const raw = await readCapped(response, 512 * 1024);
+    const projected = raw ? projectHistory(JSON.parse(raw), input.threadId) : null;
+    if (!projected) { fail(503); return; }
+    // Recheck session before returning protected content after an asynchronous read.
+    const session = await auth.check(req);
+    if (session === "none" || session === "unavailable") { fail(session === "none" ? 401 : 503); return; }
+    sendJson(res, 200, projected);
+  } catch { fail(503); }
+}
