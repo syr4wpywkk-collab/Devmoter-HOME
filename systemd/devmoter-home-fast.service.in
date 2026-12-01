@@ -12,7 +12,7 @@ Environment=POCKET_HOST=127.0.0.1
 Environment=POCKET_PORT=@FAST_PORT@
 Environment=OPENCODE_PORT=@OPENCODE_PORT@
 ExecStart=/usr/bin/env bash @WORKDIR@/modules/fast/scripts/systemd-entrypoint.sh
-Restart=on-failure
+Restart=always
 RestartSec=5
 KillMode=control-group
 

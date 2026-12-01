@@ -12,7 +12,7 @@ Environment=DEVMOTER_AGENT_PORT=@AGENT_PORT@
 Environment=HERMES_API_URL=http://127.0.0.1:@HERMES_PORT@
 EnvironmentFile=@CONFIGDIR@/agent.env
 ExecStart=@NODE@ @WORKDIR@/apps/agent/server/src/main.ts
-Restart=on-failure
+Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 

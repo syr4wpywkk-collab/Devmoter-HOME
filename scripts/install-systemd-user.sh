@@ -12,7 +12,8 @@
 # HOME's DEVMOTER_HOME_*_URL at them.
 # DEVMOTER_HOME_PORT (default 8788), DEVMOTER_SECURITY_PORT (default 8795),
 # DEVMOTER_SECURITY_BIN_DIR and DEVMOTER_HOME_NODE (default: node on PATH) are
-# read at install time. Per-machine settings go in the env file
+# read at install time. DEVMOTER_BOOT_AUTOSTART=off skips the loginctl linger
+# mutation, at the cost of no pre-login boot startup. Per-machine settings go in the env file
 # (~/.config/devmoter-home/env), which overrides the unit's Environment=.
 # Refuses to replace a unit it did not write.
 set -Eeuo pipefail
@@ -62,6 +63,38 @@ setting() {
   fi
   if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
   printf '%s' "${value:-$fallback}"
+}
+
+ensure_boot_persistence() {
+  if [ "$(setting DEVMOTER_BOOT_AUTOSTART on)" = "off" ]; then
+    echo "DEVMOTER_BOOT_AUTOSTART=off: user lingering was not changed."
+    return 0
+  fi
+  if ! command -v loginctl >/dev/null 2>&1; then
+    echo "warning: loginctl is unavailable; user services cannot be started before login without lingering." >&2
+    return 0
+  fi
+  local user linger
+  user="${USER:-$(id -un 2>/dev/null || true)}"
+  if [ -z "$user" ]; then
+    echo "warning: could not determine the user; run loginctl enable-linger <user> for boot startup." >&2
+    return 0
+  fi
+  linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+  if [ "$linger" = "yes" ]; then
+    echo "boot autostart: user lingering is enabled"
+    return 0
+  fi
+  if loginctl enable-linger "$user" 2>/dev/null; then
+    linger="$(loginctl show-user "$user" -p Linger --value 2>/dev/null || true)"
+    if [ "$linger" = "yes" ]; then
+      echo "boot autostart: user lingering enabled"
+    else
+      echo "warning: loginctl accepted the request but lingering could not be confirmed; run devmoter doctor after login." >&2
+    fi
+  else
+    echo "warning: could not enable user lingering; run: sudo loginctl enable-linger $user" >&2
+  fi
 }
 
 PORT="$(setting DEVMOTER_HOME_PORT 8788)"
@@ -224,6 +257,7 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
+      echo "# DEVMOTER_BOOT_AUTOSTART=off   (do not manage loginctl user lingering; existing lingering is unchanged)"
       echo "# Modules devmoter also starts (default: fast,base,agent; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent"
       echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
@@ -248,7 +282,10 @@ for unit in "${UNITS[@]}"; do
     changed+=("$unit:$state")
   fi
 done
-if [ "${#changed[@]}" -eq 0 ]; then exit 0; fi
+if [ "${#changed[@]}" -eq 0 ]; then
+  ensure_boot_persistence
+  exit 0
+fi
 command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; no service changes made." >&2; exit 1; }
 mkdir -p "$UNIT_DIR"
 staged=""
@@ -267,3 +304,4 @@ for entry in "${changed[@]}"; do
   fi
 done
 systemctl --user daemon-reload
+ensure_boot_persistence

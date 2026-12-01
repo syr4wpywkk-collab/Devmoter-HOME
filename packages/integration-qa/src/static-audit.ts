@@ -47,6 +47,8 @@ export interface ProvenanceAudit {
 export interface ArchitectureAudit {
   host: string;
   arm64CiConfigured: boolean;
+  integrationCiActive: boolean;
+  integrationCiTemplateConfigured: boolean;
   platformSensitiveDependencies: string[];
   notes: string[];
 }
@@ -309,6 +311,9 @@ async function auditSecretPatterns(root: string, issues: QaIssue[]): Promise<voi
 
 async function auditArchitecture(root: string): Promise<ArchitectureAudit> {
   const securityWorkflow = await readFile(path.join(root, ".github/workflows/security-agent.yml"), "utf8").catch(() => "");
+  const integrationWorkflow = await readFile(path.join(root, ".github/workflows/integration-qa.yml"), "utf8").catch(() => "");
+  const integrationTemplate = await readFile(path.join(root, "docs/qa/integration-ci-workflow.yml"), "utf8").catch(() => "");
+  const integrationMatrixPresent = (text: string) => text.includes("ubuntu-24.04") && text.includes("ubuntu-24.04-arm") && text.includes("npm run check");
   const platformSensitiveDependencies = new Set<string>();
   for (const manifest of ["modules/fast/package.json", "apps/agent/package.json", "modules/base/package.json", "modules/wrapper/package.json"]) {
     try {
@@ -323,10 +328,13 @@ async function auditArchitecture(root: string): Promise<ArchitectureAudit> {
   return {
     host: process.arch,
     arm64CiConfigured: securityWorkflow.includes("ubuntu-24.04-arm"),
+    integrationCiActive: integrationMatrixPresent(integrationWorkflow),
+    integrationCiTemplateConfigured: integrationMatrixPresent(integrationTemplate),
     platformSensitiveDependencies: [...platformSensitiveDependencies].sort(),
     notes: [
       "Static architecture audit is an inventory only. Executable ARM64/x86_64 evidence must come from CI runners or real hardware.",
-      "TypeScript-only integration code is architecture-neutral; native and downloaded toolchains require runner coverage."
+      "TypeScript-only integration code is architecture-neutral; native and downloaded toolchains require runner coverage.",
+      "docs/qa/integration-ci-workflow.yml is a prepared template only; it produces no CI evidence until installed under .github/workflows/."
     ]
   };
 }
@@ -372,6 +380,17 @@ export async function auditIntegrationRepository(options: AuditOptions): Promise
   const architecture = await auditArchitecture(root);
   if (!architecture.arm64CiConfigured) {
     issues.push(issue("warning", "arm64-ci-missing", "the pre-existing Security Agent workflow does not advertise an ARM64 runner", undefined, ".github/workflows/security-agent.yml"));
+  }
+  if (!architecture.integrationCiActive) {
+    issues.push(issue(
+      "warning",
+      "arm64-integration-ci-inactive",
+      architecture.integrationCiTemplateConfigured
+        ? "the x86_64/ARM64 integration CI workflow is prepared as a template but is not active under .github/workflows/"
+        : "no x86_64/ARM64 integration CI workflow is active or prepared",
+      undefined,
+      architecture.integrationCiTemplateConfigured ? "docs/qa/integration-ci-workflow.yml" : ".github/workflows/integration-qa.yml"
+    ));
   }
 
   const counts = { blocker: 0, warning: 0, info: 0, total: 0 };
@@ -421,6 +440,8 @@ export function formatAuditMarkdown(report: IntegrationAuditReport): string {
   lines.push("", "## Architecture", "");
   lines.push(`- Host architecture during audit: \`${report.architecture.host}\``);
   lines.push(`- ARM64 CI configured in the pre-existing Security Agent workflow: ${report.architecture.arm64CiConfigured ? "yes" : "no"}`);
+  lines.push(`- Active x86_64/ARM64 integration CI workflow: ${report.architecture.integrationCiActive ? "yes" : "no"}`);
+  lines.push(`- Prepared integration CI template: ${report.architecture.integrationCiTemplateConfigured ? "yes" : "no"}`);
   lines.push(`- Platform-sensitive dependency inventory: ${report.architecture.platformSensitiveDependencies.join(", ") || "none found"}`);
   for (const note of report.architecture.notes) lines.push(`- ${note}`);
   lines.push("", "## Provenance", "");

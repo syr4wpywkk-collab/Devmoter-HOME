@@ -281,6 +281,46 @@ test("required sandbox mode blocks subagent start and approval acceptance", asyn
   assert.deepEqual(codex.approvals, [{ id: 7, decision: "accept" }]);
 });
 
+test("an active Codex run stop interrupts its current turn and becomes terminal", async t => {
+  const codex = new FakeCodex();
+  const service = createAgentRunService({ filePath: await tempFile(t), codex, resolveProject });
+  t.after(() => service.dispose());
+  const run = await service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "stop me",
+    context: { projectId: "project-1" }
+  });
+
+  const cancelled = await service.cancel(run.id);
+  assert.equal(cancelled.state, "cancelled");
+  assert.deepEqual(
+    codex.calls.find(call => call.method === "turn/interrupt")?.params,
+    { threadId: run.sessionId, turnId: run.turnId }
+  );
+  assert.equal((await service.getRun(run.id)).state, "cancelled");
+});
+
+test("a failed backend interrupt is not reported as a successful stop", async t => {
+  const codex = new FakeCodex();
+  const service = createAgentRunService({ filePath: await tempFile(t), codex, resolveProject });
+  t.after(() => service.dispose());
+  const run = await service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "stop failure",
+    context: { projectId: "project-1" }
+  });
+  const request = codex.request.bind(codex);
+  codex.request = async (method, params = {}) => {
+    if (method === "turn/interrupt") throw new Error("backend unreachable");
+    return request(method, params);
+  };
+
+  await assert.rejects(service.cancel(run.id), /backend unreachable/);
+  assert.equal((await service.getRun(run.id)).state, "running");
+});
+
 test("runs are bounded in wall-clock time and output size, and stay terminal", async t => {
   const codex = new FakeCodex();
   const service = createAgentRunService({ filePath: await tempFile(t), codex, resolveProject, maxRunMs: 30 });

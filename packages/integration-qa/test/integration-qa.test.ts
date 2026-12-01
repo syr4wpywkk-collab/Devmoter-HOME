@@ -75,6 +75,23 @@ test("static audit validates an adopted module manifest without inventing integr
   assert.ok(report.issues.some((issue) => issue.code === "manifest-missing" && issue.severity === "warning"));
 });
 
+test("architecture audit distinguishes a prepared integration CI template from an active workflow", async () => {
+  const root = fixtureRoot();
+  const workflow = "matrix:\n  os: [ubuntu-24.04, ubuntu-24.04-arm]\nsteps:\n  - run: npm run check\n";
+  mkdirSync(path.join(root, "docs/qa"), { recursive: true });
+  writeFileSync(path.join(root, "docs/qa/integration-ci-workflow.yml"), workflow);
+  const prepared = await auditIntegrationRepository({ root });
+  assert.equal(prepared.architecture.integrationCiTemplateConfigured, true);
+  assert.equal(prepared.architecture.integrationCiActive, false);
+  assert.ok(prepared.issues.some((item) => item.code === "arm64-integration-ci-inactive"));
+
+  mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(root, ".github/workflows/integration-qa.yml"), workflow);
+  const active = await auditIntegrationRepository({ root });
+  assert.equal(active.architecture.integrationCiActive, true);
+  assert.equal(active.issues.some((item) => item.code === "arm64-integration-ci-inactive"), false);
+});
+
 test("static audit rejects endpoints advertised for unimplemented capabilities", async () => {
   const root = fixtureRoot();
   const manifest = validFastManifest() as { capabilities: { id: string; status: string; endpoints?: unknown[] }[] };
