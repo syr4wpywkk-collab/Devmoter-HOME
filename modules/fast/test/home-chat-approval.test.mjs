@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectPendingApprovals, declineDelegatedApproval, parseDecline, inspectApprovalSafety } from "../server/home-chat-approval.mjs";
+import { projectPendingApprovals, declineDelegatedApproval, parseDecline, inspectApprovalSafety, acceptDelegatedApproval, fullCommandReview } from "../server/home-chat-approval.mjs";
 
 const record = (threadId = "thread-1", turnId = "turn-1") => ({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId, turnId, command: "test-command", secret: "never-return" } });
 const ticket = "dsachat_" + "a".repeat(64);
@@ -57,4 +57,28 @@ test("safety checks original request, records once and never grants approval", (
 test("ordinary advisory scan still requires manual review", () => {
   const safety = { loopDetector: { record: () => {}, inspect: () => ({ paused: false }) }, scanCommand: () => ({ dangerous: false }) };
   assert.equal(inspectApprovalSafety(record(), safety), "review-required");
+});
+
+test("one-time accept requires full unredacted command context and rechecks after policy", async () => {
+  const request = record();
+  request.params = { threadId: "thread-1", turnId: "turn-1", itemId: "item-1", command: "npm test", cwd: "/workspace/project", reason: "tests" };
+  const safety = { loopDetector: { record: () => {}, inspect: () => ({ paused: false }) }, scanCommand: () => ({ dangerous: false }) };
+  const requests = new Map([["7", request]]);
+  const preview = projectPendingApprovals(requests, "thread-1", "turn-1", String, safety, true)[0];
+  assert.deepEqual(preview.review, { command: "npm test", cwd: "/workspace/project", reason: "tests", itemId: "item-1" });
+  const input = { version: 1, backend: "codex", action: "accept-approval", threadId: "thread-1", turnId: "turn-1", approvalId: preview.approvalId, ticket };
+  const calls = [];
+  const deps = { requests, authorize: async () => true, safety, redact: String, checkExecution: async () => {}, accept: (id, decision) => { calls.push([id, decision]); requests.delete(String(id)); } };
+  assert.equal((await acceptDelegatedApproval(input, { ...deps, authorize: async () => false })).status, 403);
+  assert.equal((await acceptDelegatedApproval(input, { ...deps, checkExecution: async () => { throw Error("blocked"); } })).status, 503);
+  assert.equal((await acceptDelegatedApproval(input, { ...deps, checkExecution: async () => { request.params.command = "changed"; } })).status, 409);
+  assert.equal(calls.length, 0);
+  request.params.command = "npm test";
+  const refreshed = projectPendingApprovals(requests, "thread-1", "turn-1", String, safety, true)[0];
+  assert.notEqual(refreshed.approvalId, preview.approvalId);
+  assert.equal((await acceptDelegatedApproval({ ...input, approvalId: refreshed.approvalId }, deps)).status, 200);
+  assert.deepEqual(calls, [[7, "accept"]]);
+  assert.equal(fullCommandReview({ ...request, params: { ...request.params, additionalPermissions: { network: true } } }, String), null);
+  assert.equal(fullCommandReview(request, () => "[redacted]"), null);
+  assert.equal(fullCommandReview({ ...request, method: "item/fileChange/requestApproval" }, String), null);
 });
