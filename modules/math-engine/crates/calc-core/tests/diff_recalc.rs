@@ -353,3 +353,26 @@ fn dynamic_reference_cycle_stays_circular_on_reads() {
         );
     }
 }
+
+#[test]
+fn mixed_dynamic_reference_is_repaired_in_the_same_recalculation() {
+    let mut e = engine();
+    set(&mut e, "A1", "=INDIRECT(\"B1\")+RAND()*0");
+    set(&mut e, "B1", "=2");
+    e.recalculate().unwrap();
+    assert_eq!(get(&mut e, "A1"), Value::Number(2.0));
+    set(&mut e, "B1", "=5");
+    e.recalculate().unwrap();
+    assert_eq!(get(&mut e, "A1"), Value::Number(5.0));
+}
+
+#[test]
+fn mixed_dynamic_random_formula_is_stable_across_clean_reads() {
+    let mut e = engine();
+    set(&mut e, "A1", "=INDIRECT(\"B1\")+RAND()");
+    set(&mut e, "B1", "=2");
+    let first = get(&mut e, "A1");
+    assert!((2.0..3.0).contains(&num(&first)));
+    assert_eq!(get(&mut e, "A1"), first);
+    assert_eq!(get(&mut e, "A1"), first);
+}

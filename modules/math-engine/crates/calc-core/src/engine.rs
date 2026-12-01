@@ -478,7 +478,7 @@ impl CalcEngine {
                 .volatile
                 .iter()
                 .filter(|id| {
-                    self.is_dynamic(id)
+                    self.is_read_refreshable(id)
                         && !matches!(self.values.get(id), Some(Value::Error(CalcError::Circ)))
                 })
                 .copied()
@@ -512,10 +512,11 @@ impl CalcEngine {
                 if !self.dirty.contains(&id) {
                     continue;
                 }
+                if !early_dynamic.is_empty() {
+                    evaluated_any = true;
+                }
                 if self.is_dynamic(&id) {
                     early_dynamic.push(id);
-                } else if !early_dynamic.is_empty() {
-                    evaluated_any = true;
                 }
                 let expr = self.parsed[&id].clone();
                 // Release the old spill *before* evaluating so the
@@ -568,15 +569,24 @@ impl CalcEngine {
         Ok(report)
     }
 
-    /// A volatile formula without a random/clock call (`INDIRECT`,
-    /// `OFFSET`): deterministic, but its targets are unknown statically.
+    /// Dynamic references need repair even when the same expression also
+    /// contains a random/clock call. Classify calls individually rather than
+    /// excluding the whole expression because it is nondeterministic.
     fn is_dynamic(&self, id: &CellId) -> bool {
         self.volatile.contains(id)
             && self.parsed.get(id).is_some_and(|e| {
-                !expr_calls(e, &|n| {
-                    NONDETERMINISTIC.iter().any(|f| f.eq_ignore_ascii_case(n))
+                expr_calls(e, &|n| {
+                    self.registry.is_volatile(n) && !is_nondeterministic(n)
                 })
             })
+    }
+
+    /// Only deterministic dynamic formulas may refresh on otherwise clean
+    /// reads. Mixed formulas are repaired within a recalculation, but must
+    /// not regenerate their random/clock values on every get_value call.
+    fn is_read_refreshable(&self, id: &CellId) -> bool {
+        self.is_dynamic(id)
+            && self.parsed.get(id).is_some_and(|e| !expr_calls(e, &is_nondeterministic))
     }
 
     /// Store a formula result for `id`, handling spill bookkeeping.
@@ -885,6 +895,10 @@ impl CalcEngine {
 /// Volatile functions whose result changes without any input change.
 const NONDETERMINISTIC: [&str; 5] = ["RAND", "RANDBETWEEN", "RANDARRAY", "NOW", "TODAY"];
 
+fn is_nondeterministic(name: &str) -> bool {
+    NONDETERMINISTIC.iter().any(|f| f.eq_ignore_ascii_case(name))
+}
+
 /// Does `expr` contain a call the registry marks volatile?
 fn expr_is_volatile(expr: &Expr, registry: &dyn FunctionRegistry) -> bool {
     expr_calls(expr, &|name| registry.is_volatile(name))
@@ -935,5 +949,38 @@ fn cell_boundary_value(v: Value) -> Value {
         // evaluation paths.
         Value::Reference(_) => Value::Error(CalcError::Value),
         v => v,
+    }
+}
+
+#[cfg(test)]
+mod dynamic_repair_tests {
+    use super::*;
+
+    struct VolatileRegistry;
+    impl FunctionRegistry for VolatileRegistry {
+        fn lookup(&self, _name: &str) -> Option<crate::registry::Function> {
+            None
+        }
+
+        fn is_volatile(&self, name: &str) -> bool {
+            ["INDIRECT", "OFFSET", "RAND"].iter().any(|f| f.eq_ignore_ascii_case(name))
+        }
+    }
+
+    #[test]
+    fn mixed_volatile_formulas_are_repaired_but_not_refreshed_on_clean_reads() {
+        let mut engine = CalcEngine::new();
+        engine.set_registry(Box::new(VolatileRegistry));
+        let sheet_id = engine.add_sheet("Sheet1").unwrap();
+        for (address, formula, col, dynamic, refreshable) in [
+            ("A1", "=INDIRECT(\"D1\")+RAND()*0", 0, true, false),
+            ("B1", "=INDIRECT(\"D1\")", 1, true, true),
+            ("C1", "=RAND()", 2, false, false),
+        ] {
+            engine.set_cell("Sheet1", address, CellInput::from_typed(formula)).unwrap();
+            let id = CellId { sheet_id, row: 0, col };
+            assert_eq!(engine.is_dynamic(&id), dynamic, "{formula}");
+            assert_eq!(engine.is_read_refreshable(&id), refreshable, "{formula}");
+        }
     }
 }
