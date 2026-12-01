@@ -25,6 +25,7 @@ export function FastWorkspace() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
   const [filter, setFilter] = useState<string>("all");
+  const [thread, setThread] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
     setState({ kind: "loading" });
@@ -73,10 +74,54 @@ export function FastWorkspace() {
       </select></label>
       {sessions.length ? <ul className="dm-entity-list">
         {sessions.map(s => <li key={s.backend + ":" + s.id}>
-          <span>{s.title ?? s.id} <small className="dm-muted">{s.backend}</small></span>
+          <span>{s.backend === "codex" ? <button type="button" className="dm-button" onClick={() => setThread(s.id)}>{s.title ?? s.id}</button> : s.title ?? s.id} <small className="dm-muted">{s.backend}</small></span>
           <span className="dm-muted">{s.active === true ? t("integration.active") : ""} {s.updatedAt ? formatTime(s.updatedAt) : "—"}</span>
         </li>)}
       </ul> : <p>{t("workspace.fast.noSessions")}</p>}
+      {thread ? <ThreadHistory key={thread} threadId={thread} onClose={() => setThread(null)} /> : null}
     </> : null}
+  </section>;
+}
+
+function ThreadHistory({ threadId, onClose }: { threadId: string; onClose: () => void }) {
+  const { t } = useI18n();
+  const [result, setResult] = useState<{ messages: { role: "user" | "assistant"; text: string }[]; truncated: boolean } | null>(null);
+  const [status, setStatus] = useState<"loading" | "unavailable" | "unauthorized" | "ready">("loading");
+  useEffect(() => {
+    const controller = new AbortController();
+    let disposed = false;
+    const timeout = setTimeout(() => controller.abort(), 20000);
+    void (async () => {
+      try {
+        const reply = await fetch(`${HOME_API_PREFIX}/workspaces/fast/chat/read`, {
+          method: "POST", credentials: "same-origin", cache: "no-store", signal: controller.signal,
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ version: 1, backend: "codex", action: "read-thread", threadId })
+        });
+        if (disposed) return;
+        if (reply.status === 401 || reply.status === 403) { setStatus("unauthorized"); return; }
+        if (!reply.ok) throw new Error("unavailable");
+        const data: unknown = await reply.json();
+        if (!isObject(data) || data.threadId !== threadId || data.version !== 1 || data.backend !== "codex" ||
+            typeof data.truncated !== "boolean" || !Array.isArray(data.messages) || data.messages.length > 100) throw new Error("invalid");
+        const messages: { role: "user" | "assistant"; text: string }[] = [];
+        let total = 0;
+        for (const item of data.messages) {
+          if (!isObject(item) || (item.role !== "user" && item.role !== "assistant") || typeof item.text !== "string" || item.text.length > 8192) throw new Error("invalid");
+          total += item.text.length;
+          if (total > 65536) throw new Error("invalid");
+          messages.push({ role: item.role, text: item.text });
+        }
+        if (!disposed) { setResult({ messages, truncated: data.truncated }); setStatus("ready"); }
+      } catch { if (!disposed) setStatus("unavailable"); }
+      finally { clearTimeout(timeout); }
+    })();
+    return () => { disposed = true; clearTimeout(timeout); controller.abort(); };
+  }, [threadId]);
+  return <section aria-label={t("workspace.fast.history")}>
+    <div className="dm-card-title-row"><h3>{t("workspace.fast.history")}</h3><button className="dm-button" type="button" onClick={onClose}>{t("workspace.fast.closeHistory")}</button></div>
+    {status !== "ready" ? <p role="status">{t(`workspace.fast.${status}` as MessageKey)}</p> : null}
+    {result?.truncated ? <p className="dm-muted">{t("workspace.fast.historyTruncated")}</p> : null}
+    {result?.messages.map((m, i) => <div className="dm-card" key={i}><strong>{m.role === "user" ? t("workspace.fast.you") : "Codex"}</strong><pre style={{ whiteSpace: "pre-wrap", overflowWrap: "anywhere" }}>{m.text}</pre></div>)}
   </section>;
 }
