@@ -1244,6 +1244,11 @@ export function createBrowserSessionManager({
     let result;
     try {
       result = await run;
+    } catch (error) {
+      // A helper may translate a failed CDP lookup into a selector error.
+      // Cancellation and lost driver ownership must take precedence.
+      guard();
+      throw error;
     } finally {
       session.queuedActions -= 1;
     }

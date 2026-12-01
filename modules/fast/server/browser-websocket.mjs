@@ -91,16 +91,17 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     controller.abort();
     handle?.detach();
   };
+  const close = (code, reason) => {
+    detach();
+    webSocket.close(code, String(reason || "").slice(0, 120));
+  };
   const send = value => {
     if (live()) webSocket.send(value);
   };
   const sink = {
     event: event => send(JSON.stringify(event)),
     frame: frame => send(encodeFrame(frame)),
-    close: (code, reason) => {
-      detach();
-      webSocket.close(code, String(reason || "").slice(0, 120));
-    }
+    close
   };
   // Listeners go on before attaching: a socket error after a failed attach
   // must not become an unhandled 'error' event.
@@ -112,7 +113,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
   try {
     handle = manager.attachViewer(grant.sessionId, sink, { deviceId: grant.deviceId });
   } catch (error) {
-    try { webSocket.close(4003, errorCode(error)); } catch {}
+    try { close(4003, errorCode(error)); } catch {}
     return null;
   }
   webSocket.on("message", (data, isBinary) => {
@@ -124,16 +125,16 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     }
     windowCount += 1;
     if (windowCount > MAX_MESSAGES_PER_SECOND) {
-      webSocket.close(4029, "rate_limited");
+      close(4029, "rate_limited");
       return;
     }
     if (isBinary || data.length > MAX_CLIENT_MESSAGE_BYTES) {
-      webSocket.close(4400, "bad_message");
+      close(4400, "bad_message");
       return;
     }
     let message;
     try { message = JSON.parse(String(data)); } catch {
-      webSocket.close(4400, "bad_message");
+      close(4400, "bad_message");
       return;
     }
     if (message?.t === "ack" && Number.isSafeInteger(message.seq)) {
@@ -168,7 +169,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     } else if (message?.t === "ping") {
       send(JSON.stringify({ t: "pong" }));
     } else {
-      webSocket.close(4400, "bad_message");
+      close(4400, "bad_message");
     }
   });
   return handle;

@@ -192,6 +192,7 @@ function createRemoteBrowser() {
   let session: BrowserSession | null = null;
   let socket: WebSocket | null = null;
   let socketGeneration = 0;
+  let refreshSequence = 0;
   let reconnectTimer: number | null = null;
   let reconnectDelay = RECONNECT_MIN_MS;
   let reconnectAttempts = 0;
@@ -250,13 +251,16 @@ function createRemoteBrowser() {
 
   async function refresh({ reconnecting = false } = {}) {
     const id = projectId();
+    const epoch = socketGeneration;
+    const sequence = ++refreshSequence;
+    const current = () => isOpen && projectId() === id && socketGeneration === epoch && refreshSequence === sequence;
     if (!id) {
       showEmpty(t("remoteBrowser.selectProject"), false);
       return;
     }
     try {
       const data = await requestJson<BrowserStatus>("/api/browser?projectId=" + encodeURIComponent(id));
-      if (!isOpen || projectId() !== id) return;
+      if (!current()) return;
       if (data.session?.active) {
         acceptSession(data.session);
         render();
@@ -269,7 +273,7 @@ function createRemoteBrowser() {
         showEmpty(t("remoteBrowser.idle"), true);
       }
     } catch (error) {
-      if (!isOpen) return;
+      if (!current()) return;
       // A refresh that fails mid-reconnect (network switch, host restart) keeps
       // retrying with backoff; after the last attempt the user retries by hand.
       if (reconnecting && reconnectAttempts < RECONNECT_MAX_ATTEMPTS) {

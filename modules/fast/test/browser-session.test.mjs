@@ -890,3 +890,32 @@ test("#154 disconnect cancels remaining commands in an in-flight action", async 
   assert.equal(spawns[0].child.calls.filter(call => call.method === "Input.dispatchMouseEvent").length, 1);
   assert.equal(manager.get(session.id, { deviceId: "d" }).active, true);
 });
+
+test("#154 a delayed screencast refresh cannot be delivered to a newly attached viewer", async t => {
+  const shot = gateOn(message => message.method === "Page.captureScreenshot");
+  const { manager, spawns } = await setup(t, { chrome: { gate: message => shot.gate(message) } });
+  const { session } = await manager.start("p1", { deviceId: "d" });
+  const child = spawns[0].child;
+  const frames = [];
+  const viewer = manager.attachViewer(session.id, {
+    event() {}, frame: frame => frames.push(frame), close() {}
+  }, { deviceId: "d" });
+  const jpeg = Buffer.from([0xff, 0xd8]).toString("base64");
+  child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 1 });
+  child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 2 });
+  viewer.ack(frames[0].seq);
+  viewer.ack(frames[1].seq);
+  await shot.reached.promise;
+  viewer.detach();
+  const nextFrames = [];
+  const next = manager.attachViewer(session.id, {
+    event() {}, frame: frame => nextFrames.push(frame), close() {}
+  }, { deviceId: "d" });
+  try {
+    shot.release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nextFrames.length, 0);
+    child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 3 });
+    assert.equal(nextFrames.length, 1);
+  } finally { next.detach(); }
+});
