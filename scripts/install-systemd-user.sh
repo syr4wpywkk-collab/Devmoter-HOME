@@ -260,6 +260,8 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_PORT=$PORT"
       echo "# DEVMOTER_HOME_FAST_URL=http://127.0.0.1:8787"
       echo "# DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:$SECURITY_PORT"
+      echo "# Per-module service credentials are provisioned by this installer; never reuse the owner token."
+      echo "#   bash scripts/setup-integration-service-auth.sh   # explicit re-provision using the same canonical paths"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
       echo "# DEVMOTER_SECURITY_DIR=$HOME/.devmoter/security"
       echo "# DEVMOTER_SECURITY_BIN_DIR=$HOME/.local/share/devmoter-home/bin"

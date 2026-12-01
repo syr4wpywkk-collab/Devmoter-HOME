@@ -40,6 +40,7 @@ npm run start          # serves UI + API on http://127.0.0.1:8790
 | `DEVMOTER_HOME_SECURITY_URL` | unset | Loopback base URL of `devmoter-security serve` (default `http://127.0.0.1:8795`). HOME reads `GET /v1/posture`. |
 | `DEVMOTER_HOME_AUTH` | `off` | `required` makes every API call except `/health` and `/auth/*` need a sign-in with a Security Agent account (`devmoter-security identity init --user U`). The session token lives only in an `HttpOnly; SameSite=Strict` cookie; POSTs need a same-origin JSON request. If the agent is unreachable, signed-in requests get 503 (fail closed). |
 | `DEVMOTER_HOME_SECURITY_TOKEN_FILE` | `$DEVMOTER_SECURITY_DIR/api-token` (default `~/.devmoter/security/api-token`) | Owner-only API token created by `devmoter-security serve`; sent as `Authorization: Bearer` to `/v1/posture` and never forwarded to the UI. |
+| `DEVMOTER_HOME_SERVICE_TOKEN_FILE` | unset in development; `~/.config/devmoter-home/service-tokens/home.token` in the managed unit | File containing a Security Agent `service:home` token (`dsasvc_` + 64 lowercase hex chars, 0600). Used only server-to-server for declared `service-token` integration endpoints. Owner API tokens and other bearer values are rejected. |
 | `DEVMOTER_HOME_ALLOWED_HOSTS` | unset | Comma-separated exact DNS names (e.g. your Tailscale Serve name `pc.tailnet.ts.net`) accepted in the `Host` header besides loopback names. Wildcards, IPs and ports are refused at startup. The server still binds to loopback only. |
 
 To use HOME from another device, forward the port over SSH (`ssh -L 8790:127.0.0.1:8790 host`); do not expose it publicly.
@@ -83,6 +84,15 @@ devmoter                                          # builds + starts the Security
 devmoter security identity init --user NAME       # first account (prompts for a password)
 tailscale serve --bg http://127.0.0.1:8788        # https://your-pc.your-tailnet.ts.net/ → HOME
 ```
+
+
+FAST's canonical capabilities and operational summary are intentionally protected. The managed installer provisions separate, narrowly scoped Security Agent credentials for HOME and each enabled module. The owner can explicitly re-run the same provisioning path:
+
+```bash
+bash scripts/setup-integration-service-auth.sh
+```
+
+The canonical token files are under `~/.config/devmoter-home/service-tokens/` (0600). Existing valid credentials are reused; token values are never printed. The FAST sign-in scope is enabled only by the separate explicit owner setting. HOME never falls back to the owner token or disables authentication if the module rejects a service credential. An installation using the earlier `home-service-token`, `fast-service-token` or `integration-service-auth.env` files must review and explicitly revoke unused legacy credentials; the managed units no longer read those legacy files. The helper does not start services or delete old files.
 
 ### Modules started with HOME
 
