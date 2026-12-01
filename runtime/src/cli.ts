@@ -7,6 +7,7 @@ import { loadRuntimeConfig, publicRuntimeConfig, validateRuntimeConfig, type Run
 import { enabledServices, orderForAction, selectServices } from "./model.ts";
 import { collectPortDiagnostics, type PortDiagnostics } from "./ports.ts";
 import { architectureSupported, collectResources, collectServiceStatuses, controlServices, formatBytes, nodeVersionSupported } from "./runtime.ts";
+import { bindingsForRuntime, provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, type ServiceTokenBinding, type ServiceTokenResult } from "./service-tokens.ts";
 import { makeSpawnRunner, showUnit, systemdUserAvailable, unitAutoStartEnabled, userLingerState, type CommandRunner } from "./systemd.ts";
 
 interface Io {
@@ -92,6 +93,30 @@ function printStatus(io: Io, statuses: Awaited<ReturnType<typeof collectServiceS
   }
 }
 
+function printTokenResults(io: Io, results: readonly ServiceTokenResult[]): void {
+  for (const result of results) {
+    if (result.state === "issued") io.out(`security service token issued for ${result.id}`);
+    if (result.state === "failed" || result.state === "skipped" || result.detail) io.err(`warning: security service token ${result.id}: ${result.detail ?? result.state}`);
+  }
+}
+
+function tokenBindingsForServices(services: readonly ManagedService[], config: RuntimeConfig): ServiceTokenBinding[] {
+  const modules = new Set(services.map((service) => service.moduleId));
+  return scopedServiceTokenBindings(config).filter((binding) =>
+    (binding.id === "home" && modules.has("home")) ||
+    (binding.id === "fast" && modules.has("fast") && config.modules.fast.enabled.value) ||
+    (binding.id === "base" && modules.has("base") && config.modules.base.enabled.value) ||
+    (binding.id === "devagent" && modules.has("devagent") && config.modules.agent.enabled.value)
+  );
+}
+
+function provisionTokens(config: RuntimeConfig, env: NodeJS.ProcessEnv, io: Io, bindings?: readonly ServiceTokenBinding[]): ServiceTokenResult[] {
+  if (!config.security.enabled.value) return [];
+  const results = provisionServiceTokens({ config, processEnv: env, ...(bindings ? { bindings } : {}) });
+  printTokenResults(io, results);
+  return results;
+}
+
 function portGate(config: RuntimeConfig, io: Io, allowLegacyFast: boolean, runner: CommandRunner): { ok: boolean; diagnostics: PortDiagnostics } {
   const diagnostics = collectPortDiagnostics(config, { allowLegacyFast, runner });
   for (const conflict of diagnostics.conflicts) {
@@ -117,6 +142,7 @@ async function controlCommand(action: "start" | "stop" | "restart", args: readon
     return 1;
   }
   const runner = makeSpawnRunner(env);
+  if (action !== "stop") provisionTokens(config, env, io, tokenBindingsForServices(selection.services, config));
   if (action !== "stop" && !portGate(config, io, false, runner).ok) {
     io.err("ポート競合を解消してください。管理対象外のプロセスは停止しません。");
     return 1;
@@ -238,6 +264,25 @@ function configCommand(args: readonly string[], env: NodeJS.ProcessEnv, io: Io):
   return 2;
 }
 
+function provisionTokensCommand(args: readonly string[], env: NodeJS.ProcessEnv, io: Io): number {
+  const config = load(env);
+  if (!config.security.enabled.value) {
+    io.out("security service tokens: skipped because DEVMOTER_SECURITY_AGENT=off");
+    return 0;
+  }
+  const requested = args.slice(1).filter((arg) => !arg.startsWith("--"));
+  const unknown = requested.filter((id) => !SERVICE_TOKEN_BINDINGS.some((binding) => binding.id === id));
+  if (unknown.length > 0) {
+    io.err(`unknown service token binding: ${unknown.join(", ")}`);
+    return 2;
+  }
+  const bindings = requested.length > 0
+    ? scopedServiceTokenBindings(config).filter((binding) => requested.includes(binding.id))
+    : bindingsForRuntime(config);
+  const results = provisionTokens(config, env, io, bindings);
+  return results.some((result) => result.state === "failed") ? 1 : 0;
+}
+
 export async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = process.env, io: Io = defaultIo, repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..")): Promise<number> {
   const command = args[0];
   if (!command || command === "--help" || command === "-h") {
@@ -249,6 +294,7 @@ export async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = p
   if (command === "doctor") return doctorCommand(args, env, io);
   if (command === "resources") return resourcesCommand(args, env, io, repoRoot);
   if (command === "config") return configCommand(args, env, io);
+  if (command === "provision-service-tokens") return provisionTokensCommand(args, env, io);
   io.err(`unknown command: ${command}\n${usage()}`);
   return 2;
 }

@@ -63,9 +63,22 @@ export class HttpSecurityAgent implements SecurityAuthorizer {
 
   async status(): Promise<SecurityStatus> {
     if (this.configError) return { configured: true, available: false, detail: this.configError };
+    const target = new URL('/v1/check', `${this.url}/`);
+    target.searchParams.set('principal', this.principal);
+    target.searchParams.set('op', 'read');
     try {
-      const res = await this.fetchImpl(`${this.url}/v1/health`, { redirect: 'error', signal: AbortSignal.timeout(this.timeoutMs) });
-      return { configured: true, available: res.ok, detail: res.ok ? null : `HTTP ${res.status}` };
+      const res = await this.fetchImpl(target, {
+        headers: { authorization: `Bearer ${this.token}` },
+        redirect: 'error',
+        signal: AbortSignal.timeout(this.timeoutMs),
+      });
+      if (res.status === 401) return { configured: true, available: false, detail: 'security_agent_token_rejected' };
+      if (res.status !== 200 && res.status !== 403) return { configured: true, available: false, detail: `HTTP ${res.status}` };
+      const body = (await res.json()) as { allowed?: unknown };
+      if (typeof body.allowed !== 'boolean' || body.allowed !== (res.status === 200)) {
+        return { configured: true, available: false, detail: 'security_agent_malformed_decision' };
+      }
+      return { configured: true, available: true, detail: null };
     } catch {
       return { configured: true, available: false, detail: 'security_agent_unreachable' };
     }

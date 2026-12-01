@@ -12,7 +12,7 @@ Environment=POCKET_HOST=127.0.0.1
 Environment=POCKET_PORT=@FAST_PORT@
 Environment=OPENCODE_PORT=@OPENCODE_PORT@
 EnvironmentFile=-@FAST_BASE_ENV@
-EnvironmentFile=-@CONFIGDIR@/integration-service-auth.env
+@FAST_SECURITY_ENV@
 ExecStart=/usr/bin/env bash @WORKDIR@/modules/fast/scripts/systemd-entrypoint.sh
 Restart=always
 RestartSec=5
