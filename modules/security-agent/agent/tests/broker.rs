@@ -144,7 +144,9 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
     assert_eq!(b["lease"]["expires_at"], now + 10 * 60_000);
     assert_eq!(b["lease"]["destinations"][0], "https://api.openai.com:443");
 
-    let use_body_for = |lease_id: &str, dest: &str| json!({ "lease_id": lease_id, "secret_id": id, "purpose": "codex run", "destination": dest, "operation": "chat" }).to_string();
+    let use_body_for = |lease_id: &str, dest: &str| {
+        json!({ "lease_id": lease_id, "secret_id": id, "purpose": "codex run", "destination": dest, "operation": "chat" }).to_string()
+    };
     let use_body = |dest: &str| use_body_for(&lease, dest);
     let use_as = |t: Option<&str>, body: &str, at: u64| -> (u16, Value) {
         let auth = t.map(|t| format!("Bearer {t}"));
@@ -246,13 +248,7 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
     let doomed = b["lease"]["id"].as_str().unwrap().to_string();
     let doomed_use = use_body_for(&doomed, "https://api.openai.com");
     assert_eq!(use_as(Some(&fast), &doomed_use, now + 70_001).0, 200);
-    let (st, b) = call(
-        "POST",
-        "/v1/vault/secrets/revoke",
-        Some(&token),
-        &json!({ "id": id }).to_string(),
-        now + 70_002,
-    );
+    let (st, b) = call("POST", "/v1/vault/secrets/revoke", Some(&token), &json!({ "id": id }).to_string(), now + 70_002);
     assert_eq!(st, 200, "{b}");
     assert!(b["leases_revoked"].as_u64().unwrap() >= 1, "{b}");
     assert_eq!(use_as(Some(&fast), &doomed_use, now + 70_003).1["error"], "lease-denied");

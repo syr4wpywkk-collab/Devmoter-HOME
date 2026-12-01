@@ -113,3 +113,24 @@ export function controlUnits(action: "start" | "stop" | "restart", units: readon
     return { unit, ok: result.status === 0, message };
   });
 }
+
+export function unitAutoStartEnabled(unitFileState: string): boolean {
+  return unitFileState === "enabled";
+}
+
+export type LingerState = "enabled" | "disabled" | "unknown";
+
+export function parseLingerOutput(text: string): LingerState {
+  const first = text.trim().split(/\r?\n/, 1)[0]?.trim().toLowerCase() ?? "";
+  const value = first.startsWith("linger=") ? first.slice("linger=".length) : first;
+  if (["yes", "true", "1"].includes(value)) return "enabled";
+  if (["no", "false", "0"].includes(value)) return "disabled";
+  return "unknown";
+}
+
+export function userLingerState(user: string, runner: CommandRunner = spawnRunner): LingerState {
+  if (user.trim() === "") return "unknown";
+  const result = runner("loginctl", ["show-user", user, "--property=Linger", "--value"]);
+  if (result.status !== 0) return "unknown";
+  return parseLingerOutput(result.stdout);
+}

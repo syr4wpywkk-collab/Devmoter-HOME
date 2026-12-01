@@ -45,6 +45,24 @@ test("framework selection: shared weighted-sum totals are exact and zero weights
   assert.equal(proposeArchitecture(req({ url: "https://a.example" }), host).decisionEngine.used, true);
 });
 
+test("framework selection: BASE database engines remain explicit unimplemented design candidates", () => {
+  const host = detectHost();
+  for (const engine of ["postgresql", "duckdb", "valkey"] as const) {
+    const proposal = proposeArchitecture(req({ url: "https://a.example", database: engine }), host);
+    assert.equal(proposal.database.engine, engine, `${engine} must not silently fall back to sqlite`);
+    assert.equal(proposal.database.provider, "base");
+    assert.match(proposal.database.reason, /未導入/);
+    const check = proposal.verification.checks.find((c) => c.id === engine);
+    assert.equal(check?.generator, "planned");
+    assert.equal(check?.buildableHere, false);
+    assert.match(check?.buildNote ?? "", /generator not implemented yet/);
+  }
+  const sqlite = proposeArchitecture(req({ url: "https://a.example", database: "sqlite" }), host);
+  assert.equal(sqlite.database.engine, "sqlite");
+  assert.equal(sqlite.database.provider, "wrapper-local");
+  assert.equal(sqlite.verification.checks.find((c) => c.id === "sqlite")?.generator, "implemented");
+});
+
 test("framework selection: unknown or rejected frameworks fail verification", () => {
   const host = detectHost();
   const result = verifyStack(["tauri", "pake", "nativefier"], host);

@@ -10,14 +10,14 @@ import type { OverviewState } from "../hooks/useOverview.ts";
 export function HomePage({ overview, modules }: { overview: OverviewState; modules: readonly ModuleDefinition[] }) {
   return (
     <>
-      <SystemOverview overview={overview} moduleTotal={modules.length} />
+      <SystemOverview overview={overview} modules={modules} />
       <IntegrationDashboard modules={modules} reports={overview.data?.modules} connection={overview.connection} security={overview.data?.security} />
       <ModuleLauncher modules={modules} reports={overview.data?.modules} connection={overview.connection} />
       <div className="dm-split">
         <QuickActions />
         <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} compact />
       </div>
-      <RecentActivity data={overview.data} modules={modules} />
+      <RecentActivity data={overview.data} modules={modules} connection={overview.connection} />
     </>
   );
 }

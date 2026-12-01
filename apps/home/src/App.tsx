@@ -12,7 +12,7 @@ import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { ModulePage } from "./pages/ModulePage.tsx";
-import { ActivityPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import type { Command } from "./features/command-palette/commands.ts";
 import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
@@ -65,7 +65,15 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
     return [
       ...NAV_ITEMS.map((item) => ({ id: `nav-${item.section}`, group: "navigation" as const, label: t("palette.go", { name: t(item.label) }), icon: item.icon, run: () => navigate(item.section) })),
       ...modules.map((m) => ({ id: `module-${m.id}`, group: "modules" as const, label: m.name, keywords: `${m.id} ${text(m.description)}`, icon: m.icon, run: () => navigate(m.nav) })),
-      ...QUICK_ACTIONS.map((a) => ({ id: `action-${a.id}`, group: "actions" as const, label: t(a.label), icon: a.icon, disabled: true, hint: t("actions.planned") })),
+      ...QUICK_ACTIONS.map((a) => ({
+        id: `action-${a.id}`,
+        group: "actions" as const,
+        label: t("actions.paletteGuide", { name: t(a.label), destination: t(a.destinationLabel) }),
+        keywords: `${t(a.label)} ${t(a.detail)}`,
+        icon: a.icon,
+        hint: t("actions.planned"),
+        run: () => navigate(a.target)
+      })),
       { id: "recovery", group: "actions", label: t("palette.recovery"), icon: "lifebuoy", run: () => location.assign("/recovery.html") },
       { id: "theme", group: "preferences", label: t("palette.toggleTheme"), icon: "sun", run: () => update({ theme: isDark ? "light" : "dark" }) },
       { id: "locale", group: "preferences", label: t("palette.toggleLanguage"), icon: "info", run: () => update({ locale: preferences.locale === "ja" ? "en" : "ja" }) },
@@ -78,6 +86,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
 
   let page: React.ReactNode;
   if (route === "security") page = <SecurityPage overview={overview} modules={modules} auth={auth} />;
+  else if (route === "projects") page = <ProjectsPage overview={overview} modules={modules} connection={overview.connection} />;
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} modules={modules} reports={overview.data?.modules} connection={overview.connection} />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
   else if (route === "settings") {

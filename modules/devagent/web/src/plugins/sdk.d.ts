@@ -4,7 +4,7 @@
  *
  * This is the public type surface for ``window.__HERMES_PLUGIN_SDK__`` and
  * ``window.__HERMES_PLUGINS__``, the globals the dashboard host exposes to
- * plugin bundles (see ``web/src/plugins/registry.ts::exposePluginSDK``).
+ * plugin bundles (see ``web/src/plugins/sdk.ts::exposePluginSDK``).
  *
  * STATUS: spike. This file documents the contract and gives plugin authors
  * (in-repo IIFEs and external bundles alike) editor types without bundling

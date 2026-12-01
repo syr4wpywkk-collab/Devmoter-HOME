@@ -243,13 +243,21 @@ its process/container boundary.
 FAST's Office/XLSX path currently consumes a **vendored copy** of the WASM
 package under `modules/fast/vendor/calc-wasm/`, loaded by
 `modules/fast/server/office/calc-engine.mjs`; `modules/fast/scripts/build-calc-engine.mjs`
-copies a build from `modules/math-engine` into FAST. FAST also carries a
-duplicated `modules/fast/math-engine/` source/fixture tree.
+copies a build from `modules/math-engine` into FAST. FAST previously also
+carried a duplicated `modules/fast/math-engine/` source/fixture tree; that
+duplicate (and the duplicated `modules/fast/base/` tree) was removed by the
+storage cleanup for #248, leaving `modules/math-engine` and `modules/base`
+as the only canonical sources. The vendored `calc-wasm` build artifact above
+remains a build copy.
 
-That duplication is a drift risk. This session treats `modules/math-engine` as
-the canonical source but does not modify FAST's track-owned files. FAST/Office
-integration work should migrate consumers to one build artifact/versioned
-interface, then update or remove the duplicate in the owning track.
+Verification in #271 identified artifact drift: FAST's compiled artifact exposes
+the old constructor/getValue surface but lacks canonical `WasmWorkbook.empty()`,
+`getCalculatedValue()`, `setEvaluationTimeoutMs()` and `setMaxEvalSteps()`.
+FAST's adapter probes the artifact and fails closed for workbook shapes the old
+artifact cannot represent. A complete fix requires rebuilding the WASM artifact
+from the canonical tree (see `modules/fast/vendor/calc-wasm/NOTICE.md`) and
+refreshing FAST's generated bundle; until then the runtime must be reported as
+the legacy path, not as completed canonical Math Engine integration.
 
 ### DevAgent
 

@@ -608,7 +608,7 @@ export function createTerminalManager(options = {}) {
   }
 
   async function input(req, res, id) {
-    const session = await getAuthorizedSession(req, res, id);
+    const session = await getAuthorizedSession(req, res, id, { allowClosed: false });
     if (!session) return;
     try {
       const payload = await readJson(req, 48 * 1024);

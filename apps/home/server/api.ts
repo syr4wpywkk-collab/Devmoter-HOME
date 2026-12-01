@@ -1,6 +1,8 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
+import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
+import { projectFastWorkspace } from "./fast-workspace.ts";
 import { EventLog } from "./events.ts";
 import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -26,7 +28,7 @@ export interface HomeApiOptions {
   authFetch?: AuthFetcher;
   statusTtlMs?: number;
   eventWindowMs?: number;
-  /** Catalog used by the integration API; defaults to the shared catalog so Wrapper is probeable without changing HOME navigation. */
+  /** Catalog used by the integration API; defaults to the same active product catalog as HOME navigation. */
   integrationRegistry?: ModuleRegistry;
   now?: () => Date;
 }
@@ -131,6 +133,26 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/accept`) {
+      await handleFastChatAccept(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/decline`) {
+      await handleFastChatDecline(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/interrupt`) {
+      await handleFastChatInterrupt(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/send`) {
+      await handleFastChatSend(req, res, auth, options.env);
+      return true;
+    }
+    if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/read`) {
+      await handleFastChatRead(req, res, auth, options.env);
+      return true;
+    }
     if (pathname.startsWith(`${HOME_API_PREFIX}/auth/`)) {
       if (req.method !== "GET" && req.method !== "HEAD" && req.method !== "POST") {
         res.setHeader("Allow", "GET, HEAD, POST");
@@ -150,6 +172,11 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
       sendJson(res, 200, { ok: true, version: runtime.version });
       return true;
     }
+    const fastWorkspaceRoute = pathname === `${HOME_API_PREFIX}/workspaces/fast/sessions`;
+    if (fastWorkspaceRoute && auth.mode !== "required") {
+      sendModuleError(res, 401, "unauthorized", "Authenticated HOME mode is required for workspaces");
+      return true;
+    }
     if (auth.mode === "required") {
       const session = await auth.check(req);
       if (session === "none") {
@@ -162,6 +189,28 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
         else sendJson(res, 503, { error: "auth-unavailable" });
         return true;
       }
+    }
+    if (fastWorkspaceRoute) {
+      try {
+        const snapshot = await integration.snapshot("fast");
+        const endpoint = snapshot?.endpoints.summary;
+        const workspace = endpoint?.state === "available" ? projectFastWorkspace(endpoint.report) : null;
+        if (!workspace) {
+          sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
+          return true;
+        }
+        const historyEnabled = options.env.DEVMOTER_HOME_FAST_CHAT === "1";
+        sendJson(res, 200, { ...workspace, chat: {
+          historyEnabled,
+          sendEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_SEND === "1",
+          interruptEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_INTERRUPT === "1",
+          declineEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_DECLINE === "1",
+          acceptEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_DECLINE === "1" && options.env.DEVMOTER_HOME_FAST_ACCEPT === "1"
+        } });
+      } catch {
+        sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
+      }
+      return true;
     }
     if (integrationRoute) {
       try {
