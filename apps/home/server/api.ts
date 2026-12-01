@@ -185,7 +185,11 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
           sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
           return true;
         }
-        sendJson(res, 200, workspace);
+        const historyEnabled = options.env.DEVMOTER_HOME_FAST_CHAT === "1";
+        sendJson(res, 200, { ...workspace, chat: {
+          historyEnabled,
+          sendEnabled: historyEnabled && options.env.DEVMOTER_HOME_FAST_SEND === "1"
+        } });
       } catch {
         sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
       }
