@@ -486,7 +486,10 @@ mod tests {
         let binding = ChatBinding::interrupt("thread-1", "turn-1").unwrap();
         let other = ChatBinding::interrupt("thread-1", "turn-2").unwrap();
         let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
-        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &other, audited), Err(DelegationError::Denied));
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &other, audited),
+            Err(DelegationError::Denied)
+        );
         let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
         assert_eq!(
             book.redeem(&f.view(NOW + 1), &audience(), &ticket, &send("hello"), audited),
