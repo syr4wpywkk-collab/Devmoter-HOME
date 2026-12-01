@@ -4,6 +4,7 @@ import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
+import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
 import { StartGuide } from "../features/launcher/StartGuide.tsx";
 import { localModuleLink } from "../hooks/route.ts";
@@ -44,6 +45,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
+      {module.id === "fast" ? <FastWorkspace /> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       <StartGuide module={module} />
     </section>
