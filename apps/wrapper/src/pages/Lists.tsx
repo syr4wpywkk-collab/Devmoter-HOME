@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { bytes, get, time } from "../api.ts";
+import { bytes, get, time, isHomeMounted } from "../api.ts";
 import type { Shared } from "../App.tsx";
 import type { Activity } from "../types.ts";
 import { PageHeader, Empty, StatusText } from "./common.tsx";
@@ -67,7 +67,7 @@ export function Deployments({ apps, boot }: Shared) {
       <PageHeader title="デプロイ">ローカル専用です。生成アプリは 127.0.0.1 のポート {boot.settings.appPortRange[0]}〜{boot.settings.appPortRange[1]} で起動します。社内・インターネットへの公開は、この版では行いません。</PageHeader>
       {apps.length === 0 ? <Empty>アプリがありません。</Empty> : (
         <table><thead><tr><th scope="col">アプリ</th><th scope="col">状態</th><th scope="col">URL</th><th scope="col">方式</th><th scope="col">起動</th></tr></thead>
-          <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td><StatusText status={a.status} /></td><td className="mono">{a.running ? <a href={a.running.url} target="_blank" rel="noopener noreferrer">{a.running.url}</a> : "—"}</td><td>{a.running?.kind === "sandboxed" ? "サンドボックス" : a.running ? "静的" : "—"}</td><td>{time(a.running?.startedAt)}</td></tr>)}</tbody>
+          <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td><StatusText status={a.status} /></td><td className="mono">{a.running ? (isHomeMounted() ? "ホストでのみ開けます" : <a href={a.running.url} target="_blank" rel="noopener noreferrer">{a.running.url}</a>) : "—"}</td><td>{a.running?.kind === "sandboxed" ? "サンドボックス" : a.running ? "静的" : "—"}</td><td>{time(a.running?.startedAt)}</td></tr>)}</tbody>
         </table>
       )}
     </>

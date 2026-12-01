@@ -1,5 +1,10 @@
 let csrf = "";
 
+export function isHomeMounted(): boolean { return location.pathname.startsWith("/apps/wrapper/"); }
+function apiPath(path: string): string {
+  return isHomeMounted() ? "/api/home/v1/workspaces/wrapper" + path.slice("/api".length) : path;
+}
+
 export class ApiError extends Error {
   readonly status: number;
   readonly issues: string[];
@@ -12,15 +17,20 @@ export class ApiError extends Error {
 
 export async function bootstrap<T>(): Promise<T> {
   const data = await request<T & { csrfToken: string }>("GET", "/api/bootstrap");
-  csrf = data.csrfToken;
+  csrf = isHomeMounted() ? "" : data.csrfToken;
   return data;
 }
 
 export async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
   const headers: Record<string, string> = {};
-  if (method !== "GET") headers["x-csrf-token"] = csrf;
+  if (method !== "GET") {
+    if (isHomeMounted()) {
+      if (method !== "POST" || path !== "/api/architecture") throw new ApiError(403, "この操作はホスト上のWrapperで行ってください。");
+      headers["x-devmoter-wrapper-preview"] = "1";
+    } else headers["x-csrf-token"] = csrf;
+  }
   if (body !== undefined) headers["content-type"] = "application/json";
-  const res = await fetch(path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body) });
+  const res = await fetch(apiPath(path), { method, headers, credentials: "same-origin", cache: "no-store", body: body === undefined ? undefined : JSON.stringify(body) });
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new ApiError(res.status, (data as { error?: string }).error ?? `HTTP ${res.status}`, (data as { issues?: string[] }).issues ?? []);
   return data as T;

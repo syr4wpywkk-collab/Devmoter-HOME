@@ -53,7 +53,10 @@ export const fastLoopbackFetch: typeof fetch = async (input, init = {}) => {
   return new Promise<Response>((resolve, reject) => {
     const req = request(url, { method: init.method, headers, signal: init.signal ?? undefined, setHost: false }, upstream => {
       const h = new Headers();
-      for (let i = 0; i < upstream.rawHeaders.length; i += 2) h.append(upstream.rawHeaders[i], upstream.rawHeaders[i + 1]);
+      for (let i = 0; i < upstream.rawHeaders.length; i += 2) {
+        const name = upstream.rawHeaders[i], value = upstream.rawHeaders[i + 1];
+        if (name !== undefined && value !== undefined) h.append(name, value);
+      }
       const status = upstream.statusCode ?? 502;
       if ([204, 205, 304].includes(status)) { upstream.resume(); resolve(new Response(null, { status, headers: h })); return; }
       resolve(new Response(Readable.toWeb(upstream) as ReadableStream<Uint8Array>, { status, headers: h }));
@@ -105,11 +108,11 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
   const suffix = "; Path=" + FAST_UI_API + "/; Secure; HttpOnly; SameSite=Strict";
   function unwrap(name: string, wrapped: string | undefined, binding: string): string | null {
     const [token, sig, extra] = (wrapped ?? "").split(".");
-    if (extra !== undefined || !TOKEN.test(token ?? "") || !TOKEN.test(sig ?? "")) return null;
+    if (extra !== undefined || token === undefined || sig === undefined || !TOKEN.test(token) || !TOKEN.test(sig)) return null;
     return timingSafeEqual(Buffer.from(sig), Buffer.from(sign(name, token, binding))) ? token : null;
   }
   function projectCookie(raw: string, binding: string): string | null {
-    const [pair, ...attributes] = raw.split(";");
+    const [pair = "", ...attributes] = raw.split(";");
     const idx = pair.indexOf("=");
     const name = pair.slice(0, idx);
     const token = pair.slice(idx + 1);

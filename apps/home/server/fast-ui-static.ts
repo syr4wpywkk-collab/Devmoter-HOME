@@ -7,7 +7,7 @@ import { configuredOrigin } from "./fast-ui-gateway.ts";
 
 export const FAST_UI_MOUNT = "/apps/fast/";
 export function fastUiAssetPath(raw: string): string | null {
-  const target = raw.split("?", 1)[0];
+  const target = raw.split("?", 1)[0] ?? "";
   if (target === FAST_UI_MOUNT) return "/index.html";
   if (!target.startsWith(FAST_UI_MOUNT)) return null;
   const name = target.slice(FAST_UI_MOUNT.length);

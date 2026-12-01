@@ -56,6 +56,9 @@ export function ModuleCard({ module, report, connection }: { module: ModuleDefin
               <Icon name="external" size={16} />
             </a>
           ) : null}
+          {module.id === "wrapper" && report?.state === "running" ? (
+            <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
+          ) : null}
           <a className="dm-button" href={routeHref(module.nav)}>
             {t("launcher.openInHome")}
             <Icon name="arrowRight" size={16} />
