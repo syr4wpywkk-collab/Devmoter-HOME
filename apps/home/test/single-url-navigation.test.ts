@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localModuleLink, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
+import { localModuleLink, moduleWorkspaceHref, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
 
 test("same-address history state restores the selected screen", () => {
   assert.equal(routeFromHistory("", { [ROUTE_STATE_KEY]: "development" }), "development");
@@ -30,4 +30,16 @@ test("remote browsers cannot be sent to their own loopback", () => {
   assert.equal(localModuleLink("http://user:pass@127.0.0.1:8787/", "localhost"), null);
   assert.equal(localModuleLink("http://127.0.0.1.evil.example/", "localhost"), null);
   assert.equal(localModuleLink(null, "localhost"), null);
+});
+
+test("module switcher uses only known workspace mounts and internal management routes", () => {
+  assert.equal(moduleWorkspaceHref("fast", "development"), "/apps/fast/");
+  assert.equal(moduleWorkspaceHref("devagent", "agent"), "/apps/agent/");
+  assert.equal(moduleWorkspaceHref("wrapper", "projects"), "/apps/wrapper/");
+  assert.equal(moduleWorkspaceHref("base", "database"), "#/database");
+  assert.equal(moduleWorkspaceHref("office", "office"), "#/office");
+  assert.equal(moduleWorkspaceHref("math-engine", "mathematics"), "#/mathematics");
+  assert.equal(moduleWorkspaceHref("security-agent", "security"), "#/security");
+  assert.equal(moduleWorkspaceHref("https://evil.example", "home"), "#/home");
+  assert.equal(routeFromLink(moduleWorkspaceHref("wrapper", "projects")), null);
 });
