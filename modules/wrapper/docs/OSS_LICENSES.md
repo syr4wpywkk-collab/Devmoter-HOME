@@ -1,7 +1,8 @@
 # OSS used or emitted by Wrapper
 
 Wrapper prefers MIT-compatible components. The authoritative list is `packages/wrapper-contracts/src/frameworks.ts`
-(each entry records license, source and the date the license was checked); generated apps also carry a `DEPENDENCIES.md`.
+(each entry records license, source, version/resolution rule and the date the license was checked); generated apps also carry a `DEPENDENCIES.md`.
+Wrapper itself is first-party HOME source rather than an imported upstream snapshot; `modules/wrapper/PROVENANCE.json` records that origin and its `UNLICENSED` private-package metadata.
 
 ## Runtime dependencies of Wrapper itself
 

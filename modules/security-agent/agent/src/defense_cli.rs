@@ -90,10 +90,10 @@ fn second_factor(op: &str) -> Result<String, String> {
     let path = recovery_dir().join("recovery-keys.json");
     let mut store: RecoveryKeyStore = match std::fs::read(&path) {
         Ok(b) => serde_json::from_slice(&b).map_err(|e| format!("recovery key store is corrupt: {e}"))?,
-        Err(_) => return Err("no recovery key is set up; run `devmoter-recovery key init`".into()),
+        Err(_) => return Err("no recovery key is set up; run `devmoter recovery key init`".into()),
     };
     if store.active() == 0 {
-        return Err("no active recovery key; run `devmoter-recovery key init`".into());
+        return Err("no active recovery key; run `devmoter recovery key init`".into());
     }
     match store.verify(&input, now_ms(), false) {
         Some(id) => Ok(id),

@@ -74,6 +74,32 @@ function parseKey(v: unknown): RecoveryKeyLifecycle | null {
   };
 }
 
+/** Absent (older agent or nothing configured) is null; malformed is undefined. */
+function parseBackupProtection(v: unknown): import("@devmoter/contracts").BackupProtection | null | undefined {
+  if (v === undefined || v === null) return null;
+  if (!isObject(v)) return undefined;
+  const repo = v.repo === undefined || v.repo === null ? null : text(v.repo, 500);
+  const measuredAt = v.measured_at === undefined || v.measured_at === null ? null : iso(v.measured_at);
+  const files = v.files === undefined || v.files === null ? null : count(v.files);
+  const bytes = v.bytes === undefined || v.bytes === null ? null : count(v.bytes);
+  const databases = count(v.databases ?? 0);
+  if (
+    !Array.isArray(v.sources) ||
+    v.sources.length > 32 ||
+    (v.repo != null && !repo) ||
+    (v.measured_at != null && !measuredAt) ||
+    (v.files != null && files === null) ||
+    (v.bytes != null && bytes === null) ||
+    databases === null ||
+    typeof v.complete !== "boolean"
+  ) {
+    return undefined;
+  }
+  const sources = v.sources.map((x) => text(x, 500));
+  if (sources.some((x) => x === null)) return undefined;
+  return { repo, sources: sources as string[], databases, files, bytes, complete: v.complete, measuredAt };
+}
+
 /**
  * Validates the agent's `/v1/posture` JSON into HOME's contract. Anything
  * malformed makes the whole report invalid rather than partially trusted.
@@ -95,11 +121,13 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
   const lastRestoreTest = parseRun(recovery.last_restore_test);
   const schedule = recovery.schedule === undefined || recovery.schedule === null ? null : oneOf(BACKUP_SCHEDULES, recovery.schedule);
   const incidentsUnresolved = count(recovery.incidents_unresolved ?? 0);
+  const backupProtection = parseBackupProtection(recovery.backup_protection);
   if (
     keys.some((k) => k === null) ||
     lastBackup === undefined ||
     lastRestoreTest === undefined ||
     (recovery.schedule != null && !schedule) ||
+    backupProtection === undefined ||
     incidentsUnresolved === null ||
     (recovery.backup_overdue !== undefined && typeof recovery.backup_overdue !== "boolean")
   )
@@ -158,6 +186,7 @@ export function parseAgentPosture(value: unknown): SecurityAgentReport | null {
       schedule,
       backupOverdue: recovery.backup_overdue === true,
       lastRestoreTest,
+      backupProtection,
       incidentsUnresolved
     },
     mechanisms

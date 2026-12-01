@@ -287,6 +287,14 @@ describe('units', () => {
     expect(seen[0]).toContain('/v1/check?principal=service%3Adevagent&op=tool_execution');
     expect(seen[0]).toContain('Bearer svc-secret');
     expect((await sa.status()).available).toBe(true);
+    expect(seen.at(-1)).toContain('/v1/check?principal=service%3Adevagent&op=read');
+    expect(seen.at(-1)).toContain('Bearer svc-secret');
+  });
+
+  it('reports a rejected Security Agent service token as unavailable instead of healthy', async () => {
+    const fetchImpl = async () => new Response('unauthorized', { status: 401 });
+    const sa = new HttpSecurityAgent('http://127.0.0.1:8795', 'wrong-token', fetchImpl as typeof fetch, 300);
+    expect(await sa.status()).toEqual({ configured: true, available: false, detail: 'security_agent_token_rejected' });
   });
 
   it('normalizes Hermes approval events', () => {

@@ -13,6 +13,14 @@ test("input: accepts a URL and normalizes it", () => {
   assert.equal(input.allowPrivateNetwork, false);
 });
 
+test("input: accepts BASE database candidates as explicit choices", () => {
+  for (const database of ["postgresql", "duckdb", "valkey"] as const) {
+    const input = parseCreateAppInput({ name: "DB design", requirements: "database design", database });
+    assert.equal(input.database, database);
+  }
+  assert.throws(() => parseCreateAppInput({ name: "DB design", requirements: "database design", database: "mysql" }), InputError);
+});
+
 test("input: rejects credentials, non-http schemes, unknown platforms and empty requests", () => {
   for (const body of [
     { name: "a", url: "https://user:pass@example.com/" },
@@ -45,6 +53,18 @@ test("manifest: generated manifest validates and carries the required fields", a
     assert.equal(app.status, "awaiting-approval");
     assert.equal(app.manifestHash, manifestHash(manifest));
     assert.ok(manifest.dependencies.some((d) => d.name === "Tauri 2" && d.license === "MIT OR Apache-2.0"));
+  } finally {
+    await site.close();
+  }
+});
+
+test("manifest: unimplemented BASE databases stay visible but block approval", async () => {
+  const site = await mockServer(siteHandler());
+  try {
+    const { manifest, issues } = await makeService().createApp({ name: "Postgres design", url: site.url, allowPrivateNetwork: true, database: "postgresql" });
+    assert.equal(manifest.database.engine, "postgresql", "must not silently fall back to sqlite");
+    assert.equal(manifest.database.provider, "base");
+    assert.ok(issues.some((issue) => issue.path === "database.engine" && /未導入/.test(issue.message)), JSON.stringify(issues));
   } finally {
     await site.close();
   }

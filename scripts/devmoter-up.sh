@@ -12,7 +12,7 @@ UNIT="devmoter-home.service"
 SECURITY_UNIT="devmoter-security.service"
 SECURITY_BIN_DIR="${DEVMOTER_SECURITY_BIN_DIR:-${XDG_DATA_HOME:-$HOME/.local/share}/devmoter-home/bin}"
 OLD_UNIT="devmoter-fast.service"
-MODULE_UNITS=(devmoter-home-fast.service devmoter-home-base.service devmoter-home-agent.service devmoter-home-hermes.service)
+MODULE_UNITS=(devmoter-home-fast.service devmoter-home-base.service devmoter-home-agent.service devmoter-home-hermes.service devmoter-home-wrapper.service)
 ENV_FILE="${XDG_CONFIG_HOME:-$HOME/.config}/devmoter-home/env"
 
 say() { printf '\n== %s\n' "$*"; }
@@ -21,13 +21,13 @@ fail() { printf '\n失敗: %s\n' "$*" >&2; exit 1; }
 usage() {
   cat <<'USAGE'
 Usage: devmoter [start|stop|restart|status|doctor|resources|config ...|logs|security ...|recovery ...|--help]
-  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent を再起動します。
-  devmoter start|stop|restart [all|modules|home|security|fast|base|agent]   管理対象だけを依存順に操作
+  devmoter          未コミットの変更を退避ブランチに保存し、最新の main に移動して再ビルドし、DevMoter HOME・Security Agent・FAST・BASE・Agent・Wrapper を再起動します。
+  devmoter start|stop|restart [all|modules|home|security|fast|base|agent|wrapper]   管理対象だけを依存順に操作
   devmoter status [--json]  systemd・ヘルス・異常終了の要約 (--raw: systemctl 出力)
-  devmoter doctor    設定・ポート競合・systemd・実行環境を検査
+  devmoter doctor    設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path   統一ランタイム設定
-  devmoter logs [home|security|fast|base|agent]   ログを表示し続けます (Ctrl+C で終了)
+  devmoter logs [home|security|fast|base|agent|wrapper]   ログを表示し続けます (Ctrl+C で終了)
   devmoter stop     DevMoter HOME と Security Agent・モジュールを停止します (次に devmoter start または devmoter で再起動)
   devmoter security ...   Security Agent のコマンド (例: devmoter security identity init --user NAME)
   devmoter recovery ...   独立復旧 CLI (例: devmoter recovery guide)
@@ -122,9 +122,8 @@ security_bin() {
 }
 
 # The agent's own settings (DEVMOTER_SECURITY_DIR, DEVMOTER_PASSKEY_*) come from the env file, as in the unit.
-run_security() {
-  local bin="$1" line key value
-  shift
+load_security_env() {
+  local line key value
   if [ -f "$ENV_FILE" ]; then
     # Parse the runtime env file as data. It is documented as KEY=value and must
     # never become a shell-exec path just because an operator edits it.
@@ -141,11 +140,37 @@ run_security() {
       export "$key=$value"
     done < "$ENV_FILE"
   fi
+}
+
+run_security() {
+  local bin="$1"
+  shift
+  load_security_env
   exec "$bin" "$@"
+}
+
+security_state_dir() {
+  (load_security_env; printf '%s' "${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}")
+}
+
+recovery_state_dir() {
+  (load_security_env; printf '%s' "${DEVMOTER_RECOVERY_DIR:-$HOME/.devmoter/recovery}")
+}
+
+security_posture_readable() {
+  [ -s "$1" ] || return 1
+  POSTURE_FILE="$1" node -e 'try { const v = JSON.parse(require("fs").readFileSync(process.env.POSTURE_FILE, "utf8")); process.exit(v && v.version === 1 && typeof v.agent_version === "string" && typeof v.generated_at_ms === "number" && Array.isArray(v.scans) ? 0 : 1); } catch { process.exit(1); }'
 }
 
 security_enabled() {
   [ "$(setting DEVMOTER_SECURITY_AGENT on)" != "off" ]
+}
+
+module_selected() {
+  local needle="$1" item
+  shift
+  for item in "$@"; do [ "$item" = "$needle" ] && return 0; done
+  return 1
 }
 
 runtime_cli() {
@@ -172,7 +197,7 @@ main() {
         home) exec journalctl --user -u "$UNIT" -n 100 -f ;;
         security) exec journalctl --user -u "$SECURITY_UNIT" -n 100 -f ;;
         agent) exec journalctl --user -u devmoter-home-agent.service -u devmoter-home-hermes.service -n 100 -f ;;
-        fast|base) exec journalctl --user -u "devmoter-home-$2.service" -n 100 -f ;;
+        fast|base|wrapper) exec journalctl --user -u "devmoter-home-$2.service" -n 100 -f ;;
         *) usage >&2; return 2 ;;
       esac ;;
     stop)
@@ -292,18 +317,29 @@ main() {
     fi
   fi
 
-  say "6/9 モジュール (FAST・BASE・Agent)"
-  local wanted ready="" module_units=() m
-  wanted="$(setting DEVMOTER_HOME_MODULES "fast base agent")"
+  say "6/9 モジュール (FAST・BASE・Agent・Wrapper)"
+  local wanted module_list="" module_units=() ready_modules=() setup_output line m
+  wanted="$(setting DEVMOTER_HOME_MODULES "fast base agent wrapper")"
   if [ "$wanted" = "none" ]; then wanted=""; fi
   if [ -n "$wanted" ]; then
-    ready="$(bash scripts/setup-modules.sh ${wanted//,/ } | tr '\n' ' ')"
+    setup_output="$(bash scripts/setup-modules.sh ${wanted//,/ })"
+    while IFS= read -r line || [ -n "$line" ]; do
+      case "$line" in
+        fast|base|agent|wrapper) if ! module_selected "$line" "${ready_modules[@]}"; then ready_modules+=("$line"); fi ;;
+        "") ;;
+        *) echo "setup-modules.sh の想定外の出力を無視しました。" >&2 ;;
+      esac
+    done <<< "$setup_output"
   fi
-  echo "起動するモジュール: ${ready:-なし}"
-  for m in fast base agent; do
+  if [ "${#ready_modules[@]}" -gt 0 ]; then
+    printf -v module_list '%s ' "${ready_modules[@]}"
+    module_list="${module_list% }"
+  fi
+  echo "起動するモジュール: ${module_list:-なし}"
+  for m in fast base agent wrapper; do
     local units=("devmoter-home-$m.service")
     if [ "$m" = agent ]; then units=(devmoter-home-hermes.service devmoter-home-agent.service); fi
-    if [[ " $ready " == *" $m "* ]]; then
+    if module_selected "$m" "${ready_modules[@]}"; then
       module_units+=("${units[@]}")
     else
       for u in "${units[@]}"; do
@@ -313,13 +349,26 @@ main() {
   done
 
   say "7/9 サービスとコマンドを更新"
-  DEVMOTER_HOME_MODULES="$ready" bash scripts/install-systemd-user.sh
+  DEVMOTER_HOME_MODULES="$module_list" bash scripts/install-systemd-user.sh
   bash scripts/install-command.sh || echo "devmoter コマンドは更新できませんでした (このまま続けます)。" >&2
 
   if [ "$security" = 1 ]; then
     say "8/9 Security Agent を再起動"
-    local security_url
+    local security_url security_state
     security_url="$(setting DEVMOTER_HOME_SECURITY_URL "http://127.0.0.1:${DEVMOTER_SECURITY_PORT:-8795}")"
+    security_state="$(security_state_dir)"
+    if security_posture_readable "$security_state/posture.json"; then
+      echo "スキャン状態: $security_state/posture.json"
+    elif [ -e "$security_state/posture.json" ]; then
+      echo "警告: スキャン状態 $security_state/posture.json を読めません。上書きせずに残します。内容を確認し、退避したあとで手動スキャンしてください: devmoter security scan --root $repo" >&2
+    else
+      echo "初回スキャンを実行します (対象: $repo)。スキャンはローカルだけで行われ、外部スキャナーがなければ未実行として記録されます。"
+      if (load_security_env; "$SECURITY_BIN_DIR/devmoter-security" scan --root "$repo"); then
+        echo "初回スキャンを記録しました: $security_state/posture.json"
+      else
+        echo "警告: 初回スキャンに失敗しました。HOME のセキュリティ状態は「不明」のままです。手動: devmoter security scan --root $repo" >&2
+      fi
+    fi
     systemctl --user enable --quiet "$SECURITY_UNIT"
     systemctl --user restart "$SECURITY_UNIT"
     local security_ready=0
@@ -346,14 +395,17 @@ main() {
   host="$(setting DEVMOTER_HOME_HOST 127.0.0.1)"
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
-  url="http://$host:$port/"
+  local probe_url="http://$host:$port/"
+  local display_host="$host"
+  if [ "$host" = "127.0.0.1" ] || [ "$host" = "[::1]" ]; then display_host="localhost"; fi
+  url="http://$display_host:$port/"
   local stop_fast=0
   local fast_listen_port
   fast_listen_port="$(setting DEVMOTER_FAST_PORT 8787)"
   local legacy_conflict_port=""
   if fast_uses_port "$port"; then
     legacy_conflict_port="$port"
-  elif [[ " $ready " == *" fast "* ]] && fast_uses_port "$fast_listen_port"; then
+  elif module_selected fast "${ready_modules[@]}" && fast_uses_port "$fast_listen_port"; then
     legacy_conflict_port="$fast_listen_port"
   fi
   if [ -n "$legacy_conflict_port" ]; then
@@ -368,10 +420,10 @@ main() {
   fi
   systemctl --user enable --quiet "$UNIT"
   # HOME's start is queued before FAST is stopped: stopping FAST may kill this script when it runs
-  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=on-failure).
+  # in a FAST terminal. Until FAST lets go of the port, HOME retries (Restart=always).
   systemctl --user restart --no-block "$UNIT"
   if [ "$stop_fast" = 1 ]; then systemctl --user stop --no-block "$OLD_UNIT"; fi
-  if [[ " $ready " == *" fast "* ]] && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
+  if module_selected fast "${ready_modules[@]}" && systemctl --user is-enabled --quiet "$OLD_UNIT" 2>/dev/null; then
     # modules/fast takes over 8787 (its unit Conflicts= with the old one).
     systemctl --user disable --quiet "$OLD_UNIT"
     echo "旧 DevMoter FAST ($OLD_UNIT) の自動起動を止め、modules/fast に切り替えます。"
@@ -385,7 +437,7 @@ main() {
   for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
     sleep 1
     if systemctl --user is-failed --quiet "$UNIT"; then break; fi
-    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${url}api/home/v1/health" 2>/dev/null || true)"
+    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${probe_url}api/home/v1/health" 2>/dev/null || true)"
     if [ "$code" = "200" ]; then home_ready=1; break; fi
   done
   if [ "$home_ready" -ne 1 ]; then
@@ -397,30 +449,35 @@ main() {
   fi
 
   trap - ERR
-  local probe
-  for m in $ready; do
+  local probe module_probes=()
+  for m in "${ready_modules[@]}"; do
     case "$m" in
       fast) probe="http://127.0.0.1:$(setting DEVMOTER_FAST_PORT 8787)/api/health" ;;
       base) probe="http://127.0.0.1:$(setting DEVMOTER_BASE_PORT 8796)/v1/health" ;;
       agent) probe="http://127.0.0.1:$(setting DEVMOTER_AGENT_PORT 8650)/healthz" ;;
+      wrapper) probe="http://127.0.0.1:$(setting DEVMOTER_WRAPPER_PORT 8791)/v1/integration/health" ;;
+      *) continue ;;
     esac
-    code=""
-    for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
-      code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "$probe" 2>/dev/null || true)"
-      # FAST answers 401 until you sign in to it; any non-5xx answer means it is up.
-      if [[ "$code" =~ ^[234] ]]; then break; fi
-      sleep 1
-    done
-    if [[ "$code" =~ ^[234] ]]; then
-      echo "$m: ${probe%/*}/ で起動しました"
-    else
-      echo "$m: 起動を確認できませんでした (HOME は動いています)。ログ: devmoter logs $m" >&2
-    fi
+    module_probes+=("$m=$probe")
   done
-  printf '\n完了: %s で開けます\n' "$url"
+  if [ "${#module_probes[@]}" -gt 0 ]; then
+    bash scripts/probe-modules.sh "${module_probes[@]}" || echo "モジュール起動確認を実行できませんでした (HOME は動いています)。" >&2
+  fi
+  printf '\n完了: %s で開けます（パスキーは 127.0.0.1 ではなくこの localhost アドレス、または設定した https ドメインで利用できます）\n' "$url"
   if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
-  if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
+  if [ "$security" = 1 ]; then
+    local recovery_state
+    recovery_state="$(recovery_state_dir)"
+    if [ ! -s "$recovery_state/recovery-keys.json" ]; then
+      echo "復旧鍵がまだありません。緊急時の前に作成し、表示される鍵をオフラインで保管: devmoter recovery key init"
+    fi
+    if [ ! -s "$security_state/vault.json" ]; then
+      echo "Vault はまだ初期化されていません。必要なら実行: devmoter security vault init (パスフレーズは復旧できません)"
+    fi
+  fi
+  if [ "$auth" = "required" ] && [ -z "$(load_security_env; "$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
     echo "サインイン用のアカウントがまだありません。作成: devmoter security identity init --user NAME"
+    echo "作成後は HOME にサインインし、Auth Center で MFA とパスキーを設定してください。復旧キー: devmoter recovery key init / バックアップ: devmoter recovery backup create --repo PATH"
   fi
   if [ -n "$backup" ]; then echo "退避した変更: git switch $backup で戻せます"; fi
 }

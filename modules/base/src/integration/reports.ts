@@ -7,6 +7,7 @@
 // reference validators.
 
 import type { EngineHealth, EngineName } from '../engines/types.ts';
+import type { DefenseGate } from '../security/defense.ts';
 
 export const BASE_MODULE_ID = 'base';
 export const BASE_MODULE_VERSION = '0.1.0';
@@ -26,6 +27,7 @@ export interface IntegrationReportOptions {
   databases: readonly IntegrationDatabase[];
   dataStore?: IntegrationDataStore | undefined;
   apiKeysConfigured: boolean;
+  defense?: DefenseGate | undefined;
   now?: () => Date;
 }
 
@@ -46,6 +48,7 @@ interface ReadinessCheck {
   id: string;
   status: 'pass' | 'fail' | 'skipped';
   required: boolean;
+  dependency?: string;
   detail?: string;
 }
 
@@ -70,6 +73,14 @@ export async function integrationReadinessReport(options: IntegrationReportOptio
     } catch {
       checks.push({ id: 'shared-data-store', status: 'fail', required: true, detail: 'the shared data store cannot be read' });
     }
+  }
+
+
+  if (options.defense === undefined) {
+    checks.push({ id: 'security-agent', status: 'skipped', required: false, dependency: 'security-agent', detail: 'the countermeasure gate is not configured' });
+  } else {
+    const probe = await options.defense.ping();
+    checks.push({ id: 'security-agent', status: probe.available ? 'pass' : 'fail', required: false, dependency: 'security-agent', detail: probe.detail });
   }
 
   const ready = !checks.some((check) => check.required && check.status === 'fail');

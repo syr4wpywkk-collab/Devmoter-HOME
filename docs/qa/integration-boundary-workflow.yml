@@ -1,0 +1,103 @@
+name: integration-boundary
+
+on:
+  pull_request:
+    paths:
+      - ".github/workflows/integration-boundary.yml"
+      - "packages/contracts/**"
+      - "packages/security-contracts/**"
+      - "packages/module-registry/**"
+      - "packages/integration-qa/**"
+      - "apps/home/server/**"
+      - "apps/home/test/home-auth.test.ts"
+      - "apps/home/test/security-agent.test.ts"
+      - "apps/home/test/home-integration-api.test.ts"
+      - "modules/fast/devmoter.module.json"
+      - "modules/fast/server.mjs"
+      - "modules/fast/server/**"
+      - "modules/fast/test/home-integration*.test.mjs"
+      - "modules/fast/test/security-agent-*.test.mjs"
+      - "modules/security-agent/devmoter.module.json"
+      - "modules/security-agent/agent/src/integration.rs"
+      - "modules/security-agent/agent/src/server.rs"
+      - "modules/security-agent/agent/src/identity.rs"
+      - "modules/security-agent/agent/src/service_tokens.rs"
+      - "modules/security-agent/agent/tests/integration.rs"
+      - "modules/security-agent/agent/tests/identity.rs"
+      - "modules/security-agent/agent/tests/service_tokens.rs"
+  push:
+    branches: [main]
+    paths:
+      - ".github/workflows/integration-boundary.yml"
+      - "packages/contracts/**"
+      - "packages/security-contracts/**"
+      - "packages/module-registry/**"
+      - "packages/integration-qa/**"
+      - "apps/home/server/**"
+      - "modules/fast/**"
+      - "modules/security-agent/**"
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-boundary-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  contract-and-home:
+    name: contract + HOME (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: npm run typecheck
+      - name: HOME and integration boundary regression tests
+        run: node --test "packages/contracts/test/**/*.test.ts" "packages/module-registry/test/**/*.test.ts" "packages/integration-qa/test/**/*.test.ts" "packages/security-contracts/test/*.test.mjs" "apps/home/test/home-auth.test.ts" "apps/home/test/security-agent.test.ts" "apps/home/test/home-integration-api.test.ts"
+      - name: module-integration static audit
+        run: node packages/integration-qa/src/cli.ts audit --root .
+
+  fast-boundary:
+    name: FAST boundary (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: modules/fast
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: modules/fast/package-lock.json
+      - run: npm ci --no-audit --no-fund
+      - name: FAST/HOME/Security Agent boundary regression tests
+        run: node --test test/home-integration.test.mjs test/home-integration.server.test.mjs test/security-agent-sign-in.test.mjs test/security-agent-gate.test.mjs
+
+  security-agent-boundary:
+    name: Security Agent boundary (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: modules/security-agent
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --locked --test integration
+      - run: cargo test --locked --test identity
+      - run: cargo test --locked --test service_tokens
