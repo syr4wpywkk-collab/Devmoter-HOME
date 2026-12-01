@@ -1,6 +1,7 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
+import { projectFastWorkspace } from "./fast-workspace.ts";
 import { EventLog } from "./events.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson, sendModuleError } from "./http.ts";
@@ -148,6 +149,11 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
       sendJson(res, 200, { ok: true, version: runtime.version });
       return true;
     }
+    const fastWorkspaceRoute = pathname === `${HOME_API_PREFIX}/workspaces/fast/sessions`;
+    if (fastWorkspaceRoute && auth.mode !== "required") {
+      sendModuleError(res, 401, "unauthorized", "Authenticated HOME mode is required for workspaces");
+      return true;
+    }
     if (auth.mode === "required") {
       const session = await auth.check(req);
       if (session === "none") {
@@ -160,6 +166,21 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
         else sendJson(res, 503, { error: "auth-unavailable" });
         return true;
       }
+    }
+    if (fastWorkspaceRoute) {
+      try {
+        const snapshot = await integration.snapshot("fast");
+        const endpoint = snapshot?.endpoints.summary;
+        const workspace = endpoint?.state === "available" ? projectFastWorkspace(endpoint.report) : null;
+        if (!workspace) {
+          sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
+          return true;
+        }
+        sendJson(res, 200, workspace);
+      } catch {
+        sendModuleError(res, 503, "dependency_unavailable", "FAST session metadata is unavailable", { retryable: true });
+      }
+      return true;
     }
     if (integrationRoute) {
       try {

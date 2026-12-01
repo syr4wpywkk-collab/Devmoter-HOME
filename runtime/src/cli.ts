@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadRuntimeConfig, publicRuntimeConfig, validateRuntimeConfig, type RuntimeConfig } from "./config.ts";
-import { enabledServices, orderForAction, selectServices } from "./model.ts";
+import { enabledServices, orderForAction, selectServices, type ManagedService } from "./model.ts";
 import { collectPortDiagnostics, type PortDiagnostics } from "./ports.ts";
 import { architectureSupported, collectResources, collectServiceStatuses, controlServices, formatBytes, nodeVersionSupported } from "./runtime.ts";
 import { bindingsForRuntime, provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, type ServiceTokenBinding, type ServiceTokenResult } from "./service-tokens.ts";

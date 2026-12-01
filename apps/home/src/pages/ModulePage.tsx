@@ -4,12 +4,15 @@ import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
+import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
 import { StartGuide } from "../features/launcher/StartGuide.tsx";
+import { localModuleLink } from "../hooks/route.ts";
 import type { Connection } from "../hooks/useOverview.ts";
 
 export function ModulePage({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
   const { t, text, formatTime } = useI18n();
+  const localUrl = localModuleLink(report?.openUrl, location.hostname);
   return (
     <section className="dm-section" aria-labelledby="module-title">
       <div className="dm-page-head">
@@ -34,12 +37,15 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <dd><code>{module.directory}</code></dd>
           {report ? (<><dt>{t("module.checkedAt")}</dt><dd>{formatTime(report.checkedAt)}</dd></>) : null}
         </dl>
-        {report?.state === "running" && report.openUrl ? (
-          <a className="dm-button dm-button--primary" href={report.openUrl} target="_blank" rel="noopener noreferrer">
-            {t("launcher.open")} <Icon name="external" size={16} />
+        {report?.state === "running" && localUrl ? (
+          <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
+            {t("launcher.openLocal")} <Icon name="external" size={16} />
           </a>
+        ) : report?.state === "running" && report.openUrl ? (
+          <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
+      {module.id === "fast" ? <FastWorkspace /> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       <StartGuide module={module} />
     </section>

@@ -92,3 +92,11 @@ test("static files: CSP, recovery route and no traversal", async () => {
   assert.equal((await call("GET", "/%2e%2e/secret.txt")).status, 404);
   assert.equal((await call("GET", "/server.mjs")).status, 404);
 });
+
+test("FAST workspace is not exposed in auth-off mode or via arbitrary operations", async () => {
+  const route = "/api/home/v1/workspaces/fast/sessions";
+  assert.equal((await call("GET", route)).status, 401);
+  assert.equal((await call("POST", route)).status, 405);
+  assert.equal((await call("GET", route, "attacker.example")).status, 421);
+  assert.equal((await call("GET", "/api/home/v1/workspaces/fast/exec")).status, 404);
+});
