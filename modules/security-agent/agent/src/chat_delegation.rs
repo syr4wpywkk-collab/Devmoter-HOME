@@ -17,6 +17,7 @@ const MAX_TEXT_BYTES: usize = 16 * 1024;
 #[derive(Clone, PartialEq, Eq)]
 enum Operation {
     Read,
+    Interrupt { turn_id: String },
     Send { request_id: String, text_digest: String },
 }
 
@@ -63,15 +64,29 @@ impl ChatBinding {
         })
     }
 
+    pub fn interrupt(thread_id: &str, turn_id: &str) -> Option<Self> {
+        if !valid_id(thread_id) || !valid_id(turn_id) {
+            return None;
+        }
+        Some(Self {
+            thread_id: thread_id.into(),
+            operation: Operation::Interrupt { turn_id: turn_id.into() },
+        })
+    }
+
     fn action(&self) -> Action {
         match &self.operation {
             Operation::Read => Action::Read,
-            Operation::Send { .. } => Action::Execute,
+            Operation::Send { .. } | Operation::Interrupt { .. } => Action::Execute,
         }
     }
 
     pub fn resource(&self) -> Resource {
-        Resource::new(ResourceKind::Module, format!("codex-thread:{}", self.thread_id)).in_module("fast")
+        let id = match &self.operation {
+            Operation::Interrupt { turn_id } => format!("codex-interrupt:{}:{}", self.thread_id, turn_id),
+            _ => format!("codex-thread:{}", self.thread_id),
+        };
+        Resource::new(ResourceKind::Module, id).in_module("fast")
     }
 }
 
@@ -88,6 +103,7 @@ pub fn parse_wire(body: &Value, redeem: bool) -> Option<(ChatBinding, Option<&st
     let extra = usize::from(redeem);
     let binding = match object.get("action")?.as_str()? {
         "read-thread" if object.len() == 4 + extra => ChatBinding::read(thread)?,
+        "interrupt-turn" if object.len() == 5 + extra => ChatBinding::interrupt(thread, object.get("turnId")?.as_str()?)?,
         "send-message" if object.len() == 6 + extra => {
             ChatBinding::send_digest(thread, object.get("requestId")?.as_str()?, object.get("textDigest")?.as_str()?)?
         }
@@ -172,7 +188,27 @@ fn live_owner(view: &PolicyView<'_>, id: &str, binding: &ChatBinding) -> Option<
             ..RequestContext::at(view.now)
         },
     });
-    decision.allowed.then(|| session.clone())
+    if !decision.allowed {
+        return None;
+    }
+    if matches!(&binding.operation, Operation::Interrupt { .. }) {
+        let thread = ChatBinding::read(&binding.thread_id)?;
+        let thread_access = view.permissions.authorize(&AccessRequest {
+            subject: session.principal.clone(),
+            on_behalf_of: vec![],
+            action: Action::Read,
+            resource: thread.resource(),
+            context: RequestContext {
+                session_id: Some(session.id.clone()),
+                mfa: true,
+                ..RequestContext::at(view.now)
+            },
+        });
+        if !thread_access.allowed {
+            return None;
+        }
+    }
+    Some(session.clone())
 }
 
 struct Pending {
@@ -441,6 +477,26 @@ mod tests {
         assert!(parse_wire(&body, false).is_none());
         body["owner"] = serde_json::json!("other");
         assert!(parse_wire(&body, true).is_none());
+    }
+
+    #[test]
+    fn interrupt_ticket_cannot_be_used_for_another_turn_or_send() {
+        let f = Fixture::new(AuthMethod::Mfa, true);
+        let mut book = ChatDelegations::default();
+        let binding = ChatBinding::interrupt("thread-1", "turn-1").unwrap();
+        let other = ChatBinding::interrupt("thread-1", "turn-2").unwrap();
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &other, audited), Err(DelegationError::Denied));
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &send("hello"), audited),
+            Err(DelegationError::Denied)
+        );
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &binding, audited), Ok(()));
+        assert!(ChatBinding::interrupt("thread-1", "../other").is_none());
+        let wire = serde_json::json!({ "version": 1, "backend": "codex", "action": "interrupt-turn", "threadId": "thread-1", "turnId": "turn-1" });
+        assert!(parse_wire(&wire, false).is_some_and(|(value, _)| value == binding));
     }
 
     #[test]
