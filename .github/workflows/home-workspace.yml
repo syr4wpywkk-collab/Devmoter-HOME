@@ -17,6 +17,7 @@ on:
       - 'runtime/**'
       - 'scripts/install-systemd-user.sh'
       - 'systemd/**'
+      - 'scripts/qa/home-fast-chat-e2e.mjs'
       - 'package*.json'
       - 'tsconfig.json'
       - '.github/workflows/home-workspace.yml'
@@ -48,3 +49,19 @@ jobs:
           node-version: '24'
       - run: node --check modules/fast/server.mjs
       - run: node --test modules/fast/test/home-chat-read.test.mjs modules/fast/test/home-chat-send.test.mjs modules/fast/test/home-chat-interrupt.test.mjs modules/fast/test/home-chat-approval.test.mjs
+  chat-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - name: Real Security Agent / HOME / FAST adapter HTTP test
+        working-directory: modules/security-agent
+        env:
+          DEVMOTER_CHAT_E2E_NODE_SCRIPT: ${{ github.workspace }}/scripts/qa/home-fast-chat-e2e.mjs
+        run: cargo test --locked -p devmoter-security --test chat_delegation_boundary
