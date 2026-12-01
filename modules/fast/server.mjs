@@ -1065,6 +1065,7 @@ async function projectRemove(id, res) {
       json(res, 404, { error: "Project not found" });
       return;
     }
+    await projectIndex.remove(id);
     await writeProjectRegistry(next);
     json(res, 200, { ok: true });
   } catch (error) {
