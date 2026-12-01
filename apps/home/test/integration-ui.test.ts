@@ -9,12 +9,15 @@ import {
   devAgentTaskState,
   fastOperations,
   integrationCoverage,
+  libraryConsumerVerification,
+  libraryLoadState,
   readModuleIntegration,
   securityOperations,
   wrapperAppsState,
   type OperationalSummaryWithExtensions
 } from "../src/features/integration/model.ts";
 import { reasonKey, stateLabelKey } from "../src/features/launcher/status.ts";
+import { activityFeedState } from "../src/features/activity/model.ts";
 
 const now = "2026-12-01T00:00:00Z";
 const moduleDef = (id: string) => catalogModules.find((module) => module.id === id)!;
@@ -128,12 +131,40 @@ test("dependency rows distinguish satisfied, stopped, incompatible and unreporte
   assert.equal(missing?.targetState, "unreported");
 });
 
-test("coverage is measured against the active catalog, not only returned reports", () => {
+test("coverage uses active service reports as the denominator and excludes libraries", () => {
   const integrated = statusReport("fast", { integration: { health: health("fast") } });
-  const coverage = integrationCoverage(catalogModules, [integrated]);
-  assert.equal(coverage.total, catalogModules.length);
+  const office = statusReport("office", { state: "unavailable", reason: "no-runtime", version: "0.1.0" });
+  const baseUnreported = statusReport("base");
+  const coverage = integrationCoverage(catalogModules, [integrated, office, baseUnreported]);
+  assert.equal(coverage.total, 2);
   assert.equal(coverage.reported, 1);
-  assert.equal(coverage.unreported, catalogModules.length - 1);
+  assert.equal(coverage.unreported, 1);
+  assert.equal(coverage.libraries, 1);
+});
+
+test("endpoint acquisition metadata distinguishes not-declared, auth failure and fetch failure safely", () => {
+  const endpointStates = {
+    health: { state: "available", auth: "none" },
+    readiness: { state: "unavailable", auth: "none", errorCode: "connection_refused", retryable: true },
+    capabilities: { state: "unauthorized", auth: "service-token", errorCode: "forbidden", status: 403 },
+    summary: { state: "not_declared", auth: null, errorCode: "<script>", status: 99999 }
+  };
+  const read = readModuleIntegration(statusReport("base", { integration: { endpointStates } }));
+  assert.equal(read.endpointStates?.summary.state, "not_declared");
+  assert.equal(read.endpointStates?.summary.errorCode, null);
+  assert.equal(read.endpointStates?.summary.status, null);
+  assert.equal(read.endpointStates?.capabilities.status, 403);
+  assert.equal(read.endpointStates?.capabilities.errorCode, "forbidden");
+  assert.equal(read.endpointStates?.readiness.errorCode, "connection_refused");
+});
+
+test("library load and consumer verification never claim use without runtime evidence", () => {
+  const office = moduleDef("office");
+  const report = statusReport("office", { state: "unavailable", reason: "no-runtime", version: "0.1.0" });
+  assert.equal(libraryLoadState(report), "loaded");
+  assert.equal(libraryConsumerVerification(office, catalogModules, [report]), "unverified");
+  const sameNamedProductCapability = statusReport("fast", { integration: { capabilities: { ...capabilities("fast"), capabilities: [{ id: "office", status: "available" }] } } });
+  assert.equal(libraryConsumerVerification(office, catalogModules, [report, sameNamedProductCapability]), "unverified");
 });
 
 test("FAST operations read real reported values and leave absent values unknown", () => {
@@ -170,8 +201,12 @@ test("DevAgent, Wrapper and Security parsers expose only reported operational fa
     engine: { kind: "hermes", reachable: true },
     security: { configured: true, available: false }
   }));
-  assert.deepEqual(agent, { active: 2, waitingForApproval: 1, engineKind: "hermes", engineReachable: true, securityConfigured: true, securityAvailable: false });
+  assert.deepEqual(agent, { active: 2, waitingForApproval: 1, runsReported: true, engineKind: "hermes", engineReachable: true, securityConfigured: true, securityAvailable: false });
   assert.equal(devAgentTaskState(summary("agent", "0.1.0", { runs: { active: 9 } })), null, "legacy agent id is not reclassified as canonical devagent");
+  const engineOnly = devAgentTaskState(summary("devagent", "0.1.0", { engine: { kind: "hermes", reachable: true } }));
+  assert.equal(engineOnly?.runsReported, false, "engine facts do not count as task-count reporting");
+  const zeroRuns = devAgentTaskState(summary("devagent", "0.1.0", { runs: { active: 0, waitingForApproval: 0 } }));
+  assert.equal(zeroRuns?.runsReported, true, "zero is a valid reported count");
 
   const wrapper = wrapperAppsState(summary("wrapper", "0.1.0", {
     details: { applications: 2, running: 1, awaitingApproval: 1, failedBuilds: 0, sandbox: "available" },
@@ -228,4 +263,20 @@ test("loading and disconnected module states remain visually distinct", () => {
   assert.equal(empty?.projectsReported, true);
   const invalid = fastOperations(summary("fast", "0.2.0", { aiSessions: { items: [{ id: "s1", updatedAt: 1e20 }] } }));
   assert.equal(invalid?.recentSessions[0]?.updatedAt, null);
+});
+
+test("activity feed state keeps loading, offline, unreported, invalid, empty and reported distinct", () => {
+  const valid = statusReport("fast", { integration: { summary: summary("fast") } });
+  const withoutIntegration = statusReport("fast");
+  const invalid = statusReport("fast", { integration: { summary: summary("fast", "0.2.0", { apiToken: "secret-shaped-key" }) } });
+  const input = { connection: "connected" as const, hasOverview: true, fieldReported: true, empty: false };
+
+  assert.equal(activityFeedState({ ...input, connection: "connecting", hasOverview: false, report: undefined }), "loading");
+  assert.equal(activityFeedState({ ...input, connection: "disconnected", hasOverview: false, report: undefined }), "offline");
+  assert.equal(activityFeedState({ ...input, report: undefined }), "module-unreported");
+  assert.equal(activityFeedState({ ...input, report: withoutIntegration }), "summary-unreported");
+  assert.equal(activityFeedState({ ...input, report: invalid }), "invalid-summary");
+  assert.equal(activityFeedState({ ...input, report: valid, fieldReported: false }), "field-unreported");
+  assert.equal(activityFeedState({ ...input, report: valid, empty: true }), "empty");
+  assert.equal(activityFeedState({ ...input, report: valid }), "reported");
 });

@@ -10,7 +10,7 @@ Environment=DEVMOTER_BASE_CONFIG=@BASE_CONFIG@
 Environment=DEVMOTER_SECURITY_AGENT_URL=http://127.0.0.1:@SECURITY_PORT@
 Environment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=@SECURITY_TOKEN@
 ExecStart=@NODE@ @WORKDIR@/modules/base/src/main.ts
-Restart=on-failure
+Restart=always
 RestartSec=5
 NoNewPrivileges=yes
 UMask=0077

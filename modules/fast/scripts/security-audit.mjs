@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { existsSync } from "node:fs";
 import { readFile, readdir } from "node:fs/promises";
 import { basename } from "node:path";
 import { findSecrets, isBinary, isCredentialFreeNpmrc, isSensitivePath } from "./secret-scan.mjs";
@@ -169,14 +170,16 @@ try {
   failures.push("git ls-files could not enumerate tracked files");
 }
 
-// base/engines/<name>/ hold upstream database sources (with their own test keys
-// and certificates) that base's `npm run upstream:verify` proves byte-identical
-// to the pinned upstream commits, and Base CI runs it whenever base/ changes.
-const baseManifest = JSON.parse(await text("base/engines/manifest.json"));
-const vendoredPrefixes = baseManifest.engines.map(pin => "base/" + pin.directory + "/");
+// In DevMoter HOME the canonical BASE tree is the sibling module ../base; in
+// standalone DevMoter FAST it may still be the historical nested base/ tree.
+// Either way, upstream sources are exempted here only because BASE's own
+// upstream:verify check proves them byte-identical to the pinned commits.
+const baseRoot = existsSync("../base/engines/manifest.json") ? "../base" : "base";
+const baseManifest = JSON.parse(await text(baseRoot + "/engines/manifest.json"));
+const vendoredPrefixes = baseManifest.engines.map(pin => baseRoot + "/" + pin.directory + "/");
 const baseCiWorkflow = await text(".github/workflows/base-ci.yml");
-check(vendoredPrefixes.length > 0 && vendoredPrefixes.every(prefix => /^base\/engines\/[a-z0-9-]+\/$/.test(prefix)),
-  "vendored engine trees are pinned in base/engines/manifest.json");
+check(vendoredPrefixes.length > 0 && vendoredPrefixes.every(prefix => /^(?:\.\.\/)?base\/engines\/[a-z0-9-]+\/$/.test(prefix)),
+  "vendored engine trees are pinned in the canonical BASE engines manifest");
 check(/^\s+(?:- )?run: npm run upstream:verify\b/m.test(baseCiWorkflow),
   "Base CI verifies the vendored engine trees against upstream");
 const isVendored = path => vendoredPrefixes.some(prefix => path.startsWith(prefix));

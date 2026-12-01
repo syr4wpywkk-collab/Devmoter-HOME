@@ -12,20 +12,30 @@ export function ModuleCard({ module, report, connection }: { module: ModuleDefin
   const { t, text } = useI18n();
   const reason = t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" });
   const integration = readModuleIntegration(report);
-  const integrationLabel = integration.summary
+  const stateKey = module.kind === "library" && report?.reason === "no-runtime" ? "state.library" as MessageKey : stateLabelKey(report, connection);
+  const summaryEndpoint = integration.endpointStates?.summary;
+  const integrationLabel = module.kind === "library"
+    ? t("integration.libraryRuntime")
+    : integration.summary
     ? t(`integration.state.${integration.summary.state}` as MessageKey)
     : integration.invalid.length
       ? t("integration.invalidShort")
-      : integration.reported
-        ? t("integration.reportedShort")
-        : t("integration.notReportedShort");
+      : summaryEndpoint?.state === "not_declared"
+        ? t("integration.endpointBadge.notDeclared")
+        : summaryEndpoint?.state === "unauthorized"
+          ? t("integration.endpointBadge.authFailed")
+          : summaryEndpoint && summaryEndpoint.state !== "available"
+            ? t("integration.endpointBadge.fetchFailed")
+            : integration.reported
+              ? t("integration.reportedShort")
+              : t("integration.notReportedShort");
   return (
     <article className="dm-card dm-module-card" aria-labelledby={`module-${module.id}`}>
       <div className="dm-module-card__head">
         <span className="dm-module-card__icon">
           <Icon name={module.icon} size={22} />
         </span>
-        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} title={reason} />
+        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateKey)} title={reason} />
       </div>
       <h3 id={`module-${module.id}`}>{module.name}</h3>
       <p className="dm-module-card__desc">{text(module.description)}</p>

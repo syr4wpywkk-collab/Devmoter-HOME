@@ -11,9 +11,10 @@ Environment=NODE_ENV=production
 Environment=DEVMOTER_HOME_HOST=127.0.0.1
 Environment=DEVMOTER_HOME_PORT=@PORT@
 Environment=DEVMOTER_HOME_SECURITY_URL=http://127.0.0.1:@SECURITY_PORT@
+Environment=DEVMOTER_HOME_SERVICE_TOKEN_FILE=@CONFIGDIR@/home-service-token
 EnvironmentFile=-@ENVFILE@
 ExecStart=@NODE@ @WORKDIR@/apps/home/server/main.ts
-Restart=on-failure
+Restart=always
 RestartSec=3
 NoNewPrivileges=yes
 

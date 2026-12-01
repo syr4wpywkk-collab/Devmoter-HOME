@@ -4,7 +4,7 @@ import { catalogModules, dependencyOrder } from "@devmoter/module-registry";
 import { loadRuntimeConfig } from "../src/config.ts";
 import { enabledServices, orderForAction, selectServices, serviceById, START_ORDER } from "../src/model.ts";
 import { classifyService, formatBytes } from "../src/runtime.ts";
-import { parseSystemctlShow } from "../src/systemd.ts";
+import { parseLingerOutput, parseSystemctlShow, unitAutoStartEnabled, userLingerState } from "../src/systemd.ts";
 
 const config = loadRuntimeConfig({ envFile: "/missing", processEnv: {}, exists: () => false, readFile: () => "" });
 
@@ -50,4 +50,25 @@ test("resource output uses the correct binary units", () => {
   assert.equal(formatBytes(1048576), "1.0 MiB");
   assert.equal(formatBytes(1073741824), "1.0 GiB");
   assert.equal(formatBytes(1099511627776), "1.0 TiB");
+});
+
+test("boot persistence helpers recognize enabled units and lingering", () => {
+  assert.equal(unitAutoStartEnabled("enabled"), true);
+  assert.equal(unitAutoStartEnabled("enabled-runtime"), false);
+  assert.equal(unitAutoStartEnabled("disabled"), false);
+  assert.equal(parseLingerOutput("yes\n"), "enabled");
+  assert.equal(parseLingerOutput("Linger=no\n"), "disabled");
+  assert.equal(parseLingerOutput("unexpected\n"), "unknown");
+});
+
+test("linger probing does not execute loginctl for an empty user and treats command failure as unknown", () => {
+  let calls = 0;
+  const missing = userLingerState("", () => {
+    calls += 1;
+    return { status: 0, stdout: "yes\n", stderr: "" };
+  });
+  assert.equal(missing, "unknown");
+  assert.equal(calls, 0);
+  const failed = userLingerState("devmoter", () => ({ status: 1, stdout: "", stderr: "missing" }));
+  assert.equal(failed, "unknown");
 });

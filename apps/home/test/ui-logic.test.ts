@@ -36,9 +36,32 @@ test("command search is case and width insensitive", () => {
   assert.equal(filterCommands(commands, "").length, 2);
 });
 
-test("every quick action is marked planned until integrated", () => {
+test("quick actions stay planned and route only to related existing screens", () => {
   assert.equal(QUICK_ACTIONS.length, 8);
   assert.ok(QUICK_ACTIONS.every((a) => a.status === "planned"));
+  assert.deepEqual(QUICK_ACTIONS.map((a) => [a.id, a.target]), [
+    ["new-project", "development"],
+    ["ai-session", "development"],
+    ["launch-agent", "agent"],
+    ["manage-databases", "database"],
+    ["create-document", "office"],
+    ["calculator", "mathematics"],
+    ["security-audit", "security"],
+    ["backup-recovery", "security"]
+  ]);
+  for (const action of QUICK_ACTIONS) {
+    assert.ok(messages.ja[action.detail].includes("未実装") || messages.ja[action.detail].includes("できません"), action.id);
+    assert.ok(messages.en[action.detail].includes("not implemented") || messages.en[action.detail].includes("cannot"), action.id);
+    assert.ok(messages.ja[action.destinationLabel] && messages.en[action.destinationLabel], action.id);
+  }
+});
+
+test("ja module state labels are localized", () => {
+  assert.equal(messages.ja["state.running"], "稼働中");
+  assert.equal(messages.ja["state.stopped"], "停止中");
+  assert.equal(messages.ja["state.unavailable"], "利用不可");
+  assert.equal(messages.ja["state.error"], "エラー");
+  assert.equal(messages.ja["state.not-integrated"], "未統合");
 });
 
 test("notices never claim safety", () => {
