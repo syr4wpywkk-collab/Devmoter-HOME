@@ -152,7 +152,10 @@ fn chat_delegation(paths: &AuthPaths, store: &IdentityStore, session: Option<&Se
     use std::sync::Mutex;
 
     static BOOK: OnceLock<Mutex<(PathBuf, ChatDelegations)>> = OnceLock::new();
-    let Some(owner) = std::env::var("DEVMOTER_SECURITY_CHAT_OWNER").ok().filter(|s| !s.is_empty() && store.users.contains_key(s)) else {
+    let Some(owner) = std::env::var("DEVMOTER_SECURITY_CHAT_OWNER")
+        .ok()
+        .filter(|s| !s.is_empty() && store.users.contains_key(s))
+    else {
         return err(503, "chat-delegation-disabled");
     };
     let Some((binding, ticket)) = parse_wire(body, session.is_none()) else {
@@ -178,14 +181,18 @@ fn chat_delegation(paths: &AuthPaths, store: &IdentityStore, session: Option<&Se
     if book.0.as_path() != paths.store {
         return err(503, "chat-delegation-unavailable");
     }
-    let operation = if session.is_some() { "chat_delegation_mint" } else { "chat_delegation_redeem" };
-    let audit = |actor: &Principal, resource: &dsa_core::Resource| {
-        try_audit(paths, actor, operation, &resource.id, Outcome::Allow, "authorized").is_ok()
+    let operation = if session.is_some() {
+        "chat_delegation_mint"
+    } else {
+        "chat_delegation_redeem"
     };
+    let audit = |actor: &Principal, resource: &dsa_core::Resource| try_audit(paths, actor, operation, &resource.id, Outcome::Allow, "authorized").is_ok();
     let result = if let Some(me) = session {
         book.1.mint(&view, me, binding, audit).map(|value| json!({ "ticket": value, "ttl_ms": 30000 }))
     } else if let Some(value) = ticket {
-        book.1.redeem(&view, &Principal::agent("fast-codex"), value, &binding, audit).map(|()| json!({ "allowed": true }))
+        book.1
+            .redeem(&view, &Principal::agent("fast-codex"), value, &binding, audit)
+            .map(|()| json!({ "allowed": true }))
     } else {
         return err(400, "invalid-chat-delegation");
     };
