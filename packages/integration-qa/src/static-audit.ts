@@ -341,7 +341,7 @@ export async function auditIntegrationRepository(options: AuditOptions): Promise
     modules.push(await auditOneModule(root, definition, requireManifests, issues, manifests));
   }
 
-  const declaredDefinitions: ModuleDefinition[] = catalogModules.map(definition => {
+  const declaredDefinitions = catalogModules.map(definition => {
     const manifest = manifests.get(definition.id);
     if (!manifest) return { ...definition, dependencies: [] };
     return {
