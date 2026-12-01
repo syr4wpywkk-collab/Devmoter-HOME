@@ -223,7 +223,10 @@ fn live_owner(view: &PolicyView<'_>, id: &str, binding: &ChatBinding) -> Option<
     if !decision.allowed {
         return None;
     }
-    if matches!(&binding.operation, Operation::Interrupt { .. } | Operation::Decline { .. } | Operation::Accept { .. }) {
+    if matches!(
+        &binding.operation,
+        Operation::Interrupt { .. } | Operation::Decline { .. } | Operation::Accept { .. }
+    ) {
         let thread = ChatBinding::read(&binding.thread_id)?;
         let thread_access = view.permissions.authorize(&AccessRequest {
             subject: session.principal.clone(),
@@ -555,7 +558,10 @@ mod tests {
         let (accept, _) = parse_wire(&wire, false).unwrap();
         assert!(accept != binding);
         let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
-        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &accept, audited), Err(DelegationError::Denied));
+        assert_eq!(
+            book.redeem(&f.view(NOW + 1), &audience(), &ticket, &accept, audited),
+            Err(DelegationError::Denied)
+        );
         wire["action"] = serde_json::json!("accept-for-session");
         assert!(parse_wire(&wire, false).is_none());
     }
