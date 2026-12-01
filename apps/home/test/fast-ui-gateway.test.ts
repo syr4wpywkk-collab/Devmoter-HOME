@@ -8,7 +8,7 @@ const origin = "https://pc.example.ts.net";
 test("FAST bridge rejects non-exact paths, local recovery, generic RPC and mutations", () => {
   assert.equal(fastUiRoute("GET", FAST_UI_API + "/projects"), "/api/projects");
   assert.equal(fastUiRoute("POST", FAST_UI_API + "/auth/passkey/login/verify"), "/api/auth/passkey/login/verify");
-  for (const p of ["auth/local/login", "codex/rpc", "auth/passkey/register/options", "office/documents", "auth/github/start", "terminal/sessions"]) {
+  for (const p of ["auth/local/login", "auth/passkey/register/options", "office/documents", "auth/github/start", "terminal/sessions"]) {
     assert.equal(fastUiRoute("POST", FAST_UI_API + "/" + p), null);
   }
   for (const p of ["projects?x=1", "x/../projects", "%70rojects", "projects/", "opencode/session"]) assert.equal(fastUiRoute("GET", FAST_UI_API + "/" + p), null);

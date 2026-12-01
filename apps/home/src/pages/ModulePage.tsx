@@ -45,7 +45,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
-      {module.id === "fast" ? <FastWorkspace /> : null}
+      {module.id === "fast" ? <><p><a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a></p><FastWorkspace /></> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       <StartGuide module={module} />
     </section>
