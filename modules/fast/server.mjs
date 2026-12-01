@@ -3578,7 +3578,7 @@ const server = http.createServer(async (req, res) => {
       });
       res.setHeader("cache-control", "no-store");
       if (reply.status === 200 && process.env.DEVMOTER_HOME_FAST_DECLINE === "1") {
-        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText);
+        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText, safety);
       }
       json(res, reply.status, reply.body);
       return;
