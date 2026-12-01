@@ -1,5 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
-import { parseFastChatRequest, isObject } from "@devmoter/contracts";
+import { parseFastChatRequest, parseFastExecution, isObject } from "@devmoter/contracts";
 import type { HomeAuth, AuthFetcher } from "./home-auth.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { readHomeServiceToken } from "./service-token.ts";
@@ -38,7 +38,9 @@ export function projectHistory(value: unknown, threadId: string) {
     if (size > 65536) return null;
     messages.push({ role: item.role, text: item.text });
   }
-  return { version: 1, backend: "codex", threadId, messages, truncated: value.truncated };
+  const execution = value.execution === undefined ? undefined : parseFastExecution(value.execution);
+  if (execution === null) return null;
+  return { version: 1, backend: "codex", threadId, messages, truncated: value.truncated, ...(execution ? { execution } : {}) };
 }
 
 export async function handleFastChatRead(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
