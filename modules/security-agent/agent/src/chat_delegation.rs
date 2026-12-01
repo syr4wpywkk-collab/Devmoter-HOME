@@ -19,6 +19,7 @@ enum Operation {
     Read,
     Interrupt { turn_id: String },
     Decline { turn_id: String, approval_id: String },
+    Accept { turn_id: String, approval_id: String },
     Send { request_id: String, text_digest: String },
 }
 
@@ -88,10 +89,23 @@ impl ChatBinding {
         })
     }
 
+    pub fn accept(thread_id: &str, turn_id: &str, approval_id: &str) -> Option<Self> {
+        if !valid_id(thread_id) || !valid_id(turn_id) || !valid_digest(approval_id) {
+            return None;
+        }
+        Some(Self {
+            thread_id: thread_id.into(),
+            operation: Operation::Accept {
+                turn_id: turn_id.into(),
+                approval_id: approval_id.into(),
+            },
+        })
+    }
+
     fn action(&self) -> Action {
         match &self.operation {
             Operation::Read => Action::Read,
-            Operation::Send { .. } | Operation::Interrupt { .. } | Operation::Decline { .. } => Action::Execute,
+            Operation::Send { .. } | Operation::Interrupt { .. } | Operation::Decline { .. } | Operation::Accept { .. } => Action::Execute,
         }
     }
 
@@ -99,6 +113,7 @@ impl ChatBinding {
         let id = match &self.operation {
             Operation::Interrupt { turn_id } => format!("codex-interrupt:{}:{}", self.thread_id, turn_id),
             Operation::Decline { turn_id, approval_id } => format!("codex-decline:{}:{}:{}", self.thread_id, turn_id, approval_id),
+            Operation::Accept { turn_id, approval_id } => format!("codex-accept:{}:{}:{}", self.thread_id, turn_id, approval_id),
             _ => format!("codex-thread:{}", self.thread_id),
         };
         Resource::new(ResourceKind::Module, id).in_module("fast")
@@ -120,6 +135,7 @@ pub fn parse_wire(body: &Value, redeem: bool) -> Option<(ChatBinding, Option<&st
         "read-thread" if object.len() == 4 + extra => ChatBinding::read(thread)?,
         "interrupt-turn" if object.len() == 5 + extra => ChatBinding::interrupt(thread, object.get("turnId")?.as_str()?)?,
         "decline-approval" if object.len() == 6 + extra => ChatBinding::decline(thread, object.get("turnId")?.as_str()?, object.get("approvalId")?.as_str()?)?,
+        "accept-approval" if object.len() == 6 + extra => ChatBinding::accept(thread, object.get("turnId")?.as_str()?, object.get("approvalId")?.as_str()?)?,
         "send-message" if object.len() == 6 + extra => {
             ChatBinding::send_digest(thread, object.get("requestId")?.as_str()?, object.get("textDigest")?.as_str()?)?
         }
@@ -207,7 +223,7 @@ fn live_owner(view: &PolicyView<'_>, id: &str, binding: &ChatBinding) -> Option<
     if !decision.allowed {
         return None;
     }
-    if matches!(&binding.operation, Operation::Interrupt { .. } | Operation::Decline { .. }) {
+    if matches!(&binding.operation, Operation::Interrupt { .. } | Operation::Decline { .. } | Operation::Accept { .. }) {
         let thread = ChatBinding::read(&binding.thread_id)?;
         let thread_access = view.permissions.authorize(&AccessRequest {
             subject: session.principal.clone(),
@@ -536,6 +552,11 @@ mod tests {
             serde_json::json!({ "version": 1, "backend": "codex", "action": "decline-approval", "threadId": "thread-1", "turnId": "turn-1", "approvalId": id });
         assert!(parse_wire(&wire, false).is_some());
         wire["action"] = serde_json::json!("accept-approval");
+        let (accept, _) = parse_wire(&wire, false).unwrap();
+        assert!(accept != binding);
+        let ticket = book.mint(&f.view(NOW), &f.owner, binding.clone(), audited).unwrap();
+        assert_eq!(book.redeem(&f.view(NOW + 1), &audience(), &ticket, &accept, audited), Err(DelegationError::Denied));
+        wire["action"] = serde_json::json!("accept-for-session");
         assert!(parse_wire(&wire, false).is_none());
     }
 
