@@ -1,4 +1,6 @@
-const CACHE = "devmoter-fast-v23";
+const CACHE = "devmoter-fast-v24";
+const OWN_CACHE = /^devmoter-fast-v\d+(?:-[0-9A-Za-z][0-9A-Za-z._-]{0,63})?$/;
+const isSiblingApp = url => url.pathname === "/apps" || url.pathname.startsWith("/apps/");
 const SHELL = ["/", "/manifest.webmanifest"];
 
 function isSameOriginUrl(url) {
@@ -10,7 +12,7 @@ function resolveNotificationTarget(rawUrl) {
   if (typeof rawUrl !== "string" || !rawUrl.trim()) return fallback;
   try {
     const parsed = new URL(rawUrl, self.location.origin);
-    return isSameOriginUrl(parsed) ? parsed.href : fallback;
+    return isSameOriginUrl(parsed) && !isSiblingApp(parsed) ? parsed.href : fallback;
   } catch {
     return fallback;
   }
@@ -25,7 +27,7 @@ self.addEventListener("activate", event => {
   event.waitUntil(
     Promise.all([
       caches.keys().then(keys =>
-        Promise.all(keys.filter(key => key !== CACHE).map(key => caches.delete(key)))
+        Promise.all(keys.filter(key => key !== CACHE && OWN_CACHE.test(key)).map(key => caches.delete(key)))
       ),
       self.clients.claim()
     ])
@@ -50,7 +52,7 @@ function unavailableResponse() {
 
 async function cachedResponse(request) {
   try {
-    return (await caches.match(request)) || null;
+    return (await (await caches.open(CACHE)).match(request)) || null;
   } catch {
     return null;
   }
@@ -85,7 +87,7 @@ self.addEventListener("fetch", event => {
   } catch {
     return;
   }
-  if (!isSameOriginUrl(url)) return;
+  if (!isSameOriginUrl(url) || isSiblingApp(url)) return;
   if (url.pathname.startsWith("/api/") || url.pathname === "/login.html" || url.pathname === "/login.js" || url.pathname === "/pair.html" || url.pathname === "/pair.js") return;
 
   event.respondWith(networkFirst(request));
@@ -138,7 +140,7 @@ self.addEventListener("notificationclick", event => {
       } catch {
         continue;
       }
-      if (!isSameOriginUrl(clientUrl)) continue;
+      if (!isSameOriginUrl(clientUrl) || isSiblingApp(clientUrl)) continue;
       await client.navigate(target);
       return client.focus();
     }

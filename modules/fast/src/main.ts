@@ -1,3 +1,4 @@
+import { fastAppPath, isFastHomeMounted } from "./home-mount-paths.mjs";
 import "./style.css";
 import type { OpenCodeController } from "./opencode";
 import type { CodexRemoteController } from "./codex";
@@ -60,7 +61,9 @@ if (requestedProject) {
   );
 }
 
-if (startupParams.get("workspace") === "1") {
+if (isFastHomeMounted()) {
+  void import("./home-basic-codex").then(({ mountHomeBasicCodex }) => mountHomeBasicCodex(app));
+} else if (startupParams.get("workspace") === "1") {
   void import("./noa-workspace").then(({ mountNoaWorkspace }) => mountNoaWorkspace(app));
 } else if (startupParams.get("demo") === "1") {
   void import("./demo").then(({ mountDemo }) => mountDemo(app));
@@ -388,7 +391,7 @@ async function checkHealth() {
   if (healthCheckInFlight) return;
   healthCheckInFlight = true;
   try {
-    const res = await fetch("/api/health", { cache: "no-store" });
+    const res = await fetch(fastAppPath("/api/health"), { cache: "no-store" });
     const payload = await res.json();
     openCodeRemote.setOnline(Boolean(payload?.backends?.opencode?.online));
     const codexHealth = payload?.backends?.codex;
@@ -418,7 +421,8 @@ window.addEventListener("online", () => void checkHealth());
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void checkHealth();
 });
-if ("serviceWorker" in navigator) {
+// A mounted FAST must never install the standalone root service worker.
+if (!isFastHomeMounted() && "serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(console.error));
 }
 }

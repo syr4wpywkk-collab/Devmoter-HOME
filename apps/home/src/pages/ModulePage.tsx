@@ -37,15 +37,18 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <dd><code>{module.directory}</code></dd>
           {report ? (<><dt>{t("module.checkedAt")}</dt><dd>{formatTime(report.checkedAt)}</dd></>) : null}
         </dl>
+        {module.id === "devagent" && report?.state === "running" ? (
+          <p><a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a></p>
+        ) : null}
         {report?.state === "running" && localUrl ? (
           <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
             {t("launcher.openLocal")} <Icon name="external" size={16} />
           </a>
-        ) : report?.state === "running" && report.openUrl ? (
+        ) : report?.state === "running" && report.openUrl && module.id !== "devagent" ? (
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
-      {module.id === "fast" ? <FastWorkspace /> : null}
+      {module.id === "fast" ? <><p><a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a></p><FastWorkspace /></> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
       <StartGuide module={module} />
     </section>

@@ -9,6 +9,7 @@
     "typecheck": "tsc --noEmit",
     "lint": "node scripts/lint.mjs",
     "build": "npm run build:office && tsc --noEmit && vite build",
+    "build:home": "npm run build:office && tsc --noEmit && vite build --config vite.home.config.ts",
     "start": "node server.mjs",
     "test": "node --test \"test/**/*.test.mjs\"",
     "test:office-paths": "node scripts/verify-office-paths.mjs",

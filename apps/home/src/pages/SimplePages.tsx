@@ -6,6 +6,7 @@ import { WrapperOperationsView } from "../features/integration/operations.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import type { Connection } from "../hooks/useOverview.ts";
+import { localModuleLink } from "../hooks/route.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { RecentActivity } from "../features/activity/RecentActivity.tsx";
 import { SecurityCenter } from "../features/security/SecurityCenter.tsx";
@@ -36,6 +37,8 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
   const fastIntegration = readModuleIntegration(fastReport);
   const wrapperIntegration = readModuleIntegration(wrapperReport);
   const operations = fastOperations(fastIntegration.summary);
+  const fastLocal = localModuleLink(fastReport?.openUrl, location.hostname);
+  const wrapperLocal = localModuleLink(wrapperReport?.openUrl, location.hostname);
   return (
     <section className="dm-section" aria-labelledby="projects-title">
       <div className="dm-page-head">
@@ -69,8 +72,8 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
               ) : operations.projectsTotal === 0 ? <p className="dm-muted">{t("projects.fast.empty")}</p> : null}
             </>
           ) : <p className="dm-muted">{t("projects.fast.unreported")}</p>}
-          {fastReport?.state === "running" && fastReport.openUrl ? (
-            <a className="dm-button dm-button--primary" href={fastReport.openUrl} target="_blank" rel="noopener noreferrer">
+          {fastReport?.state === "running" && fastLocal ? (
+            <a className="dm-button dm-button--primary" href={fastLocal} target="_blank" rel="noopener noreferrer">
               {t("launcher.open")} <Icon name="external" size={16} />
             </a>
           ) : null}
@@ -82,10 +85,11 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
           </div>
           <p className="dm-muted">{t("projects.wrapper.body")}</p>
           <WrapperOperationsView summary={wrapperIntegration.summary} />
-          {wrapperReport?.state === "running" && wrapperReport.openUrl ? (
-            <a className="dm-button dm-button--primary" href={wrapperReport.openUrl} target="_blank" rel="noopener noreferrer">
-              {t("launcher.open")} <Icon name="external" size={16} />
-            </a>
+          {wrapperReport?.state === "running" ? (
+            <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
+          ) : null}
+          {wrapperReport?.state === "running" && wrapperLocal ? (
+            <a className="dm-button" href={wrapperLocal} target="_blank" rel="noopener noreferrer">{t("launcher.openLocal")}</a>
           ) : null}
         </div>
       </div>

@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./app-shell.css";
 import type { MainSurface } from "./surface-navigation.mjs";
 import { shouldUseUnifiedWorkspace } from "./unified-ui-mode.mjs";
@@ -330,7 +331,7 @@ export function mountUnifiedFeatureShell(options: ShellOptions) {
   }
 
   async function resolveProjectName(projectId: string) {
-    const res = await fetch("/api/projects", { credentials: "same-origin" });
+    const res = await fetch(fastAppPath("/api/projects"), { credentials: "same-origin" });
     if (!res.ok) return null;
     const payload = await res.json() as { projects?: Array<{ id?: unknown; name?: unknown; path?: unknown }> };
     const project = payload.projects?.find(item => item.id === projectId);

@@ -3,6 +3,10 @@ import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState,
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
 import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
+import { WRAPPER_API, WRAPPER_MOUNT, createWrapperWorkspaceGateway, createWrapperWorkspaceStatic } from "./wrapper-workspace.ts";
+import { AGENT_WORKSPACE_PREFIX, createAgentWorkspaceGateway } from "./agent-workspace.ts";
+import { FAST_UI_API, createFastUiGateway } from "./fast-ui-gateway.ts";
+import { FAST_UI_MOUNT, createFastUiStatic } from "./fast-ui-static.ts";
 import { EventLog } from "./events.ts";
 import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -54,6 +58,11 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
 
   const auth = createHomeAuth(options.env, options.authFetch);
+  const wrapperWorkspace = createWrapperWorkspaceGateway(options.env, auth);
+  const wrapperStatic = createWrapperWorkspaceStatic(options.root, options.allowedHosts);
+  const agentWorkspace = createAgentWorkspaceGateway(options.env, auth);
+  const fastUi = createFastUiGateway(options.env, auth);
+  const fastStatic = createFastUiStatic(options.root, options.env, options.allowedHosts);
   const integrationRegistry = options.integrationRegistry ?? createModuleRegistry(catalogModules);
   const integration = createModuleIntegrationGateway({
     root: options.root,
@@ -129,10 +138,30 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
 
   async function handle(req: IncomingMessage, res: ServerResponse): Promise<boolean> {
     const pathname = new URL(req.url ?? "/", "http://localhost").pathname;
+    if ((req.url ?? "").startsWith(WRAPPER_MOUNT)) {
+      await wrapperStatic(req, res);
+      return true;
+    }
+    if ((req.url ?? "").startsWith(FAST_UI_MOUNT)) {
+      await fastStatic(req, res);
+      return true;
+    }
     if (pathname !== HOME_API_PREFIX && !pathname.startsWith(`${HOME_API_PREFIX}/`)) return false;
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname.startsWith(AGENT_WORKSPACE_PREFIX + "/")) {
+      await agentWorkspace(req, res, new URL(req.url ?? "/", "http://localhost"));
+      return true;
+    }
+    if (pathname.startsWith(WRAPPER_API + "/")) {
+      await wrapperWorkspace(req, res, new URL(req.url ?? "/", "http://localhost"));
+      return true;
+    }
+    if (pathname === FAST_UI_API || pathname.startsWith(FAST_UI_API + "/")) {
+      await fastUi(req, res);
+      return true;
+    }
     if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/accept`) {
       await handleFastChatAccept(req, res, auth, options.env);
       return true;
