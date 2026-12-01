@@ -44,6 +44,7 @@ fn unauthenticated_commands_work_offline() {
     let dir = state();
     let g = run(&dir, &["guide"], None);
     assert!(g.status.success() && stdout(&g).contains("recovery"));
+    assert!(stdout(&g).contains("devmoter recovery doctor"), "guide uses the installed wrapper command");
     let p = run(&dir, &["password", "--length", "32"], None);
     assert!(p.status.success());
     assert_eq!(stdout(&p).trim().chars().count(), 32);
@@ -391,8 +392,30 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     let l = logged();
     assert!(l.contains("backup --tag devmoter --glob !restore-tests"), "{l}");
     assert!(l.contains(data.to_str().unwrap()), "data dir is the default source: {l}");
+    assert!(
+        l.contains(&format!("--glob !{}", dir.join("staging").join("databases").display())),
+        "raw sources exclude the staging tree: {l}"
+    );
     assert!(l.contains("sqlite-0-app.db"), "database dump is in the snapshot: {l}");
     assert!(!dir.join("staging").read_dir().unwrap().any(|_| true), "staged dumps are cleaned up");
+    let record: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("backup-status.json")).unwrap()).unwrap();
+    let protection = &record["protection"];
+    assert_eq!(protection["databases"], 1);
+    assert!(protection["sources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .any(|p| p.as_str() == Some(data.to_str().unwrap())));
+    assert!(
+        !protection["sources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|p| p.as_str().is_some_and(|p| p.contains("staging"))),
+        "staging is measured but not shown as a protected source"
+    );
+    assert!(protection["files"].as_u64().unwrap() > 0 && protection["bytes"].as_u64().unwrap() > 0);
+    assert_eq!(protection["complete"], true);
     let in_source = data.join("live.db");
     std::fs::write(&in_source, "sqlite").unwrap();
     assert!(
@@ -468,6 +491,12 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     assert!(saved.contains(db_s), "relative paths are saved absolute: {saved}");
     let sched = cli(&["backup", "schedule", "--repo", "/repo", "--every", "daily"], Some(&good));
     assert!(sched.status.success(), "{}", err(&sched));
+    let saved: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(dir.join("schedule.json")).unwrap()).unwrap();
+    assert!(
+        saved["sources"].as_array().unwrap().iter().any(|p| p.as_str() == Some(data.to_str().unwrap())),
+        "implicit default sources are explicit: {saved}"
+    );
+    assert!(saved["protection"]["bytes"].as_u64().unwrap() > 0 && saved["protection"]["measured_at"].as_u64().is_some());
     let plan = dir.join("schedule.json");
     assert_eq!(std::fs::metadata(&plan).unwrap().permissions().mode() & 0o777, 0o600);
     let units = xdg.join("systemd/user");
@@ -476,7 +505,12 @@ fn backups_dump_databases_schedule_preview_and_only_prune_with_the_key() {
     assert!(std::fs::read_to_string(units.join("devmoter-backup.service"))
         .unwrap()
         .contains("backup run-scheduled"));
-    assert!(stdout(&cli(&["doctor"], None)).contains("backup schedule: daily to /repo"));
+    let scheduled_doc = stdout(&cli(&["doctor"], None));
+    assert!(scheduled_doc.contains("backup schedule: daily to /repo"));
+    assert!(
+        scheduled_doc.contains("backup protection:") && scheduled_doc.contains(data.to_str().unwrap()) && scheduled_doc.contains("database dump"),
+        "{scheduled_doc}"
+    );
     let sch = cli(&["backup", "run-scheduled"], None);
     assert!(sch.status.success(), "{}", err(&sch));
     assert!(logged().contains("--tag scheduled"));

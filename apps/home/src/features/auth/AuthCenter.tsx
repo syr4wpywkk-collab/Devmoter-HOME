@@ -171,7 +171,12 @@ export function AuthCenter({ status, recovery, onChanged }: { status: HomeAuthSt
       )
       .finally(onChanged);
   };
-  const passkeyNotice: MessageKey | null = !status.passkeyRpId ? "auth.passkeyAgentOff" : !passkeysSupported(status.passkeyRpId) ? "auth.passkeyUnsupported" : null;
+  const passkeyNotice: MessageKey | null = !status.passkeyRpId
+    ? "auth.passkeyAgentOff"
+    : !passkeysSupported(status.passkeyRpId, status.passkeyOrigins)
+      ? "auth.passkeyUnsupported"
+      : null;
+  const passkeyNoticeVars = { current: window.location.origin, origins: status.passkeyOrigins.join(" / ") || "-" };
 
   if (status.mode === "off" && !status.session) {
     return (
@@ -264,7 +269,7 @@ export function AuthCenter({ status, recovery, onChanged }: { status: HomeAuthSt
         <p className="dm-muted">{t("auth.passkeysNone")}</p>
       )}
       {passkeyNotice ? (
-        <p className="dm-muted">{t(passkeyNotice)}</p>
+        <p className="dm-muted">{t(passkeyNotice, passkeyNoticeVars)}</p>
       ) : (
         <div className="dm-auth__add">
           <label className="dm-field">

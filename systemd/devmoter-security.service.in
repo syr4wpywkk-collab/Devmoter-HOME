@@ -6,9 +6,11 @@ Wants=network-online.target
 [Service]
 Type=simple
 WorkingDirectory=@WORKDIR@
+Environment=DEVMOTER_PASSKEY_ORIGINS=http://localhost:@PORT@
+@SECURITY_CHAT_ENV@
 EnvironmentFile=-@ENVFILE@
 ExecStart=@SECURITY_BIN@ serve --host 127.0.0.1 --port @SECURITY_PORT@
-Restart=on-failure
+Restart=always
 RestartSec=3
 NoNewPrivileges=yes
 UMask=0077

@@ -143,6 +143,67 @@ fn defense(path: &Path, who: &Principal) -> Defense {
     }
 }
 
+/// The dedicated router authenticates the FAST service before reaching the
+/// redemption branch. Minting instead requires the owner API and live HOME
+/// session. Neither route accepts a client-supplied identity or raw prompt.
+fn chat_delegation(paths: &AuthPaths, store: &IdentityStore, session: Option<&Session>, body: &Value, now: u64) -> Response {
+    use crate::chat_delegation::{parse_wire, ChatDelegations, DelegationError, PolicyView};
+    use std::path::PathBuf;
+    use std::sync::Mutex;
+
+    static BOOK: OnceLock<Mutex<(PathBuf, ChatDelegations)>> = OnceLock::new();
+    let Some(owner) = std::env::var("DEVMOTER_SECURITY_CHAT_OWNER")
+        .ok()
+        .filter(|s| !s.is_empty() && store.users.contains_key(s))
+    else {
+        return err(503, "chat-delegation-disabled");
+    };
+    let Some((binding, ticket)) = parse_wire(body, session.is_none()) else {
+        return err(400, "invalid-chat-delegation");
+    };
+    if paths.audit.is_none() {
+        return err(503, "audit-unavailable");
+    }
+    let Ok(permissions) = crate::permissions_api::load(&crate::permissions_api::path_for(paths.store)) else {
+        return err(503, "permissions-unavailable");
+    };
+    let defense = DefenseState::load(paths.defense);
+    let view = PolicyView {
+        owner: Some(&owner),
+        sessions: &store.registry,
+        permissions: &permissions,
+        defense: &defense,
+        now,
+    };
+    let Ok(mut book) = BOOK.get_or_init(|| Mutex::new((paths.store.to_path_buf(), ChatDelegations::default()))).lock() else {
+        return err(503, "chat-delegation-unavailable");
+    };
+    if book.0.as_path() != paths.store {
+        return err(503, "chat-delegation-unavailable");
+    }
+    let operation = if session.is_some() {
+        "chat_delegation_mint"
+    } else {
+        "chat_delegation_redeem"
+    };
+    let audit = |actor: &Principal, resource: &dsa_core::Resource| try_audit(paths, actor, operation, &resource.id, Outcome::Allow, "authorized").is_ok();
+    let result = if let Some(me) = session {
+        book.1.mint(&view, me, binding, audit).map(|value| json!({ "ticket": value, "ttl_ms": 30000 }))
+    } else if let Some(value) = ticket {
+        book.1
+            .redeem(&view, &Principal::agent("fast-codex"), value, &binding, audit)
+            .map(|()| json!({ "allowed": true, "owner": owner }))
+    } else {
+        return err(400, "invalid-chat-delegation");
+    };
+    match result {
+        Ok(value) => respond(200, value),
+        Err(DelegationError::Denied | DelegationError::Invalid) => err(403, "chat-delegation-denied"),
+        Err(DelegationError::Capacity) => err(429, "chat-delegation-capacity"),
+        Err(DelegationError::Unavailable) => err(503, "chat-delegation-unavailable"),
+    }
+}
+
 /// Handles `/v1/auth/*` once the caller presented the agent API token.
 pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
     let _guard = lock(paths.store);
@@ -158,6 +219,15 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             Err(_) => return err(400, "invalid-json"),
         }
     };
+    if req.path == crate::chat_delegation::REDEEM_PATH {
+        if req.method != "POST" {
+            return err(405, "method-not-allowed");
+        }
+        if !req.service || req.session.is_some() || req.device.is_some() || req.passive {
+            return err(403, "service-scope");
+        }
+        return chat_delegation(paths, &store, None, &body, now);
+    }
     match (req.method, req.path) {
         ("POST", "/v1/auth/login") => login(paths, &mut store, &body, now, req.service),
         ("GET", "/v1/auth/status") => respond(200, json!({ "configured": !store.users.is_empty(), "passkeys": passkey::status() })),
@@ -165,7 +235,8 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
         ("POST", "/v1/auth/passkey/login") => passkey_login(paths, &mut store, &body, now),
         (
             m,
-            p @ ("/v1/auth/session"
+            p @ (crate::chat_delegation::MINT_PATH
+            | "/v1/auth/session"
             | "/v1/auth/logout"
             | "/v1/auth/sessions"
             | "/v1/auth/revoke"
@@ -252,6 +323,18 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
                     audit(paths, &session.principal, "revoke", &session.id, Outcome::Deny, "blocked_by_countermeasure");
                     return err(401, "session-invalid");
                 }
+            }
+            if p == crate::chat_delegation::MINT_PATH {
+                if m != "POST" {
+                    return err(405, "method-not-allowed");
+                }
+                if req.service || req.passive || req.device.is_none() || session.device_id.as_deref() != req.device {
+                    return err(403, "device-required");
+                }
+                if store.save(paths.store, now).is_err() {
+                    return err(503, "identity-unavailable");
+                }
+                return chat_delegation(paths, &store, Some(&session), &body, now);
             }
             // Always persist: validate() moved last_seen, and the idle timeout is judged from disk.
             let r = authed(paths, &mut store, &session, token, m, p, &body, now);
@@ -1012,6 +1095,11 @@ pub fn cli(args: &[String]) -> Result<(), String> {
             store.save(&path, now)?;
             audit(&paths, &who, cmd, "account", Outcome::Allow, &format!("revoked={revoked}"));
             println!("{cmd}: {user} (sessions revoked: {revoked})");
+            if cmd == "init" {
+                println!(
+                    "next: sign in to HOME at its configured localhost/HTTPS origin, enable MFA and register a passkey in Auth Center; then create an offline recovery key with `devmoter-recovery key init` and configure backups with `devmoter-recovery backup create --repo PATH`"
+                );
+            }
         }
         Some("users") => {
             for (name, u) in &store.users {

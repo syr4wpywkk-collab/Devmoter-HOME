@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { createHash, randomBytes } from "node:crypto";
-import { permissionEscalations, secretEnvName, validateManifest, type ApplicationManifest, type ApiOperation, type PermissionChange, type ValidationIssue } from "../../../packages/wrapper-contracts/src/index.ts";
+import { findFramework, permissionEscalations, secretEnvName, validateManifest, type ApplicationManifest, type ApiOperation, type PermissionChange, type ValidationIssue } from "../../../packages/wrapper-contracts/src/index.ts";
 import type { WrapperConfig } from "./config.ts";
 import { ActivityLog } from "./activity.ts";
 import { directorySize, listFiles, readJson, resolveInside, writeFiles, writeJsonAtomic } from "./fs-util.ts";
@@ -321,6 +321,10 @@ export class WrapperService {
     const manifest = buildManifest(record.id, input, record.analysis, record.proposal, operations);
     const issues = validateManifest(manifest);
     if (!record.proposal.mode.implemented) issues.push({ path: "mode", message: `${manifest.mode} は設計済みだが、この MVP では生成できない` });
+    const databaseFramework = manifest.database.engine === "none" ? undefined : findFramework(manifest.database.engine);
+    if (databaseFramework && databaseFramework.generator !== "implemented") {
+      issues.push({ path: "database.engine", message: `${databaseFramework.name} は BASE に存在するが、Wrapper の生成器とアプリ単位認可が未導入のため生成できない` });
+    }
     record.manifestHash = manifestHash(manifest);
     setStep(record, "manifest", issues.length ? "failed" : "done", issues.length ? `${issues.length} 件の問題` : record.manifestHash.slice(0, 12));
     setStep(record, "approval", "pending", "Manifest の権限・オリジン・公開範囲を確認して承認してください");

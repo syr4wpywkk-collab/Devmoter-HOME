@@ -75,7 +75,7 @@ function SandboxView({ sandbox }: { sandbox: SandboxStatus }) {
         <h4>{t("sandbox.verification")}</h4>
         {v ? (
           <>
-            <p className="dm-muted">{t("sandbox.verifiedAt", { time: formatTime(v.checkedAt), backend: v.backend })}</p>
+            <p className="dm-muted">{t("sandbox.verifiedAt", { time: formatTime(v.checkedAt), backend: v.backend, platform: v.arch && v.os ? `${v.os}/${v.arch}` : t("sandbox.platformUnknown") })}</p>
             <ul className="dm-security__list">
               {v.checks.map((c) => (
                 <li key={c.name}>
@@ -90,8 +90,12 @@ function SandboxView({ sandbox }: { sandbox: SandboxStatus }) {
             </ul>
           </>
         ) : (
-          <p className="dm-muted">{t("sandbox.neverVerified")}</p>
+          <>
+            <p className="dm-muted">{t("sandbox.neverVerified")}</p>
+            <code>devmoter security sandbox verify</code>
+          </>
         )}
+        {v && !v.passed ? <code>devmoter security sandbox verify</code> : null}
       </div>
       <div>
         <h4>{t("sandbox.runs")}</h4>
@@ -131,7 +135,7 @@ function SandboxView({ sandbox }: { sandbox: SandboxStatus }) {
                 <p>{t("sandbox.reason", { reason: m.reason })}</p>
                 <p className="dm-muted">{t("sandbox.releaseHint")}</p>
                 <pre className="dm-code">
-                  <code>{`devmoter-security counter release --id ${m.id} --confirm ${m.id}`}</code>
+                  <code>{`devmoter security counter release --id ${m.id} --confirm ${m.id}`}</code>
                 </pre>
               </li>
             ))}

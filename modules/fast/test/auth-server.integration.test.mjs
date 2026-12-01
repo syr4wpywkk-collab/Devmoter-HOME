@@ -282,6 +282,20 @@ test("server requires auth and exact Origin for mutations", async () => {
       body: JSON.stringify({ name: "X", body: "x", projectId: "not-a-registered-project" })
     });
     assert.equal(templateUnknownProject.status, 404);
+    const templateFirstEdit = await fetch(`${origin}/api/prompt-templates/${encodeURIComponent(template.id)}`, {
+      method: "PATCH", headers: templateHeaders("prompt-template-first-edit-test"),
+      body: JSON.stringify({ body: "Review {{file}} carefully", baseUpdatedAt: template.updatedAt })
+    });
+    assert.equal(templateFirstEdit.status, 200);
+    const templateCurrent = (await templateFirstEdit.json()).template;
+    const templateStaleEdit = await fetch(`${origin}/api/prompt-templates/${encodeURIComponent(template.id)}`, {
+      method: "PATCH", headers: templateHeaders("prompt-template-stale-edit-test"),
+      body: JSON.stringify({ body: "stale overwrite", baseUpdatedAt: template.updatedAt })
+    });
+    assert.equal(templateStaleEdit.status, 409);
+    assert.equal((await templateStaleEdit.json()).error, "Template changed since editing started");
+    const templateAfterConflict = await fetch(`${origin}/api/prompt-templates/${encodeURIComponent(template.id)}`, { headers: { authorization, cookie: deviceCookie } });
+    assert.equal((await templateAfterConflict.json()).template.body, templateCurrent.body);
     const templateExport = await fetch(`${origin}/api/prompt-templates/export`, { headers: { authorization, cookie: deviceCookie } });
     assert.equal(templateExport.status, 200);
     const templateBackup = await templateExport.json();

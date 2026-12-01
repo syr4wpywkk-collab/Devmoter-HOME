@@ -35,7 +35,10 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
   const agentDown = status === null || status.agent !== "connected";
   const notice: MessageKey | null = status === null ? "login.error.network" : agentDown ? "login.error.agent" : !status.configured ? "login.notConfigured" : null;
 
-  const offerPasskey = !agentDown && passkeysSupported(status?.passkeyRpId ?? null);
+  const passkeyOrigins = status?.passkeyOrigins ?? [];
+  const passkeyRpId = status?.passkeyRpId ?? null;
+  const offerPasskey = !agentDown && passkeysSupported(passkeyRpId, passkeyOrigins);
+  const passkeyUnsupported = !agentDown && passkeyRpId !== null && !offerPasskey;
 
   async function signInWithPasskey() {
     setBusy(true);
@@ -106,6 +109,8 @@ export function LoginScreen({ status, onSignedIn }: { status: HomeAuthStatus | n
             <p className="dm-login__or dm-muted">{t("login.passkeyOr")}</p>
             <button type="button" className="dm-button" onClick={() => void signInWithPasskey()} disabled={busy}>{t("login.passkey")}</button>
           </>
+        ) : passkeyUnsupported ? (
+          <p className="dm-muted">{t("auth.passkeyUnsupported", { current: window.location.origin, origins: passkeyOrigins.join(" / ") || "-" })}</p>
         ) : null}
         <a className="dm-login__recovery" href="/recovery.html">{t("login.recovery")}</a>
       </form>
