@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES } from "../src/fast-chat.ts";
+import { parseFastChatRequest, describeFastChatOperation, FAST_CHAT_MAX_TEXT_BYTES, parseFastExecution, isFastTurnFinished } from "../src/fast-chat.ts";
 
 const read = { version: 1, backend: "codex", action: "read-thread", threadId: "thread-1" };
 const send = { version: 1, backend: "codex", action: "send-message", threadId: "thread-1", requestId: "request-1", text: "Hello" };
@@ -35,4 +35,13 @@ test("reject malformed identifiers, empty prompts and oversized UTF-8", () => {
   assert.equal(parseFastChatRequest({ ...send, text: "\u0000" }), null);
   assert.equal(parseFastChatRequest({ ...send, text: "あ".repeat(FAST_CHAT_MAX_TEXT_BYTES) }), null);
   assert.ok(parseFastChatRequest({ ...send, text: "a".repeat(FAST_CHAT_MAX_TEXT_BYTES) }));
+});
+
+test("a watch completes only for the exact accepted turn and terminal state", () => {
+  const execution = parseFastExecution({ state: "completed", turnId: "turn-1" });
+  assert.equal(isFastTurnFinished(execution, "turn-1"), true);
+  assert.equal(isFastTurnFinished(execution, "turn-2"), false);
+  assert.equal(isFastTurnFinished(parseFastExecution({ state: "waiting_for_approval", turnId: "turn-1" }), "turn-1"), false);
+  assert.equal(isFastTurnFinished(null, "turn-1"), false);
+  assert.equal(parseFastExecution({ state: "unknown", turnId: "bad/path" }), null);
 });
