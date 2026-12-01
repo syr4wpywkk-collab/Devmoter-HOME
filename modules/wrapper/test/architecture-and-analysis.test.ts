@@ -29,6 +29,22 @@ test("framework selection: weights change the ranking and framing limits PWA", (
   assert.notEqual(framed[0].id, "pwa");
 });
 
+test("framework selection: shared weighted-sum totals are exact and zero weights fail honestly", () => {
+  const onlySecurity = { security: 5, performance: 0, memory: 0, storage: 0, devEfficiency: 0, maintainability: 0, license: 0, crossPlatform: 0, selfHost: 0 };
+  const scores = scoreRuntimes(req({ url: "https://a.example" }), onlySecurity);
+  assert.equal(scores.find((c) => c.id === "tauri")?.total, 100);
+  assert.equal(scores.find((c) => c.id === "pwa")?.total, 80);
+  assert.equal(scores.find((c) => c.id === "electron")?.total, 60);
+  assert.equal(scores.find((c) => c.id === "tauri")?.contributions.security, 100);
+  const zero = scoreRuntimes(req({ url: "https://a.example" }), Object.fromEntries(Object.keys(onlySecurity).map((k) => [k, 0])) as never);
+  assert.ok(zero.every((c) => c.total === 0));
+  const host = detectHost();
+  const proposal = proposeArchitecture(req({ url: "https://a.example" }), host, Object.fromEntries(Object.keys(onlySecurity).map((k) => [k, 0])) as never);
+  assert.equal(proposal.decisionEngine.used, false);
+  assert.equal(proposal.decisionEngine.method, "not-applicable-zero-weights");
+  assert.equal(proposeArchitecture(req({ url: "https://a.example" }), host).decisionEngine.used, true);
+});
+
 test("framework selection: unknown or rejected frameworks fail verification", () => {
   const host = detectHost();
   const result = verifyStack(["tauri", "pake", "nativefier"], host);

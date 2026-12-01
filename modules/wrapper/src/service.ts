@@ -1,7 +1,7 @@
 import fs from "node:fs";
 import path from "node:path";
-import { randomBytes } from "node:crypto";
-import { permissionEscalations, validateManifest, type ApplicationManifest, type ApiOperation, type PermissionChange, type ValidationIssue } from "../../../packages/wrapper-contracts/src/index.ts";
+import { createHash, randomBytes } from "node:crypto";
+import { permissionEscalations, secretEnvName, validateManifest, type ApplicationManifest, type ApiOperation, type PermissionChange, type ValidationIssue } from "../../../packages/wrapper-contracts/src/index.ts";
 import type { WrapperConfig } from "./config.ts";
 import { ActivityLog } from "./activity.ts";
 import { directorySize, listFiles, readJson, resolveInside, writeFiles, writeJsonAtomic } from "./fs-util.ts";
@@ -17,6 +17,8 @@ import { scanGenerated, type Finding } from "./security/scan.ts";
 import { LocalDeployer, DeployRefusedError, type RunningApp } from "./deploy/local.ts";
 import { createTarGz } from "./export/tar.ts";
 import { safeFetch } from "./net/policy.ts";
+import { securityAgentFromEnv, type DefenseDecision, type DefendedOperation, type SecurityAgentClient, type SecurityPing } from "./security/agent.ts";
+import type { IntegrationFacts } from "./integration/reports.ts";
 
 export class RefusedError extends Error {
   readonly status: number;
@@ -65,9 +67,15 @@ export interface ArtifactRecord {
   build: string;
   at: string;
   bytes: number;
+  /** SHA-256 hex digest of the exported artifact. Absent only in records written before integration metadata existed. */
+  digest?: string;
+  mediaType?: "application/vnd.android.package-archive" | "application/gzip";
+  platform?: "android" | "ios";
+  schemaVersion?: 1;
 }
 
 export interface AppView extends AppRecord {
+  generation: { mode: ApplicationManifest["mode"]; platforms: ApplicationManifest["platforms"]; frontend: ApplicationManifest["frontend"]["framework"]; backend: ApplicationManifest["backend"]["framework"]; database: ApplicationManifest["database"]["engine"] };
   status: string;
   running: RunningApp | null;
   pendingEscalations: PermissionChange[];
@@ -84,6 +92,7 @@ export interface ServiceOptions {
   buildCheck?: BuildCheck;
   apkRunner?: typeof runSandboxed;
   env?: NodeJS.ProcessEnv;
+  securityAgent?: SecurityAgentClient | null;
 }
 
 const STEPS: [string, string][] = [
@@ -101,6 +110,10 @@ function setStep(record: AppRecord, id: string, status: StepStatus, detail = "")
   if (step) { step.status = status; step.detail = detail.slice(0, 300); }
 }
 
+function sha256(data: Buffer): string {
+  return createHash("sha256").update(data).digest("hex");
+}
+
 export class WrapperService {
   readonly config: WrapperConfig;
   readonly activity: ActivityLog;
@@ -111,6 +124,8 @@ export class WrapperService {
   private readonly apkRunner: typeof runSandboxed;
   private readonly env: NodeJS.ProcessEnv;
   private readonly sandboxAvailable: () => boolean;
+  private readonly securityAgentClient: SecurityAgentClient | null;
+  private readonly securityAgentUrlConfigured: boolean;
   private readonly busy = new Set<string>();
   private readonly reservedIds = new Set<string>();
   private readonly runningBuild = new Map<string, string>();
@@ -126,6 +141,50 @@ export class WrapperService {
     this.deployer = new LocalDeployer({ portRange: config.appPortRange, sandboxAvailable: this.sandboxAvailable });
     this.buildCheck = options.buildCheck ?? ((dir, manifest) => this.defaultBuildCheck(dir, manifest));
     this.apkRunner = options.apkRunner ?? runSandboxed;
+    this.securityAgentClient = options.securityAgent !== undefined ? options.securityAgent : securityAgentFromEnv(this.env);
+    this.securityAgentUrlConfigured = Boolean(this.env.DEVMOTER_SECURITY_AGENT_URL) || this.securityAgentClient !== null;
+  }
+
+  /** Security Agent dependency state. Values are metadata only; credentials are never exposed. */
+  async securityStatus(): Promise<SecurityPing> {
+    if (!this.securityAgentUrlConfigured) return { configured: false, tokenConfigured: false, available: false, reason: "not configured", version: null };
+    if (!this.securityAgentClient) return { configured: true, tokenConfigured: false, available: false, reason: "invalid loopback URL configuration", version: null };
+    return this.securityAgentClient.ping();
+  }
+
+  /** Optional countermeasure gate. When configured, failures are closed; when absent, legacy local controls remain authoritative. */
+  async checkDefense(operation: DefendedOperation): Promise<DefenseDecision> {
+    if (!this.securityAgentUrlConfigured) return { allowed: true, enforced: false, reason: "not configured" };
+    if (!this.securityAgentClient) return { allowed: false, enforced: true, reason: "invalid security agent configuration" };
+    return this.securityAgentClient.checkWrapperOperation(operation);
+  }
+
+  async validateHomeServiceToken(token: string) {
+    if (!this.securityAgentUrlConfigured || !this.securityAgentClient) return { outcome: "unavailable" as const, reason: "security agent is not configured" };
+    return this.securityAgentClient.validateHomeServiceToken(token);
+  }
+
+  async integrationFacts(): Promise<IntegrationFacts> {
+    let dataDirWritable = false;
+    try {
+      fs.accessSync(this.config.dataDir, fs.constants.R_OK | fs.constants.W_OK | fs.constants.X_OK);
+      dataDirWritable = true;
+    } catch { /* reported by readiness */ }
+    let apps: IntegrationFacts["apps"] = [];
+    let appsReadable = true;
+    try {
+      apps = this.listApps();
+    } catch {
+      appsReadable = false;
+    }
+    return {
+      host: this.host(),
+      security: await this.securityStatus(),
+      dataDirWritable,
+      uiAvailable: fs.existsSync(path.join(this.config.uiDist, "index.html")),
+      appsReadable,
+      apps
+    };
   }
 
   host(): HostCapabilities {
@@ -172,6 +231,7 @@ export class WrapperService {
     return {
       ...record,
       artifacts: record.artifacts ?? [],
+      generation: { mode: manifest.mode, platforms: [...manifest.platforms], frontend: manifest.frontend.framework, backend: manifest.backend.framework, database: manifest.database.engine },
       workflow,
       status: this.status(record),
       running: this.deployer.get(record.id),
@@ -307,14 +367,27 @@ export class WrapperService {
     return this.view(record, manifest);
   }
 
-  private secretEnv(manifest: ApplicationManifest): { env: Record<string, string>; values: string[]; missing: string[] } {
+  private async secretEnv(manifest: ApplicationManifest, includeBroker = false): Promise<{ env: Record<string, string>; values: string[]; missing: string[] }> {
     const env: Record<string, string> = {};
     const missing: string[] = [];
     for (const s of manifest.secrets) {
-      const name = s.ref.slice(4);
-      const value = this.env[name];
-      if (value) env[name] = value;
-      else missing.push(s.ref);
+      const name = secretEnvName(s);
+      if (s.ref.startsWith("env:")) {
+        const value = this.env[name];
+        if (value) env[name] = value;
+        else missing.push(s.ref);
+      } else if (s.ref.startsWith("broker:")) {
+        if (!includeBroker) continue;
+        if (!this.securityAgentClient) missing.push(`${s.ref} (broker unavailable)`);
+        else {
+          try {
+            env[name] = await this.securityAgentClient.useBrokerSecret(s);
+          } catch (error) {
+            const code = error instanceof Error && "code" in error && typeof error.code === "string" ? error.code : "broker-error";
+            missing.push(`${s.ref} (${code})`);
+          }
+        }
+      }
     }
     return { env, values: Object.values(env), missing };
   }
@@ -363,7 +436,7 @@ export class WrapperService {
         build.files = Object.keys(files).length;
         build.log.push(`generated ${build.files} files`);
         setStep(record, "generate", "done", `${build.files} files`);
-        const secrets = this.secretEnv(manifest);
+        const secrets = await this.secretEnv(manifest);
         build.findings = scanGenerated(manifest, files, secrets.values);
         const blocking = build.findings.filter((f) => f.severity === "block");
         if (blocking.length) fail("security", `${blocking.length} blocking findings: ${blocking[0].rule} ${blocking[0].message}`);
@@ -435,7 +508,7 @@ export class WrapperService {
     if (!build || build.manifestHash !== record.approvedHash) throw new RefusedError("the current build does not match the approved manifest; rebuild", 409);
     const builtManifest = readJson<ApplicationManifest | null>(path.join(this.appDir(id), "builds", record.currentBuild, "wrapper.manifest.json"), null);
     if (!builtManifest || manifestHash(builtManifest) !== record.approvedHash) throw new RefusedError("build output was modified after approval; rebuild", 409);
-    const secrets = this.secretEnv(builtManifest);
+    const secrets = await this.secretEnv(builtManifest, true);
     if (secrets.missing.length) throw new RefusedError(`secret not configured: ${secrets.missing.join(", ")}`, 412);
     const dir = this.appDir(id);
     fs.mkdirSync(path.join(dir, "logs"), { recursive: true, mode: 0o700 });
@@ -578,7 +651,7 @@ export class WrapperService {
       const dest = path.join(this.exportsDir(), name);
       fs.copyFileSync(apk, dest);
       fs.chmodSync(dest, 0o600);
-      const artifact: ArtifactRecord = { name, kind: "apk", build: record.currentBuild, at: new Date().toISOString(), bytes: fs.statSync(dest).size };
+      const artifact: ArtifactRecord = { name, kind: "apk", build: record.currentBuild, at: new Date().toISOString(), bytes: fs.statSync(dest).size, digest: sha256(fs.readFileSync(dest)), mediaType: "application/vnd.android.package-archive", platform: "android", schemaVersion: 1 };
       const latest = this.load(id).record;
       latest.artifacts = [artifact, ...(latest.artifacts ?? []).filter((a) => a.name !== name)].slice(0, 10);
       this.save(latest);
@@ -603,7 +676,7 @@ export class WrapperService {
     const name = `${id}-${record.currentBuild}-ios.tar.gz`;
     const data = createTarGz(entries);
     fs.writeFileSync(path.join(this.exportsDir(), name), data, { mode: 0o600 });
-    const artifact: ArtifactRecord = { name, kind: "ios-project", build: record.currentBuild, at: new Date().toISOString(), bytes: data.length };
+    const artifact: ArtifactRecord = { name, kind: "ios-project", build: record.currentBuild, at: new Date().toISOString(), bytes: data.length, digest: sha256(data), mediaType: "application/gzip", platform: "ios", schemaVersion: 1 };
     record.artifacts = [artifact, ...(record.artifacts ?? []).filter((a) => a.name !== name)].slice(0, 10);
     this.save(record);
     this.activity.record("ios-export", id, `${name} (${entries.length} files)`, "ok");

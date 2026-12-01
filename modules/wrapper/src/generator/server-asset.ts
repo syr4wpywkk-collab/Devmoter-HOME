@@ -49,6 +49,10 @@ function readBody(req, limit = 16 * 1024) {
   });
 }
 
+function secretEnvName(s) {
+  return s.ref.startsWith("env:") ? s.ref.slice(4) : "WRAPPER_SECRET_" + s.id.toUpperCase().replace(/-/g, "_");
+}
+
 let db = null;
 async function database() {
   if (manifest.database.engine !== "sqlite") return null;
@@ -152,8 +156,8 @@ async function handleGateway(req, res, opId) {
   const headers = { accept: "application/json" };
   let secretValue = null;
   for (const s of manifest.secrets) {
-    const value = process.env[s.ref.slice(4)];
-    if (!value) return send(res, 503, { error: "secret " + s.id + " is not configured (" + s.ref + ")" });
+    const value = process.env[secretEnvName(s)];
+    if (!value) return send(res, 503, { error: "credential reference " + s.id + " is not configured" });
     if (s.header) { headers[s.header.toLowerCase()] = (s.scheme || "") + value; secretValue = value; }
   }
   let upstream;

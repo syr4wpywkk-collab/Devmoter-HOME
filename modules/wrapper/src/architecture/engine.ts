@@ -3,6 +3,7 @@
 // against the allowlist, licenses and what this host can actually build.
 
 import { FRAMEWORKS, findFramework, IMPLEMENTED_MODES, type FrameworkId, type GenerationMode, type OutputTarget } from "../../../../packages/wrapper-contracts/src/index.ts";
+import { analyze, type Matrix } from "../../../../packages/decision-engine/src/index.ts";
 import type { HostCapabilities } from "../build/host.ts";
 
 export const CRITERIA = [
@@ -26,7 +27,7 @@ export const DEFAULT_WEIGHTS: Weights = { security: 5, performance: 3, memory: 4
 const RUNTIME_SCORES: Record<OutputTarget, { scores: Record<CriterionId, number>; notes: string }> = {
   pwa: { scores: { security: 4, performance: 3, memory: 5, storage: 5, devEfficiency: 5, maintainability: 5, license: 5, crossPlatform: 4, selfHost: 5 }, notes: "No extra runtime; runs in the installed browser. Cannot embed sites that forbid framing." },
   tauri: { scores: { security: 5, performance: 4, memory: 4, storage: 4, devEfficiency: 3, maintainability: 4, license: 5, crossPlatform: 4, selfHost: 4 }, notes: "System WebView, Rust core, capability-based IPC. Needs Rust and WebKitGTK/WebView2 to build." },
-  android: { scores: { security: 4, performance: 4, memory: 4, storage: 4, devEfficiency: 4, maintainability: 4, license: 5, crossPlatform: 2, selfHost: 4 }, notes: "Plain Android project on the platform WebView; Android only. APK is built with Gradle outside Wrapper." },
+  android: { scores: { security: 4, performance: 4, memory: 4, storage: 4, devEfficiency: 4, maintainability: 4, license: 5, crossPlatform: 2, selfHost: 4 }, notes: "Plain Android project on the platform WebView; Android only. A debug APK can be built here when the Android toolchain and bubblewrap are available." },
   ios: { scores: { security: 4, performance: 4, memory: 4, storage: 4, devEfficiency: 3, maintainability: 4, license: 4, crossPlatform: 1, selfHost: 3 }, notes: "UIKit + WKWebView Xcode project generated on Linux; the IPA is built on macOS (GitHub Actions / Codemagic / own Mac)." },
   electron: { scores: { security: 3, performance: 3, memory: 2, storage: 2, devEfficiency: 4, maintainability: 4, license: 4, crossPlatform: 4, selfHost: 4 }, notes: "Bundles Chromium (~100 MB+ per app); predictable rendering across OSes." }
 };
@@ -76,19 +77,43 @@ export function recommendMode(req: ArchitectureRequest): ModeDecision {
 }
 
 export function scoreRuntimes(req: ArchitectureRequest, weights: Weights): CandidateScore[] {
-  const weightSum = Object.values(weights).reduce((a, b) => a + Math.max(0, b), 0) || 1;
-  return (Object.keys(RUNTIME_SCORES) as OutputTarget[]).map((id) => {
-    const { scores, notes } = RUNTIME_SCORES[id];
-    const contributions = {} as Record<CriterionId, number>;
-    let total = 0;
-    for (const c of CRITERIA) {
-      const value = (Math.max(0, weights[c.id]) * scores[c.id]) / (5 * weightSum) * 100;
-      contributions[c.id] = Math.round(value * 10) / 10;
-      total += value;
+  const ids = Object.keys(RUNTIME_SCORES) as OutputTarget[];
+  const normalizedWeights = Object.fromEntries(CRITERIA.map((c) => [c.id, Math.max(0, weights[c.id])])) as Weights;
+  const weightSum = Object.values(normalizedWeights).reduce((a, b) => a + b, 0);
+  const weighted = new Map<OutputTarget, { total: number; contributions: Record<CriterionId, number> }>();
+  if (weightSum > 0) {
+    // Use the shared deterministic Decision Engine for weighted-sum scoring. The
+    // 1-5 rule-base values are represented on their documented numeric scale;
+    // target-specific eligibility remains Wrapper policy and is applied below.
+    const matrix: Matrix = {};
+    for (const id of ids) {
+      matrix[id] = {};
+      for (const c of CRITERIA) matrix[id]![c.id] = { value: RUNTIME_SCORES[id].scores[c.id], source: "manual" };
     }
+    const result = analyze({
+      options: ids.map((id) => ({ id, name: findFramework(id)?.name ?? id })),
+      criteria: CRITERIA.map((c) => ({ id: c.id, name: c.label, weight: normalizedWeights[c.id], direction: "benefit" as const, scale: { kind: "numeric" as const, min: 0, max: 5 } })),
+      matrix,
+      missingPolicy: "zero",
+      minCoverage: 0
+    });
+    for (const option of result.results) {
+      const contributions = {} as Record<CriterionId, number>;
+      for (const c of CRITERIA) {
+        const contribution = option.contributions.find((item) => item.criterionId === c.id)?.contribution ?? 0;
+        contributions[c.id] = Math.round(contribution * 10) / 10;
+      }
+      weighted.set(option.optionId as OutputTarget, { total: Math.round(option.total * 10) / 10, contributions });
+    }
+  }
+  return ids.map((id) => {
+    const { scores, notes } = RUNTIME_SCORES[id];
+    const zero = {} as Record<CriterionId, number>;
+    for (const c of CRITERIA) zero[c.id] = 0;
+    const scoring = weighted.get(id) ?? { total: 0, contributions: zero };
     let ineligibleReason: string | null = null;
     if (id === "pwa" && req.frameAllowed === false && req.url) ineligibleReason = "対象サイトが埋め込みを禁止しているため、PWA ではサイトを内包できない（別ウィンドウ起動になる）";
-    return { id, name: findFramework(id)?.name ?? id, total: Math.round(total * 10) / 10, scores, contributions, notes, eligible: ineligibleReason === null, ineligibleReason };
+    return { id, name: findFramework(id)?.name ?? id, total: scoring.total, scores, contributions: scoring.contributions, notes, eligible: ineligibleReason === null, ineligibleReason };
   }).sort((a, b) => Number(b.eligible) - Number(a.eligible) || b.total - a.total);
 }
 
@@ -130,11 +155,13 @@ export interface ArchitectureProposal {
   verification: ReturnType<typeof verifyStack>;
   weights: Weights;
   decisionSource: "local-rules";
+  decisionEngine: { used: boolean; package: "@devmoter/decision-engine"; method: "weighted-sum" | "not-applicable-zero-weights" };
   jev: { available: false; reason: string };
   disclaimer: string;
 }
 
 export function proposeArchitecture(req: ArchitectureRequest, host: HostCapabilities, weights: Weights = DEFAULT_WEIGHTS): ArchitectureProposal {
+  const decisionEngineUsable = Object.values(weights).some((w) => Math.max(0, w) > 0);
   const mode = recommendMode(req);
   const runtimes = scoreRuntimes(req, weights);
   const requested = req.platforms.length ? req.platforms : [runtimes.find((r) => r.eligible)?.id ?? "pwa"];
@@ -158,7 +185,8 @@ export function proposeArchitecture(req: ArchitectureRequest, host: HostCapabili
     verification: verifyStack(ids, host),
     weights,
     decisionSource: "local-rules",
-    jev: { available: false, reason: "Jev / Decide API は HOME にまだ存在しないため、ローカルの決定ルールで評価した" },
+    decisionEngine: { used: decisionEngineUsable, package: "@devmoter/decision-engine", method: decisionEngineUsable ? "weighted-sum" : "not-applicable-zero-weights" },
+    jev: { available: false, reason: "Jev / Decide の AI レビュー API は HOME にまだ存在しない。重み付け集計には共有 Decision Engine を使用した" },
     disclaimer: "評価値は Wrapper のルールベースによる相対比較で、実測性能や成功確率ではありません。"
   };
 }

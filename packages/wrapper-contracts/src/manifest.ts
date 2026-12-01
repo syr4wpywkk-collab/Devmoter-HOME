@@ -35,16 +35,33 @@ export type Permission = (typeof PERMISSIONS)[number];
 export const EXPOSURES = ["loopback", "private", "external"] as const;
 export type Exposure = (typeof EXPOSURES)[number];
 
+export interface BrokerSecretReference {
+  /** Security Agent vault secret id; metadata only, never the value. */
+  secretId: string;
+  /** Exact lease destination in canonical `scheme://host:port` form. */
+  destination: string;
+  /** Operation name granted by the lease, for example `wrapper-api-native-read`. */
+  operation: string;
+}
+
 export interface SecretReference {
   /** Stable id used inside the app, e.g. "api". */
   id: string;
-  /** Where the Secret Broker reads the value: `env:NAME`. Never the value itself. */
+  /** `env:NAME` or `broker:lease_<id>` reference only. Never the value itself. */
   ref: string;
   purpose: string;
   /** HTTP header the gateway sets with the value (API Native). */
   header?: string;
   /** Prefix such as "Bearer " placed before the value. */
   scheme?: string;
+  /** Required when `ref` names a Secret Broker lease. */
+  broker?: BrokerSecretReference;
+}
+
+/** Environment variable name used when the generated child process receives this secret. */
+export function secretEnvName(secret: SecretReference): string {
+  if (secret.ref.startsWith("env:")) return secret.ref.slice(4);
+  return `WRAPPER_SECRET_${secret.id.toUpperCase().replace(/-/g, "_")}`;
 }
 
 export interface ShortcutEntry {
@@ -106,7 +123,9 @@ export interface ValidationIssue {
 
 const ID_PATTERN = /^[a-z][a-z0-9-]{2,39}$/;
 const VERSION_PATTERN = /^\d+\.\d+\.\d+$/;
-const SECRET_REF_PATTERN = /^env:[A-Z_][A-Z0-9_]{1,63}$/;
+const ENV_SECRET_REF_PATTERN = /^env:[A-Z_][A-Z0-9_]{1,63}$/;
+const BROKER_SECRET_REF_PATTERN = /^broker:lease_[a-z0-9]{16,64}$/;
+const SECRET_REF_PATTERN = /^(?:env:[A-Z_][A-Z0-9_]{1,63}|broker:lease_[a-z0-9]{16,64})$/;
 const HEADER_PATTERN = /^[A-Za-z][A-Za-z0-9-]{0,63}$/;
 const COLOR_PATTERN = /^#[0-9a-fA-F]{6}$/;
 const FORBIDDEN_HEADERS = new Set(["host", "cookie", "origin", "referer", "content-length", "transfer-encoding", "connection"]);
@@ -149,6 +168,15 @@ export function parseOrigin(value: string): URL | null {
 export function isLoopbackHostname(hostname: string): boolean {
   const host = hostname.replace(/^\[|\]$/g, "").toLowerCase();
   return host === "localhost" || host === "::1" || /^127(\.\d{1,3}){3}$/.test(host);
+}
+
+/** Normalize a bare origin to the exact destination spelling used by Security Agent leases. */
+export function canonicalBrokerDestination(value: string): string | null {
+  const url = parseOrigin(value);
+  if (!url) return null;
+  if (url.protocol === "http:" && !isLoopbackHostname(url.hostname)) return null;
+  const port = url.port || (url.protocol === "https:" ? "443" : "80");
+  return `${url.protocol}//${url.hostname}:${port}`;
 }
 
 export function validateManifest(manifest: ApplicationManifest): ValidationIssue[] {
@@ -221,7 +249,7 @@ export function validateManifest(manifest: ApplicationManifest): ValidationIssue
   if (m.database && m.database.engine !== "none" && Array.isArray(m.permissions) && !m.permissions.includes("storage:app-local")) add("permissions", "storage:app-local is required for an app database");
 
   if (m.ai !== null && m.ai !== undefined) {
-    if (typeof m.ai.secretRef !== "string" || !SECRET_REF_PATTERN.test(m.ai.secretRef)) add("ai.secretRef", "must be a reference such as env:OPENAI_API_KEY");
+    if (typeof m.ai.secretRef !== "string" || !ENV_SECRET_REF_PATTERN.test(m.ai.secretRef)) add("ai.secretRef", "must be an environment reference such as env:OPENAI_API_KEY");
   }
   if (!Array.isArray(m.secrets)) add("secrets", "must be an array");
   else {
@@ -229,8 +257,25 @@ export function validateManifest(manifest: ApplicationManifest): ValidationIssue
     m.secrets.forEach((secret, i) => {
       if (!/^[a-z][a-z0-9-]{0,31}$/.test(secret.id) || ids.has(secret.id)) add(`secrets[${i}].id`, "unique lowercase id required");
       ids.add(secret.id);
-      if (!SECRET_REF_PATTERN.test(secret.ref)) add(`secrets[${i}].ref`, "must be a reference such as env:SERVICE_TOKEN, never the value");
+      if (!SECRET_REF_PATTERN.test(secret.ref)) add(`secrets[${i}].ref`, "must be a reference such as env:SERVICE_TOKEN or broker:lease_<id>, never the value");
       if (secret.header !== undefined && (!HEADER_PATTERN.test(secret.header) || FORBIDDEN_HEADERS.has(secret.header.toLowerCase()))) add(`secrets[${i}].header`, "invalid or forbidden header name");
+      if (BROKER_SECRET_REF_PATTERN.test(secret.ref)) {
+        const broker = secret.broker;
+        if (!broker || typeof broker !== "object") add(`secrets[${i}].broker`, "broker metadata is required for a broker lease reference");
+        else {
+          if (typeof broker.secretId !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/.test(broker.secretId)) add(`secrets[${i}].broker.secretId`, "must be a vault secret id");
+          if (typeof broker.destination !== "string" || canonicalBrokerDestination(broker.destination) !== broker.destination) add(`secrets[${i}].broker.destination`, "must be a canonical bare origin such as https://api.example.com:443 (plain http only on loopback)");
+          if (typeof broker.operation !== "string" || !/^[a-z][a-z0-9-]{2,63}$/.test(broker.operation)) add(`secrets[${i}].broker.operation`, "must be a lowercase kebab-case operation granted by the lease");
+        }
+      } else if (secret.broker !== undefined) {
+        add(`secrets[${i}].broker`, "broker metadata is only valid with a broker lease reference");
+      }
+    });
+    const apiBase = typeof target?.apiBaseUrl === "string" ? canonicalBrokerDestination(target.apiBaseUrl) : null;
+    m.secrets.forEach((secret, i) => {
+      if (BROKER_SECRET_REF_PATTERN.test(secret.ref) && apiBase && secret.broker && canonicalBrokerDestination(secret.broker.destination) !== apiBase) {
+        add(`secrets[${i}].broker.destination`, "must be the canonical origin of target.apiBaseUrl");
+      }
     });
     if (m.secrets.length > 0 && Array.isArray(m.permissions) && !m.permissions.includes("secrets:gateway")) add("permissions", "secrets:gateway is required when secrets are referenced");
   }
@@ -283,7 +328,10 @@ export function permissionEscalations(approved: ApplicationManifest | null, next
   const has = <T>(list: readonly T[] | undefined, item: T) => (list ?? []).includes(item);
   for (const p of next.permissions) if (!before || !has(before.permissions, p)) changes.push({ kind: "permission", value: p });
   for (const o of next.network.allowedOrigins) if (!before || !has(before.network.allowedOrigins, o)) changes.push({ kind: "origin", value: o });
-  for (const s of next.secrets) if (!before || !before.secrets.some((b) => b.ref === s.ref && b.header === s.header)) changes.push({ kind: "secret", value: s.ref });
+  const sameSecret = (a: SecretReference, b: SecretReference) =>
+    a.ref === b.ref && a.header === b.header && a.scheme === b.scheme && a.purpose === b.purpose &&
+    a.broker?.secretId === b.broker?.secretId && a.broker?.destination === b.broker?.destination && a.broker?.operation === b.broker?.operation;
+  for (const s of next.secrets) if (!before || !before.secrets.some((b) => sameSecret(b, s))) changes.push({ kind: "secret", value: s.ref });
   if (!before || before.network.exposure !== next.network.exposure) changes.push({ kind: "exposure", value: next.network.exposure });
   if (!before || before.filesystem.scope !== next.filesystem.scope) if (next.filesystem.scope !== "none") changes.push({ kind: "filesystem", value: next.filesystem.scope });
   if (!before || before.database.engine !== next.database.engine) if (next.database.engine !== "none") changes.push({ kind: "database", value: next.database.engine });
