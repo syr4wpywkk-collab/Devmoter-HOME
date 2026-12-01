@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 // When the owner session expires, the server's global gate answers every
 // /api/ request with 401 { error: "Authentication required", login: "/login.html" }.
 // Instead of each surface showing that raw error, one banner offers to sign in
@@ -11,7 +12,7 @@ const LOGIN_PATH = "/login.html";
 /** True for the global gate's "signed out" answer, not for device or step-up refusals. */
 export function isSessionExpiredResponse(status, body) {
   return status === 401 && Boolean(body) && typeof body === "object" &&
-    body.login === LOGIN_PATH && body.error === "Authentication required";
+    (body.login === LOGIN_PATH || body.login === fastAppPath(LOGIN_PATH, "/apps/fast/")) && body.error === "Authentication required";
 }
 
 function requestUrl(input, base) {
@@ -31,7 +32,7 @@ export function watchSessionExpiry(win, onExpired) {
     const response = await original(input, init);
     if (notified || response.status !== 401) return response;
     const url = requestUrl(input, win.location.href);
-    if (!url || url.origin !== win.location.origin || !url.pathname.startsWith("/api/")) return response;
+    if (!url || url.origin !== win.location.origin || !url.pathname.startsWith(fastAppPath("/api/", new URL(win.location.href).pathname))) return response;
     try {
       const body = await response.clone().json();
       if (!notified && isSessionExpiredResponse(response.status, body)) {
@@ -76,7 +77,7 @@ export function showSessionExpiredBanner(doc = document) {
   const text = doc.createElement("p");
   text.textContent = t("sessionExpiry.message");
   const signIn = doc.createElement("a");
-  signIn.href = LOGIN_PATH;
+  signIn.href = fastAppPath(LOGIN_PATH, doc.defaultView?.location.pathname ?? "/");
   signIn.className = "dm-session-expired-signin";
   signIn.textContent = t("sessionExpiry.signIn");
   const dismiss = doc.createElement("button");

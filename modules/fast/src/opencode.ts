@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { openCodeStateLabel as stateLabel, openCodeStateGlyph as stateGlyph } from "./opencode/status";
 import { isExecutionActive, openCodeIdleOutcomeToExecutionState, type ExecutionState } from "./execution-state.mjs";
 import { formatDateTime, formatNumber, formatRelativeTime, getLanguage, speechRecognitionLanguage, t, translateServerMessage } from "./i18n";
@@ -2138,7 +2139,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     }
 
     const res = await fetch(
-      `/api/projects/${encodeURIComponent(projectId)}/context${suffix}`,
+      fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/context${suffix}`),
       {
         ...init,
         headers,
@@ -3278,7 +3279,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
     if (document.visibilityState === "hidden") return;
 
-    eventSource = new EventSource("/api/opencode/event");
+    eventSource = new EventSource(fastAppPath("/api/opencode/event"));
 
     eventSource.onopen = () => {
       reconnectAttempts = 0;

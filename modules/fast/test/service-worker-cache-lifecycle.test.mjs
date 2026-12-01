@@ -20,7 +20,13 @@ function loadWorker({ cacheNames = [], network, windows = [], matchFails = false
       const store = stores.get(name);
       return {
         async addAll(urls) { for (const url of urls) { const href = new URL(String(url), ORIGIN).href; store.set(href, { url: href, shell: true }); } },
-        async put(request, response) { store.set(String(request.url ?? request), response); }
+        async put(request, response) { store.set(String(request.url ?? request), response); },
+        async match(request) {
+          const key = String(request.url ?? request);
+          matchCalls.push(key);
+          if (matchFails) throw new Error("cache storage unavailable");
+          return store.get(key);
+        }
       };
     },
     async keys() { return [...stores.keys()]; },
@@ -122,12 +128,12 @@ test("install precaches the app shell and activates without waiting", async () =
   assert.equal(worker.state().skipped, true);
 });
 
-test("activate removes every cache from older builds and claims open clients", async () => {
-  const worker = loadWorker({ cacheNames: ["devmoter-fast-v1", "devmoter-fast-v20", "unrelated-old"] });
+test("activate removes only older FAST caches and claims open clients", async () => {
+  const worker = loadWorker({ cacheNames: ["devmoter-fast-v1", "devmoter-fast-v20", "unrelated-old", "devmoter-home-v1", "devmoter-agent-v1"] });
   await dispatch(worker.listeners.get("install"));
   await dispatch(worker.listeners.get("activate"));
-  assert.deepEqual([...worker.stores.keys()], [worker.cacheName]);
-  assert.deepEqual(worker.deleted.sort(), ["devmoter-fast-v1", "devmoter-fast-v20", "unrelated-old"].sort());
+  assert.deepEqual([...worker.stores.keys()], ["unrelated-old", "devmoter-home-v1", "devmoter-agent-v1", worker.cacheName]);
+  assert.deepEqual(worker.deleted.sort(), ["devmoter-fast-v1", "devmoter-fast-v20"].sort());
   assert.equal(worker.state().claimed, true);
 });
 
@@ -362,4 +368,25 @@ test("notificationclick falls back to root for cross-origin, non-http(s), or inv
     });
     assert.deepEqual(workerNoClient.openWindowCalls, [`${ORIGIN}/`], `openWindow fallback for ${String(url)}`);
   }
+});
+
+test("standalone FAST worker ignores sibling app URLs and never reads another app cache", async () => {
+  const worker = loadWorker({ cacheNames: ["devmoter-home-v1"] });
+  worker.stores.get("devmoter-home-v1").set(ORIGIN + "/assets/shared.js", { body: "wrong-app" });
+  for (const path of ["/apps", "/apps/agent/", "/apps/fast/assets/app.js", "/apps/wrapper/"]) {
+    const result = await dispatchFetch(worker, { method: "GET", url: ORIGIN + path });
+    assert.equal(result.intercepted, false, path);
+  }
+  const result = await dispatchFetch(worker, { method: "GET", url: ORIGIN + "/assets/shared.js" });
+  await assertUnavailable(result.response, "foreign cache must not satisfy FAST");
+});
+
+test("FAST push does not hijack another module's browser tab", async () => {
+  const sibling = makeClient(ORIGIN + "/apps/agent/");
+  const worker = loadWorker({ windows: [sibling] });
+  await dispatch(worker.listeners.get("notificationclick"), {
+    notification: { close() {}, data: { url: "/apps/agent/" } }
+  });
+  assert.deepEqual(sibling.events, []);
+  assert.deepEqual(worker.openWindowCalls, [ORIGIN + "/"]);
 });

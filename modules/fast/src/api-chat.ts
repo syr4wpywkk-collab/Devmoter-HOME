@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { formatNumber, t, translateServerMessage } from "./i18n";
 import { apiErrorMessage, requestErrorMessage } from "./api-error.mjs";
 import { renderChatMarkdown } from "./chat-markdown.mjs";
@@ -131,7 +132,7 @@ async function apiJson<T = any>(path: string, init: RequestInit = {}): Promise<T
   if (mutating && !headers.has("x-pocket-operation-id")) headers.set("x-pocket-operation-id", operationId());
   const deviceToken = localStorage.getItem(DEVICE_TOKEN_KEY);
   if (deviceToken) headers.set("x-devmoter-device-token", deviceToken);
-  const res = await fetch(path, {
+  const res = await fetch(fastAppPath(path), {
     ...init,
     cache: method === "GET" ? "no-store" : undefined,
     headers

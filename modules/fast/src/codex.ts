@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { formatCodexResetTime as formatResetTime, codexFeedbackKey as feedbackKey } from "./codex/presentation";
 import { getAppDefinition } from "./app-registry";
 import { cxIcons } from "./codex/icons";
@@ -1795,7 +1796,7 @@ export function mountCodexRemote(
 
   async function sessionDeveloperInstructions() {
     if (!activeProject?.id) return "";
-    const response = await fetch("/api/dev/session-context?projectId=" + encodeURIComponent(activeProject.id), { cache: "no-store" });
+    const response = await fetch(fastAppPath("/api/dev/session-context?projectId=" + encodeURIComponent(activeProject.id)), { cache: "no-store" });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.error ? translateServerMessage(String(payload.error)) : t("codex.chat.rulesLoadFailed"));
     return typeof payload?.developerInstructions === "string" ? payload.developerInstructions : "";
@@ -2372,7 +2373,7 @@ export function mountCodexRemote(
     if (!shouldOpenEventSource(online, Boolean(events))) return;
     // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
     if (document.visibilityState === "hidden") return;
-    events = new EventSource("/api/codex/events");
+    events = new EventSource(fastAppPath("/api/codex/events"));
 
     events.onopen = () => {
       reconnectAttempts = 0;
@@ -2543,7 +2544,7 @@ export function mountCodexRemote(
         const remembered = await matchRememberedPermission(scope, command || undefined);
         if (remembered.matched && !remembered.blockedByRisk && !loopState?.paused) {
           const autoOperationId = `codex-remembered-${String(request.id)}`;
-          const auto = await fetch("/api/codex/approval", {
+          const auto = await fetch(fastAppPath("/api/codex/approval"), {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -2651,7 +2652,7 @@ export function mountCodexRemote(
 
       const approvalOperationId =
         `codex-approval-${String(request.id)}-${effectiveDecision}`;
-      const res = await fetch("/api/codex/approval", {
+      const res = await fetch(fastAppPath("/api/codex/approval"), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -2981,7 +2982,7 @@ export function mountCodexRemote(
       nextPage.disabled = true;
 
       try {
-        const authResponse = await fetch("/api/github/status", { cache: "no-store" });
+        const authResponse = await fetch(fastAppPath("/api/github/status"), { cache: "no-store" });
         const auth = await authResponse.json().catch(() => ({}));
         if (!authResponse.ok) {
           throw new Error(auth?.error ? translateServerMessage(String(auth.error)) : t("common.httpError", { status: authResponse.status }));
@@ -3002,7 +3003,7 @@ export function mountCodexRemote(
           page: String(page),
           visibility
         });
-        const response = await fetch(`/api/github/repos?${query.toString()}`, { cache: "no-store" });
+        const response = await fetch(fastAppPath(`/api/github/repos?${query.toString()}`), { cache: "no-store" });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
           throw new Error(result?.error ? translateServerMessage(String(result.error)) : t("common.httpError", { status: response.status }));
@@ -3080,7 +3081,7 @@ export function mountCodexRemote(
     modalBody.textContent = t("codex.github.loadingBranches");
     try {
       const branchResponse = await fetch(
-        `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/branches`,
+        fastAppPath(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/branches`),
         { cache: "no-store" }
       );
       const result = await branchResponse.json().catch(() => ({}));
@@ -3115,7 +3116,7 @@ export function mountCodexRemote(
         submit.disabled = true;
         error.classList.add("hidden");
         try {
-          const response = await fetch("/api/github/open", {
+          const response = await fetch(fastAppPath("/api/github/open"), {
             method: "POST",
             headers: { "content-type": "application/json", "x-pocket-operation-id": uid() },
             body: JSON.stringify({ owner: repo.owner, repo: repo.name, branch: select.value })
