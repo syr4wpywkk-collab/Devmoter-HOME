@@ -84,19 +84,29 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
   let windowStart = now();
   let windowCount = 0;
   let handle = null;
+  const controller = new AbortController();
+  const live = () => !controller.signal.aborted && webSocket.readyState === webSocket.OPEN;
+  const detach = () => {
+    if (controller.signal.aborted) return;
+    controller.abort();
+    handle?.detach();
+  };
   const send = value => {
-    if (webSocket.readyState === webSocket.OPEN) webSocket.send(value);
+    if (live()) webSocket.send(value);
   };
   const sink = {
     event: event => send(JSON.stringify(event)),
     frame: frame => send(encodeFrame(frame)),
-    close: (code, reason) => webSocket.close(code, String(reason || "").slice(0, 120))
+    close: (code, reason) => {
+      detach();
+      webSocket.close(code, String(reason || "").slice(0, 120));
+    }
   };
   // Listeners go on before attaching: a socket error after a failed attach
   // must not become an unhandled 'error' event.
-  webSocket.on("close", () => handle?.detach());
+  webSocket.on("close", detach);
   webSocket.on("error", () => {
-    handle?.detach();
+    detach();
     try { webSocket.terminate?.(); } catch {}
   });
   try {
@@ -106,6 +116,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     return null;
   }
   webSocket.on("message", (data, isBinary) => {
+    if (!live()) return;
     const current = now();
     if (current - windowStart >= 1000) {
       windowStart = current;
@@ -143,9 +154,11 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
       void manager.act(grant.sessionId, message.action, {
         holder: "user",
         generation: message.generation,
-        deviceId: grant.deviceId
+        deviceId: grant.deviceId,
+        signal: controller.signal
       }).then(result => {
         log({ ok: result?.ok !== false });
+        if (!live()) return;
         const { data: _data, ...rest } = result || {};
         send(JSON.stringify({ t: "result", id, ok: true, result: rest }));
       }, error => {

@@ -413,3 +413,75 @@ test("#710/#717 MCP bounds concurrent requests and survives malformed and hostil
   assert.ok(out.some(message => message.id === null && message.error.message === "Message too large"));
   assert.deepEqual(byId(5).result, {});
 });
+
+test("#153 stop cancels an inspection already running and waits for its exit", async t => {
+  let ready;
+  const spawned = new Promise(resolve => { ready = resolve; });
+  const { manager, children } = await toolSetup(t, { onSpawn: child => {
+    exitOn(["SIGTERM"])(child);
+    if (child.inspect) ready(child);
+  } });
+  await manager.start("p1");
+  const inspection = manager.inspect("p1");
+  const rejected = assert.rejects(inspection, error => error.code === "inspection_cancelled");
+  const child = await spawned;
+  let existedAtExit = false;
+  child.once("exit", () => { existedAtExit = existsSync(child.profileDir); });
+  const stopped = await manager.stop("p1");
+  await rejected;
+  assert.equal(stopped.ok, true);
+  assert.deepEqual(child.signals, ["SIGTERM"]);
+  assert.equal(existedAtExit, true);
+  assert.equal(existsSync(child.profileDir), false);
+  assert.equal(manager.status("p1").session, null);
+  assert.deepEqual(children[0].signals, ["SIGTERM"]);
+});
+
+test("#153 stop queued immediately after start does not leave a browser running", async t => {
+  const { manager, children } = await toolSetup(t, { onSpawn: exitOn(["SIGTERM"]) });
+  const starting = manager.start("p1");
+  const stopping = manager.stop("p1");
+  await starting;
+  assert.equal((await stopping).ok, true);
+  assert.equal(manager.status("p1").session, null);
+  assert.deepEqual(children[0].signals, ["SIGTERM"]);
+});
+
+test("#153 a failed inspection termination preserves its profile and blocks restart", async t => {
+  const { manager, children } = await toolSetup(t, { onSpawn: child => {
+    exitOn(child.inspect ? [] : ["SIGTERM"])(child);
+  } });
+  await manager.start("p1");
+  await assert.rejects(manager.inspect("p1"), error => /timed out/.test(error.message) && error.exited === false);
+  const child = children.find(entry => entry.inspect);
+  assert.ok(existsSync(child.profileDir));
+  assert.equal((await manager.stop("p1")).ok, false);
+  await assert.rejects(manager.start("p1"), error => error.code === "process_alive");
+  child.emit("exit", 0);
+  child.emit("close", 0);
+  assert.equal((await manager.stop("p1")).ok, true);
+  assert.equal(existsSync(child.profileDir), false);
+});
+
+test("#154 drain cancels pending CDP replies and drops unsolicited events", async () => {
+  const input = new PassThrough();
+  const output = new PassThrough();
+  const sent = [];
+  output.on("data", chunk => sent.push(JSON.parse(String(chunk).slice(0, -1))));
+  const cdp = createCdpPipeConnection({ readable: input, writable: output });
+  try {
+    let events = 0;
+    cdp.on("Page.screencastFrame", () => { events += 1; });
+    const shot = cdp.send("Page.captureScreenshot");
+    const rejected = assert.rejects(shot, error => error.code === "cdp_draining");
+    cdp.drain(["Browser.close"]);
+    input.write(JSON.stringify({ id: sent[0].id, result: { data: "late" } }) + "\0");
+    input.write(JSON.stringify({ method: "Page.screencastFrame", params: {} }) + "\0");
+    await rejected;
+    assert.equal(events, 0);
+    assert.equal(cdp.pendingCount, 0);
+    const close = cdp.send("Browser.close");
+    input.write(JSON.stringify({ id: sent[1].id, result: {} }) + "\0");
+    await close;
+  } finally { cdp.close(); }
+});

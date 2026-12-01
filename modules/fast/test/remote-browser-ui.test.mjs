@@ -525,3 +525,57 @@ test("remote browser copy exists in every locale", async () => {
     for (const key of keys) assert.ok(dictionary[key], `${locale} has ${key}`);
   }
 });
+
+test("#155 late driver errors and old hello snapshots cannot replace newer takeover state", async () => {
+  const env = installDom();
+  const backend = fakeBackend({ holder: null, generation: 3 });
+  let destroy;
+  try {
+    env.dom.window.localStorage.setItem("opencode-pocket-project", "/projects/demo");
+    const { openRemoteBrowser, destroyRemoteBrowser } = await loadRemoteBrowser();
+    destroy = destroyRemoteBrowser;
+    openRemoteBrowser();
+    await sleep(20);
+    const doc = env.dom.window.document;
+    let answer;
+    backend.override = (path, _method, json) => path.endsWith("/driver")
+      ? new Promise(resolve => { answer = () => resolve(json(409, { error: "old driver request" })); }) : null;
+    doc.querySelector("[data-rb-takeover]").click();
+    await sleep(10);
+    const ws = backend.sockets[0];
+    ws.emit({ t: "driver", holder: "agent", generation: 5 });
+    const status = doc.querySelector("[data-rb-status]").textContent;
+    ws.emit({ t: "hello", session: backend.session });
+    answer();
+    await sleep(20);
+    assert.equal(doc.querySelector("[data-rb-driver]").dataset.holder, "agent");
+    assert.equal(doc.querySelector("[data-rb-status]").textContent, status);
+  } finally { destroy?.(); env.restore(); }
+});
+
+test("#154 a frame decoded after the browser panel closes is never drawn or acknowledged", async () => {
+  const env = installDom();
+  const backend = fakeBackend();
+  let destroy;
+  try {
+    env.dom.window.localStorage.setItem("opencode-pocket-project", "/projects/demo");
+    const { openRemoteBrowser, closeRemoteBrowser, destroyRemoteBrowser } = await loadRemoteBrowser();
+    destroy = destroyRemoteBrowser;
+    openRemoteBrowser();
+    await sleep(20);
+    const canvas = env.dom.window.document.querySelector("canvas");
+    let draws = 0, closes = 0, finish;
+    canvas.getContext = () => ({ drawImage() { draws += 1; } });
+    globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
+    const ws = backend.sockets[0];
+    ws.emit(frameBuffer(1));
+    await sleep(10);
+    assert.equal(typeof finish, "function");
+    closeRemoteBrowser();
+    finish({ width: 390, height: 844, close() { closes += 1; } });
+    await sleep(10);
+    assert.equal(draws, 0);
+    assert.equal(closes, 1);
+    assert.equal(ws.sent.some(message => message.t === "ack"), false);
+  } finally { destroy?.(); env.restore(); }
+});
