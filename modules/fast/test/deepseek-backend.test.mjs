@@ -1,8 +1,10 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
 import ts from "typescript-legacy";
 import { JSDOM } from "jsdom";
+import { build } from "esbuild";
 import * as i18nCore from "../src/i18n-core.mjs";
 import * as deviceGate from "../src/device-gate.mjs";
 import {
@@ -14,6 +16,38 @@ import {
 } from "../src/feature-flags.mjs";
 import { isMainSurface, initialMainSurface } from "../src/surface-navigation.mjs";
 import { chatDraftKey } from "../src/chat-draft.mjs";
+
+const REPO_ROOT = new URL("../", import.meta.url);
+
+async function bundleWithDeepseekEnabled(relPath) {
+  const flagsPath = fileURLToPath(new URL("./src/feature-flags.mjs", REPO_ROOT));
+  const result = await build({
+    entryPoints: [fileURLToPath(new URL(relPath, REPO_ROOT))],
+    bundle: true,
+    platform: "browser",
+    format: "esm",
+    write: false,
+    outdir: "dist-test",
+    loader: { ".css": "empty" },
+    logLevel: "silent",
+    plugins: [{
+      name: "restore-deepseek-ui",
+      setup(api) {
+        api.onLoad({ filter: /.*/ }, async args => {
+          if (args.path !== flagsPath) return undefined;
+          const raw = await readFile(args.path, "utf8");
+          assert.match(raw, /export const DEEPSEEK_UI_ENABLED = false;/);
+          return { contents: raw.replace(
+            "export const DEEPSEEK_UI_ENABLED = false;",
+            "export const DEEPSEEK_UI_ENABLED = true;"
+          ), loader: "js" };
+        });
+      }
+    }]
+  });
+  const js = result.outputFiles.find(file => file.path.endsWith(".js")).text;
+  return import("data:text/javascript;base64," + Buffer.from(js).toString("base64"));
+}
 
 test("deepseek is hidden from pickers and falls back while DEEPSEEK_UI_ENABLED is false", () => {
   // Owner decision 2026-11-20: hide DeepSeek from the backend pickers for
@@ -27,6 +61,56 @@ test("deepseek is hidden from pickers and falls back while DEEPSEEK_UI_ENABLED i
   assert.equal(isMainSurface("deepseek"), false);
   assert.equal(initialMainSurface("?surface=deepseek"), "opencode");
   assert.equal(initialMainSurface("?backend=deepseek"), "opencode");
+});
+
+test("re-enabled DeepSeek restores routes and selectors without exposing Qwen or Devin", async () => {
+  const [restoredNavigation, navModule, shellModule] = await Promise.all([
+    bundleWithDeepseekEnabled("./src/surface-navigation.mjs"),
+    bundleWithDeepseekEnabled("./src/unified-workspace-nav.ts"),
+    bundleWithDeepseekEnabled("./src/app-shell.ts")
+  ]);
+  assert.equal(restoredNavigation.isMainSurface("deepseek"), true);
+  assert.equal(restoredNavigation.initialMainSurface("?surface=deepseek"), "deepseek");
+  assert.equal(restoredNavigation.initialMainSurface("?backend=deepseek"), "deepseek");
+  assert.equal(restoredNavigation.initialMainSurface("?session=old", { savedBackend: "deepseek" }), "deepseek");
+  assert.equal(restoredNavigation.isMainSurface("qwen"), false);
+  assert.equal(restoredNavigation.isMainSurface("devin"), false);
+
+  const dom = new JSDOM("<!doctype html><div id='app'></div>", { url: "https://devmoter.test/?unifiedUI=0" });
+  const prior = {
+    window: globalThis.window,
+    document: globalThis.document,
+    localStorage: globalThis.localStorage,
+    CustomEvent: globalThis.CustomEvent
+  };
+  Object.assign(globalThis, {
+    window: dom.window,
+    document: dom.window.document,
+    localStorage: dom.window.localStorage,
+    CustomEvent: dom.window.CustomEvent
+  });
+  try {
+    const nav = navModule.mountTaskFirstWorkspace({
+      initialSurface: "deepseek", initialBackend: "deepseek", switchBackend() {},
+      openHome() {}, openTasks() {}, openReview() {}, openTools() {}, openTerminal() {}
+    });
+    const selector = dom.window.document.querySelector("[data-workspace-backend]");
+    assert.ok(selector.querySelector('option[value="deepseek"]'));
+    assert.equal(selector.querySelector('option[value="qwen"]'), null);
+    assert.equal(selector.querySelector('option[value="devin"]'), null);
+    nav.destroy();
+
+    shellModule.mountUnifiedFeatureShell({
+      initialSurface: "deepseek", initialBackend: "deepseek", switchBackend() {}, openHome() {}
+    });
+    const fallback = dom.window.document.querySelector("[data-fallback-backend]");
+    assert.ok(fallback.querySelector('option[value="deepseek"]'));
+    assert.equal(fallback.querySelector('option[value="qwen"]'), null);
+    assert.equal(fallback.querySelector('option[value="devin"]'), null);
+  } finally {
+    Object.assign(globalThis, prior);
+    dom.window.close();
+  }
 });
 
 test("deepseek chat drafts are stored separately from api chat drafts", () => {
