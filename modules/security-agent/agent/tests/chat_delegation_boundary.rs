@@ -15,7 +15,7 @@ fn actual_identity_router_enforces_audience_device_mfa_and_revocation() {
     let defense = root.join("defense.json");
     let audit = root.join("audit");
     let token_path = root.join("service-tokens.json");
-    let now = 1_800_000_000_000;
+    let now = dsa_core::crypto::now_ms().saturating_sub(1000);
     let device = "home-chat-test-device-123456";
     let api = "0123456789abcdef0123456789abcdef";
     let mut store = IdentityStore::default();
