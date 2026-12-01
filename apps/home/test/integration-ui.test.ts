@@ -9,6 +9,8 @@ import {
   devAgentTaskState,
   fastOperations,
   integrationCoverage,
+  libraryConsumerVerification,
+  libraryLoadState,
   readModuleIntegration,
   securityOperations,
   wrapperAppsState,
@@ -128,12 +130,40 @@ test("dependency rows distinguish satisfied, stopped, incompatible and unreporte
   assert.equal(missing?.targetState, "unreported");
 });
 
-test("coverage is measured against the active catalog, not only returned reports", () => {
+test("coverage uses active service reports as the denominator and excludes libraries", () => {
   const integrated = statusReport("fast", { integration: { health: health("fast") } });
-  const coverage = integrationCoverage(catalogModules, [integrated]);
-  assert.equal(coverage.total, catalogModules.length);
+  const office = statusReport("office", { state: "unavailable", reason: "no-runtime", version: "0.1.0" });
+  const baseUnreported = statusReport("base");
+  const coverage = integrationCoverage(catalogModules, [integrated, office, baseUnreported]);
+  assert.equal(coverage.total, 2);
   assert.equal(coverage.reported, 1);
-  assert.equal(coverage.unreported, catalogModules.length - 1);
+  assert.equal(coverage.unreported, 1);
+  assert.equal(coverage.libraries, 1);
+});
+
+test("endpoint acquisition metadata distinguishes not-declared, auth failure and fetch failure safely", () => {
+  const endpointStates = {
+    health: { state: "available", auth: "none" },
+    readiness: { state: "unavailable", auth: "none", errorCode: "connection_refused", retryable: true },
+    capabilities: { state: "unauthorized", auth: "service-token", errorCode: "forbidden", status: 403 },
+    summary: { state: "not_declared", auth: null, errorCode: "<script>", status: 99999 }
+  };
+  const read = readModuleIntegration(statusReport("base", { integration: { endpointStates } }));
+  assert.equal(read.endpointStates?.summary.state, "not_declared");
+  assert.equal(read.endpointStates?.summary.errorCode, null);
+  assert.equal(read.endpointStates?.summary.status, null);
+  assert.equal(read.endpointStates?.capabilities.status, 403);
+  assert.equal(read.endpointStates?.capabilities.errorCode, "forbidden");
+  assert.equal(read.endpointStates?.readiness.errorCode, "connection_refused");
+});
+
+test("library load and consumer verification never claim use without runtime evidence", () => {
+  const office = moduleDef("office");
+  const report = statusReport("office", { state: "unavailable", reason: "no-runtime", version: "0.1.0" });
+  assert.equal(libraryLoadState(report), "loaded");
+  assert.equal(libraryConsumerVerification(office, catalogModules, [report]), "unverified");
+  const sameNamedProductCapability = statusReport("fast", { integration: { capabilities: { ...capabilities("fast"), capabilities: [{ id: "office", status: "available" }] } } });
+  assert.equal(libraryConsumerVerification(office, catalogModules, [report, sameNamedProductCapability]), "unverified");
 });
 
 test("FAST operations read real reported values and leave absent values unknown", () => {

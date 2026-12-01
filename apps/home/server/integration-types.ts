@@ -96,12 +96,22 @@ export interface IntegrationDependencyReport {
   issueCode?: string;
 }
 
-/** Canonical contract payloads HOME may add to a module status without changing the legacy status contract. */
+/** Safe acquisition metadata for one integration endpoint. It deliberately carries codes/statuses, not upstream messages or payloads. */
+export interface HomeModuleIntegrationEndpointStatus {
+  state: IntegrationEndpointProbeState;
+  auth: ModuleAuthScheme | null;
+  errorCode?: string;
+  status?: number;
+  retryable?: boolean;
+}
+
+/** Canonical contract payloads plus bounded provenance HOME may add to a module status without changing the legacy status contract. */
 export interface HomeModuleIntegrationReports {
   health?: ModuleHealthReport;
   readiness?: ModuleReadinessReport;
   capabilities?: CapabilityDiscoveryReport;
   summary?: ModuleOperationalSummary;
+  endpointStates?: Record<"health" | "readiness" | "capabilities" | "summary", HomeModuleIntegrationEndpointStatus>;
 }
 
 export interface HomeModuleIntegrationSnapshot {
