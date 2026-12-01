@@ -6,8 +6,14 @@ class MockWorkbook implements CalculationWorkbook {
   sheets = new Map<string, Map<string, unknown>>();
   freed = false;
   failSetCell = false;
+  failGetValue = false;
   constructor() {
     this.sheets.set("Sheet1", new Map());
+  }
+  sheetNames(): string[] { return [...this.sheets.keys()]; }
+  getCalculatedValue(sheet: string, address: string) {
+    if (this.failGetValue) throw new Error("read failed");
+    return this.getValue(sheet, address);
   }
   addSheet(name: string): void {
     if (this.sheets.has(name)) throw new Error("duplicate");
@@ -67,7 +73,10 @@ describe("recalculateWorkbook", () => {
       return mock;
     });
     expect(result.status).toBe("partial");
-    if (result.status === "partial") expect(result.skippedCells).toBe(1);
+    if (result.status === "partial") {
+      expect(result.skippedCells).toBe(1);
+      expect(result.sheets.get("Sheet1")?.get("B2")).toEqual({ value: 84 });
+    }
   });
 
   it("does not construct the engine over the cell limit", () => {
@@ -87,4 +96,23 @@ describe("recalculateWorkbook", () => {
     expect(result).toEqual({ status: "unavailable", reason: "engine_create_failed" });
     expect(JSON.stringify(result)).not.toContain("private engine detail");
   });
+});
+
+it("rejects extra default sheets and preserves source order using an empty adapter", () => {
+  const data: Workbook = { sheets: [{ name: "Data", cells: new Map() }, { name: "Sheet1", cells: new Map() }] };
+  expect(recalculateWorkbook(data, () => new MockWorkbook())).toEqual({ status: "unavailable", reason: "sheet_rejected" });
+  const mock = new MockWorkbook();
+  mock.sheets.clear();
+  const result = recalculateWorkbook(data, () => mock);
+  expect(result.status).toBe("calculated");
+  expect(mock.sheetNames()).toEqual(["Data", "Sheet1"]);
+});
+it("preserves cached values on snapshot read errors and refuses literal error cells", () => {
+  const mock = new MockWorkbook();
+  mock.failGetValue = true;
+  const result = recalculateWorkbook(workbook, () => mock);
+  expect(result.status).toBe("partial");
+  if (result.status === "partial") expect(result.sheets.get("Sheet1")?.get("B2")).toEqual({ value: 84 });
+  const errors: Workbook = { sheets: [{ name: "Sheet1", cells: new Map([["A1", { value: "#N/A", error: true }]]) }] };
+  expect(recalculateWorkbook(errors, () => new MockWorkbook())).toEqual({ status: "unavailable", reason: "evaluation_failed" });
 });

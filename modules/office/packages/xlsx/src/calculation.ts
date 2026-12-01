@@ -18,6 +18,10 @@ export type CalcCellValue =
 
 export interface CalculationWorkbook {
   addSheet(name: string): void;
+  /** Current sheet names in exact order, including any default sheet. */
+  sheetNames(): string[];
+  /** Read a single snapshot after recalculate, never trigger another evaluation. */
+  getCalculatedValue(sheet: string, address: string): CalcCellValue;
   setCell(sheet: string, address: string, input: string): void;
   setCellValue(sheet: string, address: string, value: number | boolean | string): void;
   getValue(sheet: string, address: string): CalcCellValue;
@@ -57,9 +61,12 @@ function scalar(cell: CalcCellValue | undefined): WorkbookCell {
 
 /** Create a factory from the calc-wasm JS module shape without importing it here. */
 export function createWasmWorkbookFactory(module: {
-  WasmWorkbook: new () => CalculationWorkbook;
+  WasmWorkbook: { new (): CalculationWorkbook; empty?: () => CalculationWorkbook };
 }): CalculationWorkbookFactory {
-  return () => new module.WasmWorkbook();
+  return () => {
+    if (typeof module.WasmWorkbook.empty !== "function") throw new Error("snapshot-capable WASM adapter required");
+    return module.WasmWorkbook.empty();
+  };
 }
 
 /**
@@ -92,14 +99,24 @@ export function recalculateWorkbook(
   }
 
   try {
-    const sheets: { model: Workbook["sheets"][number]; name: string }[] = [];
-    for (const sheet of workbook.sheets) {
-      try {
-        if (sheet.name !== "Sheet1") calc.addSheet(sheet.name);
-      } catch {
+    const sheets = workbook.sheets.map(model => ({ model, name: model.name }));
+    if (typeof calc.getCalculatedValue !== "function" || typeof calc.sheetNames !== "function") {
+      return { status: "unavailable", reason: "evaluation_failed" };
+    }
+    try {
+      const expected = sheets.map(sheet => sheet.name);
+      if (new Set(expected).size !== expected.length) return { status: "unavailable", reason: "sheet_rejected" };
+      const existing = calc.sheetNames();
+      if (existing.length > expected.length || existing.some((name, index) => name !== expected[index])) {
         return { status: "unavailable", reason: "sheet_rejected" };
       }
-      sheets.push({ model: sheet, name: sheet.name });
+      for (const name of expected.slice(existing.length)) calc.addSheet(name);
+      const actual = calc.sheetNames();
+      if (actual.length !== expected.length || actual.some((name, index) => name !== expected[index])) {
+        return { status: "unavailable", reason: "sheet_rejected" };
+      }
+    } catch {
+      return { status: "unavailable", reason: "sheet_rejected" };
     }
 
     let skippedCells = 0;
@@ -137,7 +154,7 @@ export function recalculateWorkbook(
           continue;
         }
         try {
-          values.set(ref, scalar(calc.getValue(name, ref)));
+          values.set(ref, scalar(calc.getCalculatedValue(name, ref)));
         } catch {
           values.set(ref, cached(cell));
           skippedCells += 1;

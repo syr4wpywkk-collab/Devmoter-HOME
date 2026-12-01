@@ -124,6 +124,39 @@ export async function probeOfficeFormat(data: Uint8Array): Promise<OfficeFormatP
     if (part) byPart.set(part, String(entry["@_ContentType"] ?? ""));
   }
 
+  const rootRels = zip.file("_rels/.rels");
+  if (rootRels) {
+    try {
+      const relXml = await rootRels.async("string");
+      assertXmlWithinLimits(relXml);
+      const relDoc = new XMLParser({ ignoreAttributes: false, attributeNamePrefix: "@_" }).parse(relXml) as Record<string, unknown>;
+      const relationships = relDoc.Relationships as Record<string, unknown> | undefined;
+      const main = asArray(relationships?.Relationship as Record<string, unknown> | Record<string, unknown>[] | undefined)
+        .filter(entry => String(entry["@_Type"] ?? "").endsWith("/officeDocument"));
+      if (main.length > 1) return { format: null, container: "ooxml", reason: "ambiguous_ooxml" };
+      if (main.length === 1) {
+        const target = String(main[0]["@_Target"] ?? "");
+        if (main[0]["@_TargetMode"] === "External" || !target || /[:?#\\]/.test(target)) {
+          return { format: null, container: "ooxml", reason: "unsupported_ooxml" };
+        }
+        const segments: string[] = [];
+        for (const part of target.split("/")) {
+          if (part === "..") {
+            if (!segments.length) return { format: null, container: "ooxml", reason: "unsupported_ooxml" };
+            segments.pop();
+          } else if (part && part !== ".") segments.push(part);
+        }
+        const resolved = segments.join("/");
+        const contentType = byPart.get(resolved);
+        const spec = Object.values(MAIN_PARTS).find(item => item.contentType === contentType);
+        if (!spec || !zip.file(resolved)) return { format: null, container: "ooxml", reason: "unsupported_ooxml" };
+        return { format: spec.format, container: "ooxml", contentType: spec.contentType };
+      }
+    } catch (error) {
+      return { format: null, container: "ooxml", reason: error instanceof XmlSafetyError && error.code === "input_too_large" ? "input_too_large" : "invalid_xml" };
+    }
+  }
+
   const matches: { format: OfficeFormat; contentType: string }[] = [];
   for (const [part, spec] of Object.entries(MAIN_PARTS)) {
     const actual = byPart.get(part);

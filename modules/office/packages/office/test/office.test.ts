@@ -115,3 +115,14 @@ describe("artifact metadata", () => {
     );
   });
 });
+
+it("recognizes the XLSX main part at a nonstandard package path", async () => {
+  const zip = new JSZip();
+  zip.file("[Content_Types].xml", '<Types><Override PartName="/custom/book.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/></Types>');
+  zip.file("_rels/.rels", '<Relationships><Relationship Id="r1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument" Target="custom/book.xml"/></Relationships>');
+  zip.file("custom/book.xml", "<workbook/>");
+  expect((await probeOfficeFormat(await zip.generateAsync({ type: "uint8array" }))).format).toBe("xlsx");
+});
+it("rejects an overflowing PDF instead of discarding text", async () => {
+  await expect(createOfficeDocument({ format: "pdf", options: { pages: [Array.from({ length: 43 }, () => ({ text: "line" }))] } })).rejects.toThrow();
+});
