@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { projectPendingApprovals, declineDelegatedApproval, parseDecline } from "../server/home-chat-approval.mjs";
+import { projectPendingApprovals, declineDelegatedApproval, parseDecline, inspectApprovalSafety } from "../server/home-chat-approval.mjs";
 
 const record = (threadId = "thread-1", turnId = "turn-1") => ({ id: 7, method: "item/commandExecution/requestApproval", params: { threadId, turnId, command: "test-command", secret: "never-return" } });
 const ticket = "dsachat_" + "a".repeat(64);
@@ -33,4 +33,28 @@ test("decline is exact, one instance, no acceptance or automatic retry", async (
   assert.equal((await declineDelegatedApproval(next, deps)).status, 200);
   assert.deepEqual(calls, [[7, "decline"]]);
   assert.equal((await declineDelegatedApproval(next, deps)).status, 409);
+});
+
+test("safety checks original request, records once and never grants approval", () => {
+  const request = record();
+  let records = 0;
+  let paused = false;
+  const safety = {
+    loopDetector: {
+      record: (run, action) => { records++; assert.equal(run, "codex-home:thread-1"); assert.equal(action.action, "test-command"); },
+      inspect: () => ({ paused })
+    },
+    scanCommand: command => { assert.equal(command, "test-command"); return { dangerous: true }; }
+  };
+  assert.equal(inspectApprovalSafety(request, safety), "high-risk");
+  assert.equal(inspectApprovalSafety(request, safety), "high-risk");
+  assert.equal(records, 1);
+  paused = true;
+  assert.equal(inspectApprovalSafety(request, safety), "loop-paused");
+  assert.equal(inspectApprovalSafety(request, null), "unavailable");
+  assert.equal(inspectApprovalSafety({ ...request, params: { ...request.params, command: "" } }, safety), "unavailable");
+});
+test("ordinary advisory scan still requires manual review", () => {
+  const safety = { loopDetector: { record: () => {}, inspect: () => ({ paused: false }) }, scanCommand: () => ({ dangerous: false }) };
+  assert.equal(inspectApprovalSafety(record(), safety), "review-required");
 });
