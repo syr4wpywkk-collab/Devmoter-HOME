@@ -1,0 +1,44 @@
+/** Proposed native HOME → FAST chat boundary. Parsing is not authorization.
+ * Only the host may choose a model, execution policy, working directory,
+ * tools, credentials or sandbox. Never expose generic RPC through HOME.
+ */
+export const FAST_CHAT_MAX_TEXT_BYTES = 16 * 1024;
+export type FastChatRequest =
+  | { version: 1; backend: "codex"; action: "read-thread"; threadId: string }
+  | { version: 1; backend: "codex"; action: "send-message"; threadId: string; requestId: string; text: string };
+
+const ID = /^[A-Za-z0-9_-]{1,128}$/;
+function isId(v: unknown): v is string {
+  return typeof v === "string" && ID.test(v);
+}
+function exactKeys(v: Record<string, unknown>, expected: readonly string[]): boolean {
+  const keys = Object.keys(v);
+  return keys.length === expected.length && keys.every(key => expected.includes(key));
+}
+
+export function parseFastChatRequest(value: unknown): FastChatRequest | null {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return null;
+  const v = value as Record<string, unknown>;
+  if (v.version !== 1 || v.backend !== "codex" || !isId(v.threadId)) return null;
+  if (v.action === "read-thread" && exactKeys(v, ["version", "backend", "action", "threadId"])) {
+    return { version: 1, backend: "codex", action: "read-thread", threadId: v.threadId };
+  }
+  if (v.action === "send-message" &&
+      exactKeys(v, ["version", "backend", "action", "threadId", "requestId", "text"]) &&
+      isId(v.requestId) && typeof v.text === "string" && v.text.trim() &&
+      !v.text.includes("\u0000") && new TextEncoder().encode(v.text).length <= FAST_CHAT_MAX_TEXT_BYTES) {
+    return { version: 1, backend: "codex", action: "send-message", threadId: v.threadId, requestId: v.requestId, text: v.text };
+  }
+  return null;
+}
+
+/** Describes the required owner-authorized FAST operation, not a capability token.
+ * The live adapter must verify the owner, session, resource and permission and
+ * use FAST's existing enforcement path before executing this mapping.
+ */
+export function describeFastChatOperation(request: FastChatRequest) {
+  return request.action === "read-thread"
+    ? { method: "thread/read" as const, permission: "read" as const, params: { threadId: request.threadId, includeTurns: true } }
+    : { method: "turn/start" as const, permission: "execute" as const, operationId: request.requestId,
+        params: { threadId: request.threadId, input: [{ type: "text" as const, text: request.text }], clientUserMessageId: request.requestId } };
+}
