@@ -16,3 +16,12 @@ Official protocol reference: https://antigravity.google/docs/cli/acp/
 - Existing #121 freeze: owner requested migration; keep this patch isolated and do not merge without review.
 
 Test from modules/fast: node --test test/antigravity-bridge.test.mjs
+
+## Offline UI preview
+
+The isolated developer preview is under dev/antigravity-preview. It binds only to a random loopback port, checks Host and Origin, uses a hardcoded synthetic transport through the bridge, and exposes no production routes. The model selector contains synthetic models only. Browser-entered text stays in browser storage; only the fixture model identifier and a fixed synthetic prompt pass to the bridge. Use fake data only. History is browser-local, bounded, validated, and deletable; it is not the production BASE database or upstream history.
+
+From modules/fast: node dev/antigravity-preview/server.mjs
+Tests: node --test test/antigravity-preview.test.mjs test/antigravity-bridge.test.mjs
+
+No CLI install, login, or live integration is included.
