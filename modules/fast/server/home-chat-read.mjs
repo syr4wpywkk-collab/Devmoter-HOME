@@ -10,6 +10,24 @@ export function parseReadRequest(value) {
 }
 
 // Plain conversation text only. Never return tool output, raw RPC metadata or paths.
+export function projectExecution(thread) {
+  const latest = Array.isArray(thread?.turns) ? thread.turns.at(-1) : null;
+  const turnId = typeof latest?.id === "string" && ID.test(latest.id) ? latest.id : null;
+  const type = String(thread?.status?.type ?? "").toLowerCase().replace(/[-_]/g, "");
+  const flags = Array.isArray(thread?.status?.activeFlags) ? thread.status.activeFlags : Array.isArray(thread?.status?.active_flags) ? thread.status.active_flags : [];
+  const normalized = flags.slice(0, 32).map(v => String(v).toLowerCase().replace(/[-_]/g, ""));
+  const turnStatus = String(latest?.status ?? "").toLowerCase().replace(/[-_]/g, "");
+  let state = "unknown";
+  if (type === "active" && normalized.includes("waitingonapproval")) state = "waiting_for_approval";
+  else if (type === "active" && normalized.includes("waitingonuserinput")) state = "waiting_for_input";
+  else if (type === "active" || turnStatus === "inprogress") state = "running";
+  else if (type === "systemerror" || turnStatus === "failed") state = "failed";
+  else if (turnStatus === "interrupted") state = "interrupted";
+  else if (turnStatus === "completed") state = "completed";
+  else if (type === "idle" && !latest) state = "idle";
+  return { state, turnId };
+}
+
 export function projectTranscript(result, threadId) {
   const thread = result?.thread;
   if (thread?.id !== threadId || !Array.isArray(thread.turns)) return null;
@@ -35,7 +53,7 @@ export function projectTranscript(result, threadId) {
       messages.push({ role, text: limited });
     }
   }
-  return { version: 1, backend: "codex", threadId, messages: messages.reverse(), truncated };
+  return { version: 1, backend: "codex", threadId, messages: messages.reverse(), truncated, execution: projectExecution(thread) };
 }
 
 /** No generic RPC; the injected reader is invoked only after authorization. */
