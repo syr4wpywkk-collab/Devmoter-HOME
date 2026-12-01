@@ -43,6 +43,10 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
     async redeemChatRead(ticket, threadId) {
       return redeemChat({ version: 1, backend: "codex", action: "read-thread", threadId, ticket });
     },
+    async redeemChatDecline(ticket, threadId, turnId, approvalId) {
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId) || typeof approvalId !== "string" || !/^[0-9a-f]{64}$/.test(approvalId)) return null;
+      return redeemChat({ version: 1, backend: "codex", action: "decline-approval", threadId, turnId, approvalId, ticket });
+    },
     async redeemChatInterrupt(ticket, threadId, turnId) {
       if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) return null;
       return redeemChat({ version: 1, backend: "codex", action: "interrupt-turn", threadId, turnId, ticket });
