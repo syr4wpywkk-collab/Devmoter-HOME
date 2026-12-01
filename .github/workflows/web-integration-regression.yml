@@ -27,6 +27,7 @@ jobs:
         with:
           node-version: '24'
       - run: npm ci --ignore-scripts
+      - run: npm rebuild node-pty --ignore-scripts=false
       - run: npm run typecheck
       - run: node --test test/project-index.test.mjs test/safe-file.test.mjs test/task-workflow.test.mjs test/terminal-sessions-security.test.mjs test/terminal-websocket.integration.test.mjs test/auth-server.integration.test.mjs test/prompt-template-store.test.mjs test/prompt-template-concurrency.test.mjs test/session-expiry.test.mjs test/hidden-ai-settings.test.mjs test/deepseek-backend.test.mjs test/api-chat-overlays.test.mjs test/mobile-visual-viewport.test.mjs test/settings-navigation.test.mjs test/diagnostics-format.test.mjs test/server-hardening-582.test.mjs test/chat-scroll-preservation.test.mjs test/workspace-history-state.test.mjs test/devin-ui-gate.test.mjs test/qwen-ui-gate.test.mjs test/unified-workspace-nav.test.mjs test/surface-navigation.test.mjs
   agent:
