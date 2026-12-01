@@ -234,6 +234,8 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# Service-to-service integration reads (paths only, never token values):"
       echo "# DEVMOTER_HOME_SERVICE_TOKEN_FILE=$ENV_DIR/service-home-token"
       echo "# DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$ENV_DIR/service-wrapper-token"
+      echo "# Canonical FAST capabilities/summary use a service:home credential, never the owner token:"
+      echo "#   bash scripts/setup-integration-service-auth.sh   # explicit owner action; writes 0600 service-token files"
       echo "# DEVMOTER_SECURITY_AGENT=off   (do not build or start the Security Agent)"
       echo "# Modules devmoter also starts (default: fast,base,agent,wrapper; none: DEVMOTER_HOME_MODULES=none):"
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent,wrapper"

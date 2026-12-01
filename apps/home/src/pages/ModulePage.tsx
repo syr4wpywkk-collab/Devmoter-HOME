@@ -22,7 +22,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
         <dl className="dm-facts">
           <dt>{t("module.status")}</dt>
           <dd>
-            <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} />{" "}
+            <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(module.kind === "library" && report?.reason === "no-runtime" ? "state.library" as MessageKey : stateLabelKey(report, connection))} />{" "}
             <span className="dm-muted">{t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" })}</span>
           </dd>
           <dt>{t("launcher.version")}</dt>
