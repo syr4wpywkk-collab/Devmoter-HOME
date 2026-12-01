@@ -271,17 +271,18 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (!isLoopbackHost(config.home.host.value)) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_HOST", message: "DEVMOTER_HOME_HOST must be loopback (127.0.0.0/8, ::1 or localhost)" });
   }
-  if (!["off", "required"].includes(config.home.auth.value)) {
+  const authMode = config.home.auth.value.trim();
+  if (!["off", "required"].includes(authMode)) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH must be off or required" });
   }
   const securityRaw = rawPort(config, "DEVMOTER_SECURITY_AGENT").trim().toLowerCase();
   if (securityRaw !== "" && !["on", "off"].includes(securityRaw)) {
     issues.push({ severity: "error", key: "DEVMOTER_SECURITY_AGENT", message: "DEVMOTER_SECURITY_AGENT must be on or off" });
   }
-  if (config.home.allowedHosts.value.trim() !== "" && config.home.auth.value !== "required") {
+  if (config.home.allowedHosts.value.trim() !== "" && authMode !== "required") {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_ALLOWED_HOSTS", message: "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required" });
   }
-  if (config.home.auth.value === "required" && !config.security.enabled.value) {
+  if (authMode === "required" && !config.security.enabled.value) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH=required requires the Security Agent" });
   }
   for (const key of config.secretLikeFileKeys) {

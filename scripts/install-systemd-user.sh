@@ -54,13 +54,14 @@ fi
 setting() {
   local key="$1" fallback="$2" value=""
   if [ -f "$ENV_FILE" ]; then
-    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1)"
+    value="$(sed -n "s/^[[:space:]]*$key[[:space:]]*=[[:space:]]*//p" "$ENV_FILE" | tail -n 1 | sed 's/[[:space:]]*$//')"
     case "$value" in
       \"*\") value="${value#\"}"; value="${value%\"}" ;;
       \'*\') value="${value#\'}"; value="${value%\'}" ;;
     esac
   fi
   if [ -z "$value" ] && [ -n "${!key+x}" ]; then value="${!key}"; fi
+  value="$(printf '%s' "$value" | sed 's/^[[:space:]]*//;s/[[:space:]]*$//')"
   printf '%s' "${value:-$fallback}"
 }
 
@@ -82,6 +83,28 @@ for pair in "DEVMOTER_HOME_PORT=$PORT" "DEVMOTER_SECURITY_PORT=$SECURITY_PORT" "
 done
 if [ "$(printf '%s\n' "$PORT" "$SECURITY_PORT" "$FAST_PORT" "$BASE_PORT" "$AGENT_PORT" "$HERMES_PORT" "$OPENCODE_PORT" | sort -u | wc -l)" -ne 7 ]; then
   echo "DEVMOTER_HOME_PORT and DEVMOTER_SECURITY_PORT must differ from each other and from the module ports ($PORT, $SECURITY_PORT, $FAST_PORT, $BASE_PORT, $AGENT_PORT, $HERMES_PORT, $OPENCODE_PORT)." >&2
+  exit 1
+fi
+
+# Keep the standalone installer aligned with the runtime gate: an auth typo or
+# a tailnet Host name without sign-in must never produce a startable HOME unit.
+HOME_AUTH="$(setting DEVMOTER_HOME_AUTH off)"
+HOME_ALLOWED_HOSTS="$(setting DEVMOTER_HOME_ALLOWED_HOSTS "")"
+SECURITY_AGENT_SETTING="$(setting DEVMOTER_SECURITY_AGENT on)"
+case "$HOME_AUTH" in
+  off|required) ;;
+  *) echo "DEVMOTER_HOME_AUTH must be off or required." >&2; exit 1 ;;
+esac
+case "$SECURITY_AGENT_SETTING" in
+  on|off) ;;
+  *) echo "DEVMOTER_SECURITY_AGENT must be on or off." >&2; exit 1 ;;
+esac
+if [ -n "$HOME_ALLOWED_HOSTS" ] && [ "$HOME_AUTH" != "required" ]; then
+  echo "DEVMOTER_HOME_ALLOWED_HOSTS requires DEVMOTER_HOME_AUTH=required." >&2
+  exit 1
+fi
+if [ "$HOME_AUTH" = "required" ] && [ "$SECURITY_AGENT_SETTING" = "off" ]; then
+  echo "DEVMOTER_HOME_AUTH=required requires the Security Agent (DEVMOTER_SECURITY_AGENT=off is set)." >&2
   exit 1
 fi
 MODULES=()

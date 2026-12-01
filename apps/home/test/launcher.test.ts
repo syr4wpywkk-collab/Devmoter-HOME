@@ -198,6 +198,37 @@ test("runtime env file controls install-time ports and module selection without 
   assert.equal(existsSync(path.join(box.home, "should-not-run")), false);
 });
 
+test("install-systemd-user refuses unsafe or misspelled auth startup profiles", () => {
+  const box = sandbox();
+  const configDir = path.join(box.home, ".config/devmoter-home");
+  mkdirSync(configDir, { recursive: true });
+  const envFile = path.join(configDir, "env");
+  const unitFile = path.join(box.home, ".config/systemd/user/devmoter-home.service");
+
+  writeFileSync(envFile, "DEVMOTER_HOME_AUTH=off\nDEVMOTER_SECURITY_AGENT=on\nDEVMOTER_HOME_ALLOWED_HOSTS=mari-pc.tail1234.ts.net\n");
+  const exposed = box.run("install-systemd-user.sh");
+  assert.notEqual(exposed.status, 0);
+  assert.match(exposed.stderr, /requires DEVMOTER_HOME_AUTH=required/);
+  assert.equal(existsSync(unitFile), false);
+
+  writeFileSync(envFile, "DEVMOTER_HOME_AUTH=require\nDEVMOTER_SECURITY_AGENT=on\n");
+  const typo = box.run("install-systemd-user.sh");
+  assert.notEqual(typo.status, 0);
+  assert.match(typo.stderr, /must be off or required/);
+  assert.equal(existsSync(unitFile), false);
+
+  writeFileSync(envFile, "DEVMOTER_HOME_AUTH=required\nDEVMOTER_SECURITY_AGENT=off\n");
+  const noAgent = box.run("install-systemd-user.sh");
+  assert.notEqual(noAgent.status, 0);
+  assert.match(noAgent.stderr, /requires the Security Agent/);
+  assert.equal(existsSync(unitFile), false);
+
+  writeFileSync(envFile, "DEVMOTER_HOME_AUTH=required\nDEVMOTER_SECURITY_AGENT=on\nDEVMOTER_HOME_ALLOWED_HOSTS=mari-pc.tail1234.ts.net\n");
+  const required = box.run("install-systemd-user.sh");
+  assert.equal(required.status, 0, required.stderr);
+  assert.equal(existsSync(unitFile), true);
+});
+
 test("build-security-agent reports a missing build and refuses to install Rust when told not to", () => {
   const box = sandbox();
   const check = box.run("build-security-agent.sh", "--check");

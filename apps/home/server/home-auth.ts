@@ -3,9 +3,10 @@ import { randomBytes } from "node:crypto";
 import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, HOME_API_PREFIX, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
+import { ConfigError, HOME_AUTH_ENV } from "./config.ts";
 import { parseFinding, readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
 
-export const HOME_AUTH_ENV = "DEVMOTER_HOME_AUTH";
+export { HOME_AUTH_ENV };
 export const SESSION_COOKIE = "devmoter_home_session";
 export const DEVICE_COOKIE = "devmoter_home_device";
 export const TRUSTED_COOKIE = "devmoter_home_trusted";
@@ -26,7 +27,10 @@ export type AuthFetcher = (
 type AgentReply = { status: number; body: Record<string, unknown> } | { status: "unreachable" };
 
 export function readAuthMode(env: NodeJS.ProcessEnv): HomeAuthMode {
-  return env[HOME_AUTH_ENV]?.trim() === "required" ? "required" : "off";
+  const configured = (env[HOME_AUTH_ENV] ?? "").trim();
+  if (configured === "required") return "required";
+  if (configured === "" || configured === "off") return "off";
+  throw new ConfigError(`${HOME_AUTH_ENV} must be off or required.`);
 }
 
 /** First value wins: browsers send the cookie with the longest matching path first (RFC 6265 5.4), so

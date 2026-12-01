@@ -2,6 +2,7 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
 import { EventLog } from "./events.ts";
+import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson, sendModuleError } from "./http.ts";
 import { isLoopbackHost } from "./loopback.ts";
@@ -37,6 +38,7 @@ export interface HomeApi {
 }
 
 export function createHomeApi(options: HomeApiOptions): HomeApi {
+  validateAuthStartupConfig(options.env);
   const now = options.now ?? (() => new Date());
   const runtime: HomeRuntime = {
     version: options.version,
