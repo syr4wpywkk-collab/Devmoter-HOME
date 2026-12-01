@@ -7,6 +7,7 @@ use dsa_core::defense::{DefendedOp, DefenseState};
 use dsa_core::identity::{AuthMethod, Session, SessionRegistry};
 use dsa_core::permissions::{AccessRequest, PermissionEngine, RequestContext};
 use dsa_core::{Action, Principal, Resource, ResourceKind};
+use serde_json::Value;
 use std::collections::BTreeMap;
 
 const TTL_MS: u64 = 30_000;
@@ -72,6 +73,36 @@ impl ChatBinding {
     pub fn resource(&self) -> Resource {
         Resource::new(ResourceKind::Module, format!("codex-thread:{}", self.thread_id)).in_module("fast")
     }
+}
+
+pub const MINT_PATH: &str = "/v1/auth/chat-delegation/mint";
+pub const REDEEM_PATH: &str = "/v1/auth/chat-delegation/redeem";
+
+/// Strict wire shape: no raw prompts, user identity, arbitrary methods or execution policy.
+pub fn parse_wire(body: &Value, redeem: bool) -> Option<(ChatBinding, Option<&str>)> {
+    let object = body.as_object()?;
+    if object.get("version")?.as_u64()? != 1 || object.get("backend")?.as_str()? != "codex" {
+        return None;
+    }
+    let thread = object.get("threadId")?.as_str()?;
+    let extra = usize::from(redeem);
+    let binding = match object.get("action")?.as_str()? {
+        "read-thread" if object.len() == 4 + extra => ChatBinding::read(thread)?,
+        "send-message" if object.len() == 6 + extra => {
+            ChatBinding::send_digest(thread, object.get("requestId")?.as_str()?, object.get("textDigest")?.as_str()?)?
+        }
+        _ => return None,
+    };
+    let ticket = if redeem {
+        let value = object.get("ticket")?.as_str()?;
+        if !valid_digest(value.strip_prefix("dsachat_")?) {
+            return None;
+        }
+        Some(value)
+    } else {
+        None
+    };
+    Some((binding, ticket))
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -392,6 +423,21 @@ mod tests {
             Err(DelegationError::Unavailable)
         );
         assert!(book.pending.is_empty());
+    }
+
+    #[test]
+    fn wire_contract_rejects_authority_fields_and_requires_exact_digest() {
+        let mut body = serde_json::json!({
+            "version": 1, "backend": "codex", "action": "send-message", "threadId": "thread-1",
+            "requestId": "request-1", "textDigest": sha256_hex(b"hello")
+        });
+        assert!(parse_wire(&body, false).is_some_and(|(binding, ticket)| binding == send("hello") && ticket.is_none()));
+        assert!(parse_wire(&body, true).is_none());
+        body["ticket"] = serde_json::json!(format!("dsachat_{}", "a".repeat(64)));
+        assert!(parse_wire(&body, true).is_some());
+        assert!(parse_wire(&body, false).is_none());
+        body["owner"] = serde_json::json!("other");
+        assert!(parse_wire(&body, true).is_none());
     }
 
     #[test]
