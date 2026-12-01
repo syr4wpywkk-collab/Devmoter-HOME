@@ -472,6 +472,7 @@ export const ja = {
   "settings.account.githubExpired": "GitHub接続の有効期限が切れました。",
   "settings.account.githubLinked": "GitHubを接続しました。",
   "settings.account.githubVerifyFailed": "GitHub接続を確認できませんでした。",
+  "settings.account.githubCancelFailed": "このホストでGitHub接続をキャンセルできませんでした。",
   "settings.account.connectFailed": "接続を開始できませんでした。",
   "settings.account.ownerCopied": "オーナーIDをコピーしました。",
   "settings.account.confirmDisconnect": "{provider}との接続を解除しますか？",

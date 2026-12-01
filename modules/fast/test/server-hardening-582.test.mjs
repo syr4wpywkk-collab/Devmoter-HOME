@@ -328,6 +328,8 @@ test("multi-API provider test and chat mask plaintext apiKey values in errors an
   await mkdir(projectPath);
 
   const plainKey = "plaintext-provider-api-key-must-be-masked-999";
+  const openAiKey = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+  const githubToken = "ghp_abcdefghijklmnopqrstuvwxyz012345";
   let upstreamMode = "error";
 
   const upstream = http.createServer(async (req, res) => {
@@ -335,7 +337,7 @@ test("multi-API provider test and chat mask plaintext apiKey values in errors an
     res.setHeader("content-type", "application/json");
     if (req.url === "/v1/models") {
       if (upstreamMode === "error") {
-        res.writeHead(401).end(JSON.stringify({ error: { message: `Invalid API key: ${plainKey}` } }));
+        res.writeHead(401).end(JSON.stringify({ error: { message: `Invalid API key: ${plainKey}; authorization: Bearer ${openAiKey}; oauth ${githubToken}\nupstream stack frame must stay server-side` } }));
         return;
       }
       res.end(JSON.stringify({ data: [{ id: `model-with-${plainKey}` }] }));
@@ -409,7 +411,11 @@ test("multi-API provider test and chat mask plaintext apiKey values in errors an
   });
   assert.equal(testErr.status, 401);
   assert.equal(JSON.stringify(testErr.payload).includes(plainKey), false);
+  assert.equal(JSON.stringify(testErr.payload).includes(openAiKey), false, "provider-shaped API key leaked in an API error response");
+  assert.equal(JSON.stringify(testErr.payload).includes(githubToken), false, "GitHub-shaped token leaked in an API error response");
+  assert.equal(JSON.stringify(testErr.payload).includes("upstream stack frame"), false, "multiline upstream details leaked in an API error response");
   assert.match(testErr.payload.error, /\[REDACTED\]/);
+  assert.equal(testErr.payload.error.includes("\n"), false);
 
   // /api/llm/test success masks echoed plaintext apiKey in model names.
   upstreamMode = "ok";

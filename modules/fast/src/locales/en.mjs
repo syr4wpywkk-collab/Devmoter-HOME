@@ -472,6 +472,7 @@ export const en = {
   "settings.account.githubExpired": "GitHub connection timed out.",
   "settings.account.githubLinked": "GitHub connected.",
   "settings.account.githubVerifyFailed": "Could not verify GitHub connection.",
+  "settings.account.githubCancelFailed": "Could not cancel GitHub connection on this host.",
   "settings.account.connectFailed": "Could not start connection.",
   "settings.account.ownerCopied": "Owner ID copied.",
   "settings.account.confirmDisconnect": "Disconnect {provider}?",

@@ -472,6 +472,7 @@ export const zhHans = {
   "settings.account.githubExpired": "GitHub 连接已超时。",
   "settings.account.githubLinked": "GitHub 已连接。",
   "settings.account.githubVerifyFailed": "无法验证 GitHub 连接状态。",
+  "settings.account.githubCancelFailed": "无法在此主机上取消 GitHub 连接。",
   "settings.account.connectFailed": "无法启动连接流程。",
   "settings.account.ownerCopied": "已复制所有者 ID。",
   "settings.account.confirmDisconnect": "确定要断开与 {provider} 的连接吗？",
