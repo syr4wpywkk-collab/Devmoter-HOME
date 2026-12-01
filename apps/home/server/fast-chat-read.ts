@@ -14,13 +14,13 @@ function originMatches(req: IncomingMessage): boolean {
   } catch { return false; }
 }
 
-async function body(req: IncomingMessage): Promise<unknown> {
+async function body(req: IncomingMessage, limit = 4096): Promise<unknown> {
   const chunks: Buffer[] = [];
   let size = 0;
   for await (const chunk of req) {
     const data = Buffer.from(chunk);
     size += data.length;
-    if (size > 4096) throw new Error("body-too-large");
+    if (size > limit) throw new Error("body-too-large");
     chunks.push(data);
   }
   return JSON.parse(Buffer.concat(chunks).toString("utf8"));
@@ -75,4 +75,49 @@ export async function handleFastChatRead(req: IncomingMessage, res: ServerRespon
     if (session === "none" || session === "unavailable") { fail(session === "none" ? 401 : 503); return; }
     sendJson(res, 200, projected);
   } catch { fail(503); }
+}
+
+/** Sending is independently opt-in, and never retried automatically. Once a
+ * request is forwarded, a lost response means the outcome is unknown. */
+export async function handleFastChatSend(req: IncomingMessage, res: ServerResponse, auth: HomeAuth, env: NodeJS.ProcessEnv,
+  fetcher: AuthFetcher = (url, init) => fetch(url, init)): Promise<void> {
+  const fail = (status: number, error: string, outcome = "not-dispatched") => sendJson(res, status, { error, outcome });
+  if (env.DEVMOTER_HOME_FAST_CHAT !== "1" || env.DEVMOTER_HOME_FAST_SEND !== "1") { fail(404, "not-found"); return; }
+  if (req.method !== "POST") { res.setHeader("Allow", "POST"); fail(405, "method-not-allowed"); return; }
+  if (auth.mode !== "required") { fail(401, "login-required"); return; }
+  if (!originMatches(req) || req.headers["content-type"]?.split(";")[0]?.trim().toLowerCase() !== "application/json") { fail(403, "send-denied"); return; }
+  let input;
+  try { input = parseFastChatRequest(await body(req, 128 * 1024)); }
+  catch { fail(400, "invalid-request"); return; }
+  if (!input || input.action !== "send-message") { fail(400, "invalid-request"); return; }
+  const base = parseLoopbackUrl(env.DEVMOTER_HOME_FAST_URL);
+  const credential = await readHomeServiceToken(env);
+  if (!base || !credential) { fail(503, "send-unavailable"); return; }
+  let forwarded = false;
+  try {
+    const minted = await auth.mintFastSend(req, input.threadId, input.requestId, input.text);
+    if ("status" in minted) { fail(minted.status, "send-denied"); return; }
+    forwarded = true;
+    const response = await fetcher(new URL("/v1/home/chat/send", base), {
+      method: "POST", redirect: "manual", signal: AbortSignal.timeout(45000),
+      headers: { authorization: `Bearer ${credential}`, "content-type": "application/json", accept: "application/json" },
+      body: JSON.stringify({ ...input, ticket: minted.ticket })
+    });
+    if (response.status !== 200) {
+      await response.body?.cancel();
+      fail(response.status === 409 ? 409 : 503, "send-outcome-unknown", "unknown");
+      return;
+    }
+    const raw = await readCapped(response, 4096);
+    const result: unknown = raw ? JSON.parse(raw) : null;
+    if (!isObject(result) || result.version !== 1 || result.backend !== "codex" || result.accepted !== true ||
+        typeof result.turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(result.turnId)) {
+      fail(503, "send-outcome-unknown", "unknown"); return;
+    }
+    const session = await auth.check(req);
+    if (session === "none" || session === "unavailable") {
+      fail(session === "none" ? 401 : 503, "send-outcome-unknown", "unknown"); return;
+    }
+    sendJson(res, 200, { version: 1, backend: "codex", accepted: true, turnId: result.turnId, requestId: input.requestId });
+  } catch { fail(503, forwarded ? "send-outcome-unknown" : "send-unavailable", forwarded ? "unknown" : "not-dispatched"); }
 }
