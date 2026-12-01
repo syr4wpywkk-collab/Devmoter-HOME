@@ -1,0 +1,231 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import type { CapabilityDiscoveryReport, ModuleHealthReport, ModuleOperationalSummary, ModuleReadinessReport, ModuleStatusReport } from "@devmoter/contracts";
+import { catalogModules, createModuleRegistry } from "@devmoter/module-registry";
+import { isHomeOverview } from "../src/services/home-api.ts";
+import {
+  capabilityRows,
+  dependencyRows,
+  devAgentTaskState,
+  fastOperations,
+  integrationCoverage,
+  readModuleIntegration,
+  securityOperations,
+  wrapperAppsState,
+  type OperationalSummaryWithExtensions
+} from "../src/features/integration/model.ts";
+import { reasonKey, stateLabelKey } from "../src/features/launcher/status.ts";
+
+const now = "2026-12-01T00:00:00Z";
+const moduleDef = (id: string) => catalogModules.find((module) => module.id === id)!;
+
+function statusReport(id: string, extra: Record<string, unknown> = {}): ModuleStatusReport {
+  return { id, state: "running", reason: "healthy", version: id === "fast" ? "0.2.0" : "0.2.0", openUrl: null, checkedAt: now, ...extra } as ModuleStatusReport;
+}
+
+function health(id: string, version = "0.2.0"): ModuleHealthReport {
+  return { schemaVersion: 1, module: { id, version }, status: "pass", checkedAt: now };
+}
+
+function readiness(id: string, version = "0.2.0"): ModuleReadinessReport {
+  return { schemaVersion: 1, module: { id, version }, status: "ready", checkedAt: now, checks: [{ id: "configuration", status: "pass", required: true }] };
+}
+
+function capabilities(id: string, version = "0.2.0"): CapabilityDiscoveryReport {
+  return {
+    schemaVersion: 1,
+    module: { id, version },
+    generatedAt: now,
+    capabilities: [
+      { id: "home-summary", status: "available" },
+      { id: "ai-sessions", status: "degraded", detail: "one backend is offline" }
+    ]
+  };
+}
+
+function summary(id: string, version = "0.2.0", extra: Record<string, unknown> = {}): OperationalSummaryWithExtensions {
+  return {
+    schemaVersion: 1,
+    module: id,
+    version,
+    state: "online",
+    generatedAt: now,
+    capabilities: [{ id: "home-summary", status: "available" }],
+    ...extra
+  } as OperationalSummaryWithExtensions;
+}
+
+test("canonical integration reports are accepted only when valid and module-matched", () => {
+  const report = statusReport("fast", {
+    integration: {
+      health: health("fast"),
+      readiness: readiness("fast"),
+      capabilities: capabilities("fast"),
+      summary: summary("fast")
+    }
+  });
+  const read = readModuleIntegration(report);
+  assert.equal(read.provided, true);
+  assert.equal(read.reported, true);
+  assert.equal(read.invalid.length, 0);
+  assert.equal(read.health?.status, "pass");
+  assert.equal(read.readiness?.status, "ready");
+  assert.equal(read.capabilities?.capabilities.length, 2);
+  assert.equal(read.summary?.module, "fast");
+
+  for (const [field, value] of Object.entries({ health: health("base"), readiness: readiness("base"), capabilities: capabilities("base"), summary: summary("base") })) {
+    const wrong = readModuleIntegration(statusReport("fast", { integration: { [field]: value } }));
+    assert.equal(wrong.reported, false, field);
+    assert.deepEqual(wrong.invalid, [field], field);
+  }
+});
+
+test("malformed or secret-shaped summaries are ignored rather than displayed", () => {
+  const bad = summary("fast", "0.2.0", { apiToken: "not-a-real-token-but-secret-shaped-key" });
+  const read = readModuleIntegration(statusReport("fast", { integration: { summary: bad } }));
+  assert.equal(read.summary, null);
+  assert.deepEqual(read.invalid, ["summary"]);
+
+  const malformedTime = { ...summary("fast"), generatedAt: "2026-99-99T00:00:00Z" };
+  const malformed = readModuleIntegration(statusReport("fast", { integration: { summary: malformedTime } }));
+  assert.equal(malformed.summary, null);
+  assert.deepEqual(malformed.invalid, ["summary"]);
+});
+
+test("capability rows use runtime discovery first, summary as fallback, and never invent availability", () => {
+  const definition = moduleDef("fast");
+  const discoveryOnly = readModuleIntegration(statusReport("fast", { integration: { capabilities: capabilities("fast") } }));
+  const rows = capabilityRows(definition, discoveryOnly);
+  assert.equal(rows.find((row) => row.id === "ai-sessions")?.runtime, "degraded");
+  assert.equal(rows.find((row) => row.id === "ai-sessions")?.runtimeSource, "discovery");
+  assert.equal(rows.find((row) => row.id === "workspace")?.runtime, null);
+
+  const summaryOnly = readModuleIntegration(statusReport("fast", { integration: { summary: summary("fast") } }));
+  const fallback = capabilityRows(definition, summaryOnly).find((row) => row.id === "home-summary");
+  assert.equal(fallback?.runtime, "available");
+  assert.equal(fallback?.runtimeSource, "summary");
+
+  const empty = capabilityRows(definition, readModuleIntegration(statusReport("fast")));
+  assert.ok(empty.length > 0);
+  assert.ok(empty.every((row) => row.runtime === null));
+});
+
+test("dependency rows distinguish satisfied, stopped, incompatible and unreported targets", () => {
+  const definitions = catalogModules;
+  const fast = moduleDef("fast");
+  const securityRunning = statusReport("security-agent", { version: "0.2.0", state: "running" });
+  const baseRunning = statusReport("base", { version: "0.1.0", state: "running" });
+  assert.equal(dependencyRows(fast, definitions, [securityRunning, baseRunning])[0]?.availability, "unknown");
+  const required = fast.dependencies?.[0]?.capabilities ?? [];
+  const withCapabilities = (status: "available" | "unavailable") => statusReport("security-agent", { integration: { capabilities: { ...capabilities("security-agent"), capabilities: required.map(id => ({ id, status })) } } });
+  assert.equal(dependencyRows(fast, definitions, [withCapabilities("available"), baseRunning])[0]?.availability, "satisfied");
+  assert.equal(dependencyRows(fast, definitions, [withCapabilities("unavailable"), baseRunning])[0]?.availability, "unavailable");
+  assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, state: "stopped", reason: "connection-refused", openUrl: null }, baseRunning])[0]?.availability, "unavailable");
+  assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, version: "0.1.0" }, baseRunning])[0]?.availability, "incompatible");
+  assert.equal(dependencyRows(fast, definitions, [{ ...securityRunning, version: null }, baseRunning])[0]?.availability, "unknown");
+  const missing = dependencyRows(fast, definitions, [baseRunning])[0];
+  assert.equal(missing?.availability, "unknown");
+  assert.equal(missing?.targetState, "unreported");
+});
+
+test("coverage is measured against the active catalog, not only returned reports", () => {
+  const integrated = statusReport("fast", { integration: { health: health("fast") } });
+  const coverage = integrationCoverage(catalogModules, [integrated]);
+  assert.equal(coverage.total, catalogModules.length);
+  assert.equal(coverage.reported, 1);
+  assert.equal(coverage.unreported, catalogModules.length - 1);
+});
+
+test("FAST operations read real reported values and leave absent values unknown", () => {
+  const fastSummary = summary("fast", "0.2.0", {
+    aiSessions: {
+      total: 4,
+      active: 2,
+      byBackend: { opencode: { state: "online", available: true, total: 3, active: 2 } },
+      items: [{ id: "s1", title: "  session\none  ", backend: "opencode", active: true, updatedAt: 1764542400000 }],
+      control: { queued: 1, needsReview: 2 }
+    },
+    agentRuns: { total: 5, active: 1, waitingForApproval: 2 },
+    projects: { total: 3, items: [{ id: "p1", name: "project", addedAt: now }] }
+  });
+  const parsed = fastOperations(fastSummary);
+  assert.equal(parsed?.sessionsTotal, 4);
+  assert.equal(parsed?.sessionsActive, 2);
+  assert.equal(parsed?.controlQueued, 1);
+  assert.equal(parsed?.controlNeedsReview, 2);
+  assert.equal(parsed?.runsWaitingForApproval, 2);
+  assert.equal(parsed?.projectsTotal, 3);
+  assert.equal(parsed?.recentSessions[0]?.title, "session one");
+  assert.equal(parsed?.recentSessions[0]?.updatedAt, new Date(1764542400000).toISOString());
+
+  const absent = fastOperations(summary("fast"));
+  assert.equal(absent, null);
+  const invalidNumbers = fastOperations(summary("fast", "0.2.0", { aiSessions: { total: -1, active: Number.NaN } }));
+  assert.equal(invalidNumbers, null);
+});
+
+test("DevAgent, Wrapper and Security parsers expose only reported operational facts", () => {
+  const agent = devAgentTaskState(summary("devagent", "0.1.0", {
+    runs: { active: 2, waitingForApproval: 1 },
+    engine: { kind: "hermes", reachable: true },
+    security: { configured: true, available: false }
+  }));
+  assert.deepEqual(agent, { active: 2, waitingForApproval: 1, engineKind: "hermes", engineReachable: true, securityConfigured: true, securityAvailable: false });
+  assert.equal(devAgentTaskState(summary("agent", "0.1.0", { runs: { active: 9 } })), null, "legacy agent id is not reclassified as canonical devagent");
+
+  const wrapper = wrapperAppsState(summary("wrapper", "0.1.0", {
+    details: { applications: 2, running: 1, awaitingApproval: 1, failedBuilds: 0, sandbox: "available" },
+    applications: { readable: true, count: 2, states: [
+      { id: "a1", name: "App one", status: "running", approval: { state: "approved-current" }, runtime: { running: true }, updatedAt: now },
+      { id: "a2", status: "awaiting-approval", runtime: { running: false } }
+    ] }
+  }));
+  assert.equal(wrapper?.total, 2);
+  assert.equal(wrapper?.running, 1);
+  assert.equal(wrapper?.apps.length, 2);
+  assert.equal(wrapper?.apps[0]?.approvalState, "approved-current");
+
+  const security = securityOperations(summary("security-agent", "0.2.0", {
+    details: { auditEvents: 12, activeCountermeasures: 1, activeRecoveryMethods: 2, unresolvedIncidents: 3, sandboxVerification: "verified" }
+  }));
+  assert.deepEqual(security, { auditEvents: 12, activeCountermeasures: 1, activeRecoveryMethods: 2, unresolvedIncidents: 3, sandboxVerification: "verified" });
+  assert.equal(securityOperations(summary("security-agent")), null);
+});
+
+test("HOME overview validation remains forward-compatible with additive integration reports", () => {
+  const overview = {
+    home: { version: "0.1.0", startedAt: now, bind: { host: "127.0.0.1", port: 8788, loopbackOnly: true }, telemetry: "disabled" },
+    system: {
+      cpu: { state: "ok", percent: 1 },
+      memory: { state: "ok", percent: 2 },
+      storage: { state: "ok", percent: 3 }
+    },
+    modules: [statusReport("fast", { integration: { health: health("fast") } })],
+    security: { selfChecks: [], agent: "not-connected", assessment: "unknown" },
+    events: []
+  };
+  assert.equal(isHomeOverview(overview), true);
+});
+
+test("HOME UI can activate the catalog Wrapper route without registry collision", () => {
+  const registry = createModuleRegistry(catalogModules);
+  assert.equal(registry.byNav("projects")?.id, "wrapper");
+  assert.deepEqual(registry.list().map((module) => module.id), ["fast", "devagent", "base", "office", "math-engine", "security-agent", "wrapper"]);
+});
+
+test("loading and disconnected module states remain visually distinct", () => {
+  assert.equal(stateLabelKey(undefined, "connecting"), "state.checking");
+  assert.equal(reasonKey(undefined, "connecting"), "reason.checking");
+  assert.equal(stateLabelKey(undefined, "disconnected"), "state.unknown");
+  assert.equal(reasonKey(undefined, "disconnected"), "reason.unknown");
+});
+
+ test("activity reportedness and invalid date handling", () => {
+  const partial = fastOperations(summary("fast", "0.2.0", { aiSessions: { total: 4 } }));
+  assert.equal(partial?.sessionsReported, false);
+  assert.equal(partial?.projectsReported, false);
+  const empty = fastOperations(summary("fast", "0.2.0", { projects: { items: [] } }));
+  assert.equal(empty?.projectsReported, true);
+  const invalid = fastOperations(summary("fast", "0.2.0", { aiSessions: { items: [{ id: "s1", updatedAt: 1e20 }] } }));
+  assert.equal(invalid?.recentSessions[0]?.updatedAt, null);
+});

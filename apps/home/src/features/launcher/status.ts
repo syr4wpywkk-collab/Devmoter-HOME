@@ -1,6 +1,7 @@
 import type { ModuleState, ModuleStatusReport } from "@devmoter/contracts";
 import type { StatusTone } from "@devmoter/ui";
 import type { MessageKey } from "../../i18n/messages.ts";
+import type { Connection } from "../../hooks/useOverview.ts";
 
 export const STATE_TONE: Record<ModuleState | "unknown", StatusTone> = {
   running: "success",
@@ -11,10 +12,12 @@ export const STATE_TONE: Record<ModuleState | "unknown", StatusTone> = {
   unknown: "muted"
 };
 
-export function stateLabelKey(report: ModuleStatusReport | undefined): MessageKey {
-  return report ? (`state.${report.state}` as MessageKey) : "state.unknown";
+export function stateLabelKey(report: ModuleStatusReport | undefined, connection?: Connection): MessageKey {
+  if (report) return `state.${report.state}` as MessageKey;
+  return connection === "connecting" ? "state.checking" : "state.unknown";
 }
 
-export function reasonKey(report: ModuleStatusReport | undefined): MessageKey {
-  return report ? (`reason.${report.reason}` as MessageKey) : "reason.unknown";
+export function reasonKey(report: ModuleStatusReport | undefined, connection?: Connection): MessageKey {
+  if (report) return `reason.${report.reason}` as MessageKey;
+  return connection === "connecting" ? "reason.checking" : "reason.unknown";
 }
