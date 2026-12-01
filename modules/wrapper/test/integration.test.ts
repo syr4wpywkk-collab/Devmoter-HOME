@@ -156,6 +156,13 @@ test("HOME service token gates operational summary and application state with ca
     assert.equal(apps.applications[0].rollback.automaticFailureRecovery, true);
     assert.deepEqual(apps.applications[0].runtime, { running: false });
     assert.equal(apps.applications[0].generation.platforms.includes("pwa"), true);
+    const next = structuredClone(service.getApp(appId).manifest);
+    next.platforms = ["android"];
+    const updated = service.updateManifest(appId, next);
+    assert.deepEqual(updated.issues, []);
+    service.approve(appId, updated.app.manifestHash);
+    const after = await (await fetch(`${base}/v1/apps`, { headers: { authorization: `Bearer ${HOME_TOKEN}` } })).json();
+    assert.deepEqual(after.applications[0].generation.platforms, ["android"]);
   } finally {
     server.close();
     await service.shutdown();
@@ -317,4 +324,14 @@ test("Secret Broker client sends only lease metadata and receives the child-proc
     operation: "wrapper-api-native-read"
   });
   assert.ok(!JSON.stringify(call?.broker).includes("broker-secret-value"));
+});
+
+ test("network countermeasure refuses APK build before invoking the builder", async () => {
+  const { service, calls } = integratedService({ blocked: ["network"] });
+  const { server, token, base } = await startControl(service);
+  try {
+    const response = await fetch(`${base}/api/apps/any-app/apk`, { method: "POST", headers: { "content-type": "application/json", "x-csrf-token": token }, body: "{}" });
+    assert.equal(response.status, 403);
+    assert.ok(calls.some(c => c.principal === "service:wrapper" && c.op === "network"));
+  } finally { server.close(); await service.shutdown(); }
 });
