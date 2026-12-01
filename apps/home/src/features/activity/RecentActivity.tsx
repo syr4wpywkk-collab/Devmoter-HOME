@@ -54,7 +54,7 @@ export function RecentActivity({ data, modules, limit = 6 }: { data: HomeOvervie
   const fast = fastOperations(fastSummary);
   const agent = devAgentTaskState(readModuleIntegration(data?.modules.find((report) => report.id === "devagent")).summary);
   const unknown = t("integration.unknownShort");
-  const projectFeed = !data ? <p className="dm-muted">{t("activity.offline")}</p> : !fast ? notReported : fast.recentProjects.length ? (
+  const projectFeed = !data ? <p className="dm-muted">{t("activity.offline")}</p> : !fast?.projectsReported ? notReported : fast.recentProjects.length ? (
     <ol className="dm-events">
       {fast.recentProjects.slice(0, limit).map((project) => (
         <li key={project.id}>
@@ -64,7 +64,7 @@ export function RecentActivity({ data, modules, limit = 6 }: { data: HomeOvervie
       ))}
     </ol>
   ) : <p className="dm-muted">{t("activity.empty")}</p>;
-  const sessionFeed = !data ? <p className="dm-muted">{t("activity.offline")}</p> : !fast ? notReported : fast.recentSessions.length ? (
+  const sessionFeed = !data ? <p className="dm-muted">{t("activity.offline")}</p> : !fast?.sessionsReported ? notReported : fast.recentSessions.length ? (
     <ol className="dm-events">
       {fast.recentSessions.slice(0, limit).map((session) => (
         <li key={`${session.backend ?? "unknown"}:${session.id}`}>

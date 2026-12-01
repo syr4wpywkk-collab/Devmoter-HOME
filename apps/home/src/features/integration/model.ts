@@ -196,7 +196,12 @@ export function dependencyRows(
       if (!report.version) availability = "unknown";
       else if (!satisfiesVersionRequirement(report.version, dependency.version)) availability = "incompatible";
       else if (target.kind === "service" && report.state !== "running") availability = "unavailable";
-      else availability = "satisfied";
+      else if (target.kind === "service" && (dependency.capabilities ?? []).length > 0) {
+        const rows = capabilityRows(target, readModuleIntegration(report));
+        const required = (dependency.capabilities ?? []).map(id => rows.find(row => row.id === id)?.runtime ?? null);
+        availability = required.some(status => status !== null && status !== "available") ? "unavailable"
+          : required.some(status => status === null) ? "unknown" : "satisfied";
+      } else availability = "satisfied";
     }
     return {
       moduleId: definition.id,
@@ -232,7 +237,10 @@ function textValue(value: unknown, max = 180): string | null {
 }
 
 function timeValue(value: unknown): string | null {
-  if (typeof value === "number" && Number.isFinite(value) && value > 0) return new Date(value).toISOString();
+  if (typeof value === "number" && Number.isFinite(value) && value > 0) {
+    const date = new Date(value);
+    return Number.isFinite(date.getTime()) ? date.toISOString() : null;
+  }
   if (typeof value === "string" && !Number.isNaN(Date.parse(value))) return new Date(value).toISOString();
   return null;
 }
@@ -264,6 +272,7 @@ export interface FastOperations {
   sessionsActive: number | null;
   backends: FastBackendState[];
   recentSessions: FastSessionItem[];
+  sessionsReported: boolean;
   controlQueued: number | null;
   controlNeedsReview: number | null;
   runsTotal: number | null;
@@ -271,6 +280,7 @@ export interface FastOperations {
   runsWaitingForApproval: number | null;
   projectsTotal: number | null;
   recentProjects: FastProjectItem[];
+  projectsReported: boolean;
 }
 
 /** Reads FAST's module-owned operational extension without treating absent data as zero. */
@@ -326,15 +336,17 @@ export function fastOperations(summary: OperationalSummaryWithExtensions | null 
     sessionsActive: numberValue(ai?.active),
     backends,
     recentSessions,
+    sessionsReported: Array.isArray(ai?.items),
     controlQueued: numberValue(control?.queued),
     controlNeedsReview: numberValue(control?.needsReview),
     runsTotal: numberValue(runs?.total),
     runsActive: numberValue(runs?.active),
     runsWaitingForApproval: numberValue(runs?.waitingForApproval),
     projectsTotal: numberValue(projects?.total),
-    recentProjects
+    recentProjects,
+    projectsReported: Array.isArray(projects?.items)
   };
-  return Object.values(result).some((value) => Array.isArray(value) ? value.length > 0 : value !== null) ? result : null;
+  return Object.entries(result).some(([key, value]) => key.endsWith("Reported") ? value === true : Array.isArray(value) ? value.length > 0 : value !== null) ? result : null;
 }
 
 export interface DevAgentTaskState {
