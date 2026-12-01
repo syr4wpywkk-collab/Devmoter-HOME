@@ -22,11 +22,25 @@ fn actual_identity_router_enforces_audience_device_mfa_and_revocation() {
     store.set_password("owner", "test-only-long-password", now).unwrap();
     let (session, token) = store
         .registry
-        .issue(Principal::user("owner"), AuthMethod::Passkey, true, Some(device.into()), now, SessionPolicy::default())
+        .issue(
+            Principal::user("owner"),
+            AuthMethod::Passkey,
+            true,
+            Some(device.into()),
+            now,
+            SessionPolicy::default(),
+        )
         .unwrap();
     let (_, weak) = store
         .registry
-        .issue(Principal::user("owner"), AuthMethod::Password, false, Some(device.into()), now, SessionPolicy::default())
+        .issue(
+            Principal::user("owner"),
+            AuthMethod::Password,
+            false,
+            Some(device.into()),
+            now,
+            SessionPolicy::default(),
+        )
         .unwrap();
     store.save(&store_path, now).unwrap();
     let mut permissions = PermissionEngine::new();
@@ -74,7 +88,10 @@ fn actual_identity_router_enforces_audience_device_mfa_and_revocation() {
     assert_eq!(call(REDEEM_PATH, &other, None, None, &redeem, now + 3).status, 403);
     let reply = call(REDEEM_PATH, &fast, None, None, &redeem, now + 4);
     assert_eq!(reply.status, 200, "{}", reply.body);
-    assert_eq!(serde_json::from_str::<Value>(&reply.body).unwrap(), json!({ "allowed": true, "owner": "owner" }));
+    assert_eq!(
+        serde_json::from_str::<Value>(&reply.body).unwrap(),
+        json!({ "allowed": true, "owner": "owner" })
+    );
     assert_eq!(call(REDEEM_PATH, &fast, None, None, &redeem, now + 5).status, 403);
     let minted = call(MINT_PATH, api, Some(&token), Some(device), &request, now + 6);
     assert_eq!(minted.status, 200);
@@ -88,7 +105,14 @@ fn actual_identity_router_enforces_audience_device_mfa_and_revocation() {
         let mut live = IdentityStore::load(&store_path).unwrap();
         let (_, cookie) = live
             .registry
-            .issue(Principal::user("owner"), AuthMethod::Passkey, true, Some(device.into()), real_now, SessionPolicy::default())
+            .issue(
+                Principal::user("owner"),
+                AuthMethod::Passkey,
+                true,
+                Some(device.into()),
+                real_now,
+                SessionPolicy::default(),
+            )
             .unwrap();
         live.save(&store_path, real_now).unwrap();
         let owner_file = root.join("api-token");
