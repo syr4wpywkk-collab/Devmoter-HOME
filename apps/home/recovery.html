@@ -24,15 +24,15 @@
         <h2>特権操作には本人確認が必要です <span lang="en">/ Privileged steps need identity verification</span></h2>
         <p>パスワード再設定・鍵の失効・権限変更などの特権操作は、この画面からは実行できません。ホストに物理的またはSSHでログインした管理者本人が、ホスト上で実行してください。</p>
         <p lang="en">Password resets, key revocation and permission changes cannot be run from this page. An administrator signed in to the host itself (console or SSH) must run them on the host.</p>
-        <p>Security Agent による本人確認・自動復旧は<strong>未実装</strong>です。</p>
+        <p>Security Agent には復旧キーによる本人確認がありますが、鍵やパスワードそのものの変更は自動化されません。本人確認が必要な操作は、ホスト上で管理者が <code>devmoter-recovery</code> を実行します。</p>
       </section>
 
       <section class="rc-card">
         <h2>1. HOME が表示されない <span lang="en">/ HOME does not load</span></h2>
         <ol>
-          <li>ホストのターミナルで HOME を再起動します：<code>npm run build &amp;&amp; npm run start</code>（リポジトリのルートで実行）</li>
-          <li>ポート競合を確認します：<code>ss -ltnp | grep 8790</code>。使用中なら <code>DEVMOTER_HOME_PORT</code> で別のポートを指定します。</li>
-          <li>HOME はループバック（127.0.0.1 / ::1）でのみ待ち受けます。別の端末から開く場合は SSH ポートフォワード（<code>ssh -L 8790:127.0.0.1:8790 host</code>）を使ってください。外部公開はしないでください。</li>
+          <li>systemd ユーザーサービスなら <code>systemctl --user restart devmoter-home.service</code>、開発用ならリポジトリのルートで <code>npm run build &amp;&amp; npm run start</code> を実行します。</li>
+          <li>標準ポートは systemd では 8788、開発サーバーでは 8790 です。競合を確認します：<code>ss -ltnp | grep -E '8788|8790'</code>。使用中なら <code>DEVMOTER_HOME_PORT</code> で別のポートを指定します。</li>
+          <li>パスキーは <code>127.0.0.1</code> や LAN の IP アドレスでは使えません。Security Agent に設定された正確なオリジン（既定では <code>http://localhost:8788</code> または <code>http://localhost:8790</code>）で開いてください。別の端末から開く場合は SSH ポートフォワード（例：<code>ssh -L 8788:127.0.0.1:8788 host</code>）を使い、外部公開はしないでください。</li>
         </ol>
       </section>
 
@@ -55,8 +55,22 @@
       </section>
 
       <section class="rc-card">
-        <h2>4. バックアップ・データ復元 <span lang="en">/ Backup and restore</span></h2>
-        <p>HOME からのバックアップ・復元機能は<strong>未実装</strong>です。各モジュールのデータディレクトリを、ホスト上で手動でバックアップしてください（例：BASE は README の data ディレクトリ）。</p>
+        <h2>4. パスワード・MFA・復旧キーを失った <span lang="en">/ Password, MFA or recovery key lost</span></h2>
+        <ol>
+          <li>復旧キーをまだ作成していない場合は、管理者がホストで <code>devmoter-recovery key init</code> を実行し、表示された回復用パスフレーズを安全な場所に保存します。鍵は定期的に <code>devmoter-recovery key test</code> で確認します。</li>
+          <li>パスワードを失った場合は <code>devmoter-recovery account reset --user NAME --generate</code> を実行します。MFA も失った場合は <code>--clear-mfa</code> を追加します。この操作には復旧キーの入力が必要です。</li>
+          <li>復旧状態は <code>devmoter-recovery doctor</code> で確認できます。HOME の Security Center にも同じ状態（鍵の有無、バックアップ、復元試験）が表示されます。</li>
+        </ol>
+      </section>
+
+      <section class="rc-card">
+        <h2>5. バックアップ・データ復元 <span lang="en">/ Backup and restore</span></h2>
+        <ol>
+          <li>バックアップには外部コマンド <code>rustic</code>（restic 系）が必要です。未導入なら Security Center と <code>devmoter-recovery doctor</code> は未導入と表示します。</li>
+          <li>初回は <code>devmoter-recovery backup create --repo PATH</code> で対象を確認し、定期化は <code>devmoter-recovery backup schedule --repo PATH --every daily</code> で設定します。出力に従い <code>systemctl --user enable --now devmoter-backup.timer</code> を実行します。</li>
+          <li>復元は本物のデータを上書きしません。確認だけなら <code>devmoter-recovery restore preview --repo PATH</code>、非破壊の復元試験は <code>devmoter-recovery restore test --repo PATH</code> を使います。</li>
+          <li>保護対象・測定容量・最終バックアップ・最終復元試験は Security Center と <code>devmoter-recovery doctor</code> で確認できます。</li>
+        </ol>
       </section>
 
       <footer class="rc-foot">

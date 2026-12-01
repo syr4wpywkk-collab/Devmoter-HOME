@@ -95,6 +95,11 @@ test("passkey payloads round-trip through base64url", async () => {
   assert.ok(hostMatchesRpId("home.devmoter.lan", "devmoter.lan"));
   assert.ok(!hostMatchesRpId("127.0.0.1", "localhost"));
   assert.ok(!hostMatchesRpId("evildevmoter.lan", "devmoter.lan"));
+  const { passkeyOriginAccepted } = await import("../src/services/passkey.ts");
+  assert.ok(passkeyOriginAccepted("http://localhost:8788", "localhost", ["http://localhost:8788", "http://localhost:8790"], true));
+  assert.ok(!passkeyOriginAccepted("http://localhost:9999", "localhost", ["http://localhost:8788"], true), "a matching host is not enough: the exact origin must be configured");
+  assert.ok(!passkeyOriginAccepted("http://127.0.0.1:8788", "localhost", ["http://127.0.0.1:8788"], true), "an IP literal cannot use the localhost RP ID");
+  assert.ok(!passkeyOriginAccepted("https://home.example", "example.com", ["https://home.example"], false), "insecure contexts are refused");
 });
 
 test("permission groups put risky subjects first and the owner last, with delegation depth", () => {
@@ -118,7 +123,7 @@ test("permission history folds the owner bootstrap into one row", () => {
 });
 
 test("recovery methods point to the offline recovery tool and flag what is due", () => {
-  const status = { keysActive: 1, backupEngine: true, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
+  const status = { keysActive: 1, backupEngine: true, backupProtection: null, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
   const steps = recoverySteps(status, "alice");
   assert.deepEqual(steps.map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", false], ["auth.recovery.add", false], ["auth.recovery.resetPassword", false], ["auth.recovery.resetMfa", false]]);
   assert.ok(steps.every((s) => s.command.startsWith("devmoter-recovery ")));

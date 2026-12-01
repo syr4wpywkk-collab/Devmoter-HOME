@@ -346,7 +346,10 @@ main() {
   host="$(setting DEVMOTER_HOME_HOST 127.0.0.1)"
   port="$(setting DEVMOTER_HOME_PORT 8788)"
   if [ "$host" = "::1" ]; then host="[::1]"; fi
-  url="http://$host:$port/"
+  local probe_url="http://$host:$port/"
+  local display_host="$host"
+  if [ "$host" = "127.0.0.1" ] || [ "$host" = "[::1]" ]; then display_host="localhost"; fi
+  url="http://$display_host:$port/"
   local stop_fast=0
   local fast_listen_port
   fast_listen_port="$(setting DEVMOTER_FAST_PORT 8787)"
@@ -385,7 +388,7 @@ main() {
   for _ in $(seq 1 "${DEVMOTER_UP_WAIT_SECONDS:-60}"); do
     sleep 1
     if systemctl --user is-failed --quiet "$UNIT"; then break; fi
-    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${url}api/home/v1/health" 2>/dev/null || true)"
+    code="$(curl -s -o /dev/null --max-time 2 -w '%{http_code}' "${probe_url}api/home/v1/health" 2>/dev/null || true)"
     if [ "$code" = "200" ]; then home_ready=1; break; fi
   done
   if [ "$home_ready" -ne 1 ]; then
@@ -417,10 +420,11 @@ main() {
       echo "$m: 起動を確認できませんでした (HOME は動いています)。ログ: devmoter logs $m" >&2
     fi
   done
-  printf '\n完了: %s で開けます\n' "$url"
+  printf '\n完了: %s で開けます（パスキーは 127.0.0.1 ではなくこの localhost アドレス、または設定した https ドメインで利用できます）\n' "$url"
   if [ -n "$hosts" ]; then echo "Tailscale: https://${hosts%%,*}/ (tailscale serve で 127.0.0.1:$port に転送している場合)"; fi
   if [ "$auth" = "required" ] && [ -z "$("$SECURITY_BIN_DIR/devmoter-security" identity users 2>/dev/null || true)" ]; then
     echo "サインイン用のアカウントがまだありません。作成: devmoter security identity init --user NAME"
+    echo "作成後は HOME にサインインし、Auth Center で MFA とパスキーを設定してください。復旧キー: devmoter recovery key init / バックアップ: devmoter recovery backup create --repo PATH"
   fi
   if [ -n "$backup" ]; then echo "退避した変更: git switch $backup で戻せます"; fi
 }
