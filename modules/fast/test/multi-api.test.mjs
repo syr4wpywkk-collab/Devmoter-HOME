@@ -541,3 +541,57 @@ test("#97: runMultiApiChat recovers cleanly after empty, failed, and timed-out r
   assert.equal(calls, 2);
   assert.equal(recovered.message.content, "recovered");
 });
+
+test("#118: chat timeout, mid-stream disconnect, and abort do not retry or hang", async () => {
+  const provider = {
+    id: "p1",
+    presetId: "openai",
+    name: "OpenAI",
+    baseUrl: "https://api.example.com/v1",
+    apiKey: "sk-test",
+    models: ["gpt-test"],
+    ready: true
+  };
+  const payload = { providerId: "p1", model: "gpt-test", messages: [{ role: "user", content: "hello" }] };
+
+  // 1. Timeout error does not retry
+  let calls = 0;
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }),
+    error => error.name === "TimeoutError"
+  );
+  assert.equal(calls, 1);
+
+  // 2. Mid-stream disconnect fails cleanly without retry
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"choices":[{"message":'));
+          controller.error(new Error("socket hang up"));
+        }
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    }),
+    /unsupported OpenAI-compatible response shape/
+  );
+  assert.equal(calls, 1);
+
+  // 3. Pre-aborted signal never calls fetch
+  calls = 0;
+  const controller = new AbortController();
+  controller.abort(new DOMException("Aborted", "AbortError"));
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      throw new Error("should not be called");
+    }, { signal: controller.signal }),
+    error => error.name === "AbortError"
+  );
+  assert.equal(calls, 0);
+});
