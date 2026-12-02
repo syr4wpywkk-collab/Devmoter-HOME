@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, readFile, rm, stat, utimes, writeFile } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm, stat, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -49,6 +49,21 @@ test("explicit delete removes image bytes even when metadata is missing or corru
     });
   }
 });
+
+test("attachment reads reject metadata symlinks without touching the target file", async () => withTempDir(async directory => {
+  const store = createMultiApiAttachmentStore({ directory });
+  const saved = await store.save({ name: "photo.png", mime: "image/png", buffer: PNG });
+  const metadataPath = join(directory, `${saved.id}.json`);
+  const operatorMetadata = join(directory, "operator-metadata.json");
+  const originalMetadata = await readFile(metadataPath, "utf8");
+  await rm(metadataPath);
+  await writeFile(operatorMetadata, originalMetadata, { mode: 0o600 });
+  await symlink(operatorMetadata, metadataPath);
+
+  await assert.rejects(() => store.read(saved.id), /ELOOP|symlink|symbolic/i);
+  assert.equal(await readFile(operatorMetadata, "utf8"), originalMetadata);
+  assert.deepEqual((await readdir(directory)).sort(), ["operator-metadata.json"]);
+}));
 
 test("cleanup keeps fresh valid attachments and removes expired payloads completely", async () => withTempDir(async directory => {
   const store = createMultiApiAttachmentStore({ directory, maxAgeMs: 60_000 });
@@ -126,7 +141,8 @@ test("cleanup does not delete a fresh incomplete upload still inside its commit 
 
 test("server repeats attachment cleanup without pinning the process open", async () => {
   const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
-  assert.match(source, /setInterval\(cleanupMultiApiAttachments, 60 \* 60 \* 1000\)/);
-  assert.match(source, /multiApiAttachmentCleanupTimer\.unref\(\)/);
-  assert.match(source, /clearInterval\(multiApiAttachmentCleanupTimer\)/);
+  assert.match(source, /MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS\s*=\s*15\s*\*\s*60\s*\*\s*1000/);
+  assert.match(source, /setInterval\(\(\) => \{\s*void cleanupMultiApiAttachmentsQuietly\(\);\s*\}, MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS\)/);
+  assert.match(source, /multiApiAttachmentSweepTimer\.unref\?\.\(\)/);
+  assert.match(source, /clearInterval\(multiApiAttachmentSweepTimer\)/);
 });

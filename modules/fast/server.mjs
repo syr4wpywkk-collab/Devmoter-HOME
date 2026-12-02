@@ -38,8 +38,8 @@ import { createMobileLoginHandler, configuredMobileOrigin } from "./server/mobil
 import { createAuthAudit } from "./server/auth-audit.mjs";
 import { createHostAdapter } from "./server/host/adapters.mjs";
 import { createAutomationApi, AUTOMATION_API_VERSION } from "./server/automation-api.mjs";
-import { createUploadRegistry, UPLOAD_TTL_MS } from "./server/upload-registry.mjs";
-import { cleanupExpiredUploads } from "./server/upload-cleanup.mjs";
+import { createUploadRegistry, UPLOAD_REGISTRY_MAX_ENTRIES, UPLOAD_REGISTRY_TTL_MS } from "./server/upload-registry.mjs";
+import { BACKEND_UPLOAD_MAX_TOTAL_BYTES, sweepBackendUploadDirectory } from "./server/upload-lifecycle.mjs";
 import { ControlPlane } from "./server/control-plane.mjs";
 import { createWorkspaceControl, handleWorkspaceControlRequest } from "./server/workspace-control.mjs";
 import { createHomeIntegrationAuth, createHomeSummaryService } from "./server/home-integration.mjs";
@@ -206,14 +206,28 @@ const operationRegistry = createOperationRegistry({
 });
 const multiApiVaultMigrations = new Set();
 const uploadRegistry = createUploadRegistry();
-function cleanupExpiredUploadFiles() {
-  void cleanupExpiredUploads(UPLOAD_DIR, { ttlMs: UPLOAD_TTL_MS }).catch(error => {
-    console.warn("upload cleanup failed", redactLog(errorMessage(error)));
-  });
+const BACKEND_UPLOAD_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+let backendUploadSweepChain = Promise.resolve();
+async function sweepBackendUploadsQuietly() {
+  try {
+    await sweepBackendUploadDirectory(UPLOAD_DIR, {
+      ttlMs: UPLOAD_REGISTRY_TTL_MS,
+      maxEntries: UPLOAD_REGISTRY_MAX_ENTRIES,
+      maxTotalBytes: BACKEND_UPLOAD_MAX_TOTAL_BYTES
+    });
+  } catch (error) {
+    console.warn("backend upload cleanup failed", redactLog(errorMessage(error)));
+  }
 }
-cleanupExpiredUploadFiles();
-const uploadCleanupTimer = setInterval(cleanupExpiredUploadFiles, 10 * 60 * 1000);
-uploadCleanupTimer.unref();
+function queueBackendUploadSweep() {
+  backendUploadSweepChain = backendUploadSweepChain.then(sweepBackendUploadsQuietly);
+  return backendUploadSweepChain;
+}
+void queueBackendUploadSweep();
+const backendUploadSweepTimer = setInterval(() => {
+  void queueBackendUploadSweep();
+}, BACKEND_UPLOAD_SWEEP_INTERVAL_MS);
+backendUploadSweepTimer.unref?.();
 const openCodeSessionModes = createSessionModeMap();
 const codex = new CodexBridge({
   bin: process.env.CODEX_BIN || "codex",
@@ -259,14 +273,17 @@ const multiApiStore = createMultiApiStore({ filePath: MULTI_API_FILE, env: proce
 const qwenRuns = createQwenRunRegistry();
 const secretStore = createSecretStore({ filePath: SECRET_VAULT_FILE });
 const multiApiAttachments = createMultiApiAttachmentStore({ directory: MULTI_API_IMAGE_DIR });
-function cleanupMultiApiAttachments() {
-  void multiApiAttachments.cleanup().catch(error => {
+const MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+function cleanupMultiApiAttachmentsQuietly() {
+  return multiApiAttachments.cleanup().catch(error => {
     console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
   });
 }
-cleanupMultiApiAttachments();
-const multiApiAttachmentCleanupTimer = setInterval(cleanupMultiApiAttachments, 60 * 60 * 1000);
-multiApiAttachmentCleanupTimer.unref();
+void cleanupMultiApiAttachmentsQuietly();
+const multiApiAttachmentSweepTimer = setInterval(() => {
+  void cleanupMultiApiAttachmentsQuietly();
+}, MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS);
+multiApiAttachmentSweepTimer.unref?.();
 const passkeys = new PasskeyAuth({
   configDir: PROJECT_CONFIG_DIR, publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionResolver: req => externalAuth.session(req),
@@ -2891,6 +2908,8 @@ async function codexRpc(req, res, delegatedPayload = null) {
 }
 
 async function codexUpload(req, res) {
+  let uploadPath = "";
+  let uploadId = "";
   try {
     const payload = await readJson(req, 24 * 1024 * 1024);
     const name = String(payload?.name || "attachment");
@@ -2902,21 +2921,25 @@ async function codexUpload(req, res) {
     await mkdir(UPLOAD_DIR, { recursive: true, mode: 0o700 });
     await chmod(UPLOAD_DIR, 0o700).catch(() => {});
     const { path } = createUploadPath(UPLOAD_DIR, name);
-    const temporaryPath = `${path}.${randomUUID()}.tmp`;
+    uploadPath = path;
+    const temporaryPath = join(UPLOAD_DIR, `.devmoter-upload-${randomUUID()}.tmp`);
     try {
-      await writeFile(temporaryPath, buffer, { mode: 0o600 });
+      await writeFileNoFollow(temporaryPath, buffer, { mode: 0o600 });
       await rename(temporaryPath, path);
     } catch (error) {
       await rm(temporaryPath, { force: true }).catch(() => {});
+      await rm(path, { force: true }).catch(() => {});
       throw error;
     }
 
-    const uploadId = uploadRegistry.add({
+    uploadId = uploadRegistry.add({
       path,
       name,
       type: mime,
       size: buffer.length
     });
+
+    await queueBackendUploadSweep();
 
     json(res, 200, {
       ok: true,
@@ -2926,7 +2949,28 @@ async function codexUpload(req, res) {
       size: buffer.length
     });
   } catch (error) {
+    if (uploadId) uploadRegistry.remove(uploadId);
+    if (uploadPath) await rm(uploadPath, { force: true }).catch(() => {});
     json(res, 400, {
+      error: errorMessage(error)
+    });
+  }
+}
+
+async function codexUploadDelete(uploadId, res) {
+  try {
+    const entry = uploadRegistry.get(uploadId);
+    const root = resolve(UPLOAD_DIR);
+    const target = resolve(entry.path);
+    const inside = relative(root, target);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
+      throw new Error("Registered upload path is invalid");
+    }
+    await rm(target, { force: true });
+    uploadRegistry.remove(uploadId);
+    json(res, 200, { ok: true });
+  } catch (error) {
+    json(res, Number(error?.status || 400), {
       error: errorMessage(error)
     });
   }
@@ -4792,6 +4836,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const codexUploadMatch = url.pathname.match(/^\/api\/codex\/upload\/([^/]+)$/);
+    if (req.method === "DELETE" && codexUploadMatch) {
+      if (!claimOperation(req, res, `${req.method}:${url.pathname}`)) return;
+      await codexUploadDelete(codexUploadMatch[1], res);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/codex/events") {
       await codexEvents(req, res);
       return;
@@ -4864,8 +4915,8 @@ const terminalSockets = installTerminalWebSocketEndpoint(server, terminal, {
 });
 
 server.on("close", () => {
-  clearInterval(multiApiAttachmentCleanupTimer);
-  clearInterval(uploadCleanupTimer);
+  clearInterval(multiApiAttachmentSweepTimer);
+  clearInterval(backendUploadSweepTimer);
   controlPlane.stop();
   terminal.shutdown();
   void agentRunService.dispose();

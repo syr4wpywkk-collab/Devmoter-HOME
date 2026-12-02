@@ -20,6 +20,7 @@ import { enforceTranscriptLimit } from "./bounded-transcript";
 import { renderChatMarkdown } from "./chat-markdown.mjs";
 import { chatHistoryTriggerMarkup } from "./chat-history-trigger.mjs";
 import { createChatDraftBinding } from "./chat-draft.mjs";
+import { discardBackendUpload } from "./backend-uploads.mjs";
 import { createHistoryRetryNotice, latestAssistantText } from "./chat-transcript-actions.mjs";
 import "./opencode-chat.css";
 import {
@@ -2427,6 +2428,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
       remove.textContent = "×";
       remove.addEventListener("click", () => {
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
+        if (attachment.uploadId) discardBackendUpload(attachment.uploadId);
         renderAttachments();
       });
       chip.append(name, remove);
