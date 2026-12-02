@@ -359,6 +359,24 @@ button { font: inherit; color: inherit; }
   .dm-entity-list li { display: grid; justify-content: start; }
 }
 
+/* 5-type compact permission picker (#343) */
+.dm-perm__pickers { display: grid; gap: 12px; }
+.dm-picker { display: flex; flex-wrap: wrap; gap: 6px; }
+.dm-picker__chip {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--surface-2, transparent);
+  color: var(--text-1);
+  border-radius: 999px;
+  padding: 4px 10px;
+  font-size: 13px;
+  cursor: pointer;
+}
+.dm-picker__chip.is-selected {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: #fff;
+}
 /* Persistent, touch-friendly launcher; wrapping avoids mobile horizontal overflow. */
 .dm-module-switcher { display: grid; gap: 8px; min-width: 0; }
 .dm-module-switcher__label { font-weight: 600; }
@@ -366,3 +384,4 @@ button { font: inherit; color: inherit; }
 .dm-module-switcher__links .dm-button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .dm-module-switcher__links [aria-current="page"] { border-color: var(--accent); }
 .dm-module-switcher__hint { margin: 0; }
+>>>>>>> main-current

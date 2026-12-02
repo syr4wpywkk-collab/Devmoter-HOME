@@ -13,7 +13,7 @@ import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { ModulePage } from "./pages/ModulePage.tsx";
-import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { ActivityPage, HelpPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import type { Command } from "./features/command-palette/commands.ts";
 import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
@@ -91,10 +91,9 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} modules={modules} reports={overview.data?.modules} connection={overview.connection} />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
   else if (route === "settings") {
-    const security = overview.data?.security;
-    const recovery = security?.agent === "connected" ? (security.report?.recovery ?? null) : null;
-    page = <SettingsPage preferences={preferences} update={update} auth={auth} recovery={recovery} onAuthChanged={onAuthChanged} />;
+    page = <SettingsPage preferences={preferences} update={update} auth={auth} onAuthChanged={onAuthChanged} />;
   }
+  else if (route === "help") page = <HelpPage />;
   else page = <HomePage overview={overview} modules={modules} />;
 
   return (

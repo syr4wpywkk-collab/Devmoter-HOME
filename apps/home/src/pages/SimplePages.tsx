@@ -128,13 +128,13 @@ export function ActivityPage({ overview, modules }: { overview: OverviewState; m
 export function SecurityPage({ overview, modules, auth }: { overview: OverviewState; modules: readonly ModuleDefinition[]; auth: HomeAuthStatus | null }) {
   return (
     <>
-      <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} />
+      <SecurityCenter data={overview.data} module={modules.find((m) => m.nav === "security")} user={auth?.session?.user} />
       {auth?.session ? <DetectionCenter /> : null}
     </>
   );
 }
 
-export function SettingsPage({ preferences, update, auth, recovery, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; recovery: SecurityRecoveryStatus | null; onAuthChanged: () => void }) {
+export function SettingsPage({ preferences, update, auth, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; onAuthChanged: () => void }) {
   const { t } = useI18n();
   const themes: ThemePreference[] = ["system", "light", "dark"];
   return (
@@ -172,7 +172,7 @@ export function SettingsPage({ preferences, update, auth, recovery, onAuthChange
         </fieldset>
         <p className="dm-muted">{t("settings.storageNote")}</p>
       </div>
-      {auth ? <AuthCenter status={auth} recovery={recovery} onChanged={onAuthChanged} /> : null}
+      {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
       {auth?.session ? <PermissionCenter /> : null}
       {auth?.session ? <VaultCenter /> : null}
       <div className="dm-card">
@@ -187,18 +187,57 @@ export function SettingsPage({ preferences, update, auth, recovery, onAuthChange
           <dt>{t("settings.backup.restoreTest")}</dt><dd>{t("settings.backup.restoreTestValue")}</dd>
         </dl>
       </div>
+    </section>
+  );
+}
+
+export function HelpPage() {
+  const { t } = useI18n();
+  const [query, setQuery] = useState("");
+  const q = query.trim().toLowerCase();
+  const shortcuts = [
+    { keys: ["Ctrl", "/", "⌘", "+", "K"], label: t("shortcut.palette"), search: `ctrl cmd k ${t("shortcut.palette")}` },
+    { keys: ["/"], label: t("shortcut.search"), search: `/ ${t("shortcut.search")}` },
+    { keys: ["Ctrl", "/", "⌘", "+", "B"], label: t("shortcut.sidebar"), search: `ctrl cmd b ${t("shortcut.sidebar")}` }
+  ];
+  const privacyMatches = !q || `${t("settings.privacy")} ${t("settings.privacyBody")}`.toLowerCase().includes(q);
+  const matchingShortcuts = q ? shortcuts.filter((s) => s.search.toLowerCase().includes(q) || t("settings.shortcuts").toLowerCase().includes(q)) : shortcuts;
+  const hasResults = privacyMatches || matchingShortcuts.length > 0;
+
+  return (
+    <section className="dm-section" aria-labelledby="help-title">
+      <h1 id="help-title">{t("help.title")}</h1>
       <div className="dm-card">
-        <h2>{t("settings.privacy")}</h2>
-        <p>{t("settings.privacyBody")}</p>
+        <input
+          type="search"
+          className="dm-input"
+          value={query}
+          onChange={(e) => setQuery(e.target.value)}
+          placeholder={t("help.searchPlaceholder")}
+          aria-label={t("help.searchPlaceholder")}
+        />
       </div>
-      <div className="dm-card">
-        <h2>{t("settings.shortcuts")}</h2>
-        <dl className="dm-facts">
-          <dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>K</kbd></dt><dd>{t("shortcut.palette")}</dd>
-          <dt><kbd>/</kbd></dt><dd>{t("shortcut.search")}</dd>
-          <dt><kbd>Ctrl</kbd> / <kbd>⌘</kbd> + <kbd>B</kbd></dt><dd>{t("shortcut.sidebar")}</dd>
-        </dl>
-      </div>
+      {!hasResults ? <p className="dm-muted">{t("help.noResults")}</p> : null}
+      {privacyMatches ? (
+        <div className="dm-card">
+          <h2>{t("settings.privacy")}</h2>
+          <p>{t("settings.privacyBody")}</p>
+        </div>
+      ) : null}
+      {matchingShortcuts.length > 0 ? (
+        <div className="dm-card">
+          <h2>{t("settings.shortcuts")}</h2>
+          <dl className="dm-facts">
+            {matchingShortcuts.map((s) => (
+              <div key={s.label} className="dm-facts__row">
+                <dt>{s.keys.map((k, idx) => (k === "/" || k === "+" ? ` ${k} ` : <kbd key={`${k}-${idx}`}>{k}</kbd>))}</dt>
+                <dd>{s.label}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
+
     </section>
   );
 }
