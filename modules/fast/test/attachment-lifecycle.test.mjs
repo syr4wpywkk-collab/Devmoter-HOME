@@ -1,12 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, symlink, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import { createMultiApiAttachmentStore } from "../server/multi-api-attachments.mjs";
 import { writeFileNoFollow } from "../server/safe-file.mjs";
 import {
+  BACKEND_UPLOAD_TEMP_GRACE_MS,
   BACKEND_UPLOAD_TTL_MS,
   parseBackendUploadName,
   sweepBackendUploadDirectory
@@ -117,6 +118,35 @@ test("backend upload sweep removes expired files and leaves unknown files untouc
     const result = await sweepBackendUploadDirectory(directory, { now: () => now });
     assert.equal(result.remaining, 1);
     assert.deepEqual((await readdir(directory)).sort(), [freshName, "operator-file.txt"].sort());
+  });
+});
+
+test("backend upload sweep reclaims stale atomic temp files without following symlinks", async () => {
+  await temporaryDirectory("devmoter-backend-upload-temp-", async directory => {
+    const now = 1_800_000_000_000;
+    const staleName = `.devmoter-upload-${VALID_ID}.tmp`;
+    const freshName = ".devmoter-upload-22222222-2222-4222-8222-222222222222.tmp";
+    const symlinkName = ".devmoter-upload-33333333-3333-4333-8333-333333333333.tmp";
+    const unknownName = ".devmoter-upload-not-a-uuid.tmp";
+    const targetName = "operator-file.txt";
+    const stalePath = join(directory, staleName);
+    const freshPath = join(directory, freshName);
+    const targetPath = join(directory, targetName);
+
+    await writeFile(stalePath, "stale");
+    await writeFile(freshPath, "fresh");
+    await writeFile(targetPath, "keep");
+    await writeFile(join(directory, unknownName), "keep");
+    await symlink(targetPath, join(directory, symlinkName));
+    const staleTime = new Date(now - BACKEND_UPLOAD_TEMP_GRACE_MS - 1);
+    const freshTime = new Date(now - BACKEND_UPLOAD_TEMP_GRACE_MS + 1);
+    await utimes(stalePath, staleTime, staleTime);
+    await utimes(freshPath, freshTime, freshTime);
+
+    const result = await sweepBackendUploadDirectory(directory, { now: () => now });
+    assert.equal(result.removed, 2);
+    assert.deepEqual((await readdir(directory)).sort(), [freshName, targetName, unknownName].sort());
+    assert.equal(await readFile(targetPath, "utf8"), "keep");
   });
 });
 

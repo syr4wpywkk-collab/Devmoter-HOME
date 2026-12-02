@@ -4,9 +4,11 @@ import { join } from "node:path";
 export const BACKEND_UPLOAD_TTL_MS = 60 * 60 * 1000;
 export const BACKEND_UPLOAD_MAX_ENTRIES = 500;
 export const BACKEND_UPLOAD_MAX_TOTAL_BYTES = 512 * 1024 * 1024;
+export const BACKEND_UPLOAD_TEMP_GRACE_MS = 10 * 60 * 1000;
 
 const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
 const UPLOAD_NAME_PATTERN = new RegExp(`^(\\d+)-(${UUID_PATTERN})-([a-zA-Z0-9_-][a-zA-Z0-9._-]{0,119})$`, "i");
+const UPLOAD_TEMP_NAME_PATTERN = new RegExp(`^\\.devmoter-upload-(${UUID_PATTERN})\\.tmp$`, "i");
 
 function assertPositiveInteger(value, name) {
   if (!Number.isSafeInteger(value) || value <= 0) throw new Error(`Invalid upload ${name}`);
@@ -51,8 +53,9 @@ export async function sweepBackendUploadDirectory(directory, {
 
   for (const entry of entries) {
     if (!entry.isFile() && !entry.isSymbolicLink()) continue;
-    const parsed = parseBackendUploadName(entry.name);
-    if (!parsed) {
+    const isTemporary = UPLOAD_TEMP_NAME_PATTERN.test(entry.name);
+    const parsed = isTemporary ? null : parseBackendUploadName(entry.name);
+    if (!isTemporary && !parsed) {
       ignored += 1;
       continue;
     }
@@ -68,6 +71,11 @@ export async function sweepBackendUploadDirectory(directory, {
 
     if (!info.isFile()) {
       await removeUpload(path);
+      continue;
+    }
+
+    if (isTemporary) {
+      if (now() - info.mtimeMs > BACKEND_UPLOAD_TEMP_GRACE_MS) await removeUpload(path);
       continue;
     }
 

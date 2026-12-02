@@ -6,8 +6,8 @@
  *   --dm-viewport-offset-top  how far iOS panned the visual viewport down
  *   --dm-keyboard-inset       layout-viewport space hidden below the visual viewport
  * and, when a form field gains focus, scrolls it into view once the keyboard
- * has settled. Keyboard follow is never animated; the focus scroll is smooth
- * only when the user has not asked for reduced motion.
+ * has settled. Keyboard-driven correction is never animated; the initial focus
+ * scroll is smooth only when the user has not asked for reduced motion.
  */
 
 /** Pure: how much of the layout viewport is covered below the visible area. */
@@ -53,10 +53,10 @@ export function startViewportSync(win = globalThis.window) {
   const vv = win.visualViewport;
   let focused = null;
 
-  const revealFocused = () => {
+  const revealFocused = behavior => {
     if (!focused || !focused.isConnected || doc.activeElement !== focused) return;
     const reduce = win.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches;
-    focused.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: reduce ? "auto" : "smooth" });
+    focused.scrollIntoView?.({ block: "nearest", inline: "nearest", behavior: behavior ?? (reduce ? "auto" : "smooth") });
   };
   const sync = () => {
     const metrics = viewportMetrics(win);
@@ -65,12 +65,12 @@ export function startViewportSync(win = globalThis.window) {
     rootStyle.setProperty("--dm-viewport-offset-top", `${metrics.offsetTop}px`);
     rootStyle.setProperty("--dm-keyboard-inset", `${metrics.keyboardInset}px`);
   };
-  const onResize = () => { sync(); revealFocused(); };
+  const onResize = () => { sync(); revealFocused("auto"); };
   const onFocusIn = event => {
     focused = isTextField(event.target) ? event.target : null;
     // The keyboard may already be open (field to field); otherwise the
     // visualViewport resize that follows reveals the field again.
-    if (focused) win.requestAnimationFrame?.(revealFocused);
+    if (focused) win.requestAnimationFrame?.(() => revealFocused());
   };
   const onFocusOut = () => { focused = null; };
 

@@ -99,7 +99,7 @@ Command shape:
 ```sh
 node packages/integration-qa/src/cli.ts probe \
   --module fast=http://127.0.0.1:8787 \
-  --module base=http://127.0.0.1:8791 \
+  --module base=http://127.0.0.1:8796 \
   --service-token-file /path/to/service-token \
   --require-live
 ```
@@ -171,10 +171,13 @@ regression net, not a complete secret scanner.
 
 ### 6. Architecture compatibility
 
-The new integration QA workflow runs the HOME/contract/QA regression suite on
-both `ubuntu-24.04` and `ubuntu-24.04-arm`. This covers TypeScript integration
-code but does not prove Rust engine portability, native npm binaries, Docker
-images, WASM output, Playwright browsers or PostgreSQL/DuckDB/Valkey builds.
+The prepared integration QA workflow template in
+`docs/qa/integration-ci-workflow.yml` runs the HOME/contract/QA regression suite
+on both `ubuntu-24.04` and `ubuntu-24.04-arm` once a maintainer installs it as
+`.github/workflows/integration-qa.yml`. Until then it is configuration evidence
+only, not executed CI evidence. The workflow covers TypeScript integration code
+but does not prove Rust engine portability, native npm binaries, Docker images,
+WASM output, Playwright browsers or PostgreSQL/DuckDB/Valkey builds.
 
 Existing Security Agent CI covers Rust on x86_64 and ARM64. Module-specific
 heavy verification remains owner-owned and must be reported before final merge.

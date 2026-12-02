@@ -1,4 +1,4 @@
-import { chmod, lstat, mkdir, readFile, readdir, rename, rm } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readHandle, withOpenFile, writeFileNoFollow } from "./safe-file.mjs";
@@ -17,6 +17,7 @@ export const API_ATTACHMENT_MAX_TOTAL_BYTES = 256 * 1024 * 1024;
 export const API_ATTACHMENT_ORPHAN_GRACE_MS = 5 * 60 * 1000;
 
 const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+
 
 function safeDisplayName(value) {
   return String(value || "image")
@@ -121,6 +122,13 @@ export function createMultiApiAttachmentStore({
     }
     return record;
   }
+  async function readMetadata(path) {
+    const text = await withOpenFile(path, { noFollow: true }, async (handle, info) => {
+      if (!info.isFile() || info.size > 4096) throw new Error("Invalid attachment metadata");
+      return readHandle(handle, 4096, "utf8");
+    });
+    return JSON.parse(text);
+  }
 
   function expired(record) {
     return now() - Number(record.createdAt) > maxAgeMs;
@@ -196,7 +204,7 @@ export function createMultiApiAttachmentStore({
       let record = null;
       let valid = true;
       try {
-        record = validateRecord(JSON.parse(await readFile(metadata.path, "utf8")), id);
+        record = validateRecord(await readMetadata(metadata.path), id);
       } catch {
         valid = false;
       }
@@ -286,7 +294,7 @@ export function createMultiApiAttachmentStore({
     const metadataPath = join(directory, `${id}.json`);
     let record;
     try {
-      record = validateRecord(JSON.parse(await readFile(metadataPath, "utf8")), id);
+      record = validateRecord(await readMetadata(metadataPath), id);
     } catch (error) {
       if (error?.code !== "ENOENT") await remove(id).catch(() => {});
       throw error instanceof Error ? error : new Error("Invalid attachment metadata");

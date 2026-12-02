@@ -13,6 +13,7 @@ import {
   cellRef,
   sortedCellRefs,
 } from "./xlsx-engine.mjs";
+import { assertOoxmlWithinLimits } from "./canonical-ooxml.mjs";
 
 export const XLSX_LIMITS = Object.freeze({
   sheets: 64,
@@ -38,7 +39,9 @@ const CONTROL = /[\u0000-\u0008\u000e-\u001d\u001f]/;
 export async function parseWorkbook(bytes) {
   let workbook;
   try {
-    workbook = await readWorkbook(new Uint8Array(bytes));
+    const data = new Uint8Array(bytes);
+    await assertOoxmlWithinLimits(data);
+    workbook = await readWorkbook(data);
   } catch {
     throw fail("XLSXファイルを読み込めません。");
   }
@@ -98,7 +101,7 @@ function sheetSize(dimension) {
 export function projectWorkbook(workbook, computed) {
   return {
     sheets: workbook.sheets.map((sheet) => {
-      const values = computed?.sheets.get(sheet.name);
+      const values = computed?.sheets?.get(sheet.name);
       return {
         name: sheet.name,
         ref: sheet.dimension,
@@ -132,6 +135,8 @@ export const XLSX_WARNINGS = Object.freeze([
 // Shown instead of the first warning when the calc engine could not run.
 export const XLSX_STALE_WARNING =
   "計算エンジンを利用できないため、保存されたキャッシュ値を表示しています。";
+export const XLSX_PARTIAL_WARNING =
+  "一部のセルは計算できないため、そのセルだけ保存されたキャッシュ値を表示しています。";
 
 /** Split "Sheet!A1" (or 'Quoted Sheet'!A1) into { sheet, ref }. */
 export function parseCellAddress(address) {

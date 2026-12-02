@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 export const UPLOAD_REGISTRY_TTL_MS = 60 * 60 * 1000;
+export const UPLOAD_TTL_MS = UPLOAD_REGISTRY_TTL_MS;
 export const UPLOAD_REGISTRY_MAX_ENTRIES = 500;
 
 export function createUploadRegistry({ ttlMs = UPLOAD_REGISTRY_TTL_MS, maxEntries = UPLOAD_REGISTRY_MAX_ENTRIES } = {}) {

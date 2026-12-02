@@ -61,6 +61,38 @@ test("an unusable agent denies everything except reads", async t => {
   }
 });
 
+test("ping verifies service-token authorization and treats a well-formed deny as an available agent", async t => {
+  let status = 200;
+  let seen;
+  const { url, server } = await agent((request, response) => {
+    seen = request;
+    response.writeHead(status);
+    response.end(JSON.stringify({ allowed: status === 200, reason: status === 200 ? "ok" : "denied" }));
+  });
+  t.after(() => server.close());
+  const gate = createDefenseGate({ url, token: TOKEN });
+  assert.deepEqual(await gate.ping(), { available: true });
+  assert.equal(seen.headers.authorization, `Bearer ${TOKEN}`);
+  const query = new URL(seen.url, "http://x").searchParams;
+  assert.deepEqual([query.get("principal"), query.get("op")], [FAST_AGENT_PRINCIPAL, "read"]);
+  status = 403;
+  assert.deepEqual(await gate.ping(), { available: true });
+  status = 401;
+  assert.deepEqual(await gate.ping(), { available: false, reason: "service token rejected" });
+});
+
+test("ping reports missing tokens, malformed answers and unreachable agents as unavailable", async t => {
+  const malformed = await agent((_request, response) => {
+    response.writeHead(200);
+    response.end("not json");
+  });
+  t.after(() => malformed.server.close());
+  assert.deepEqual(await createDefenseGate({ url: malformed.url, token: "" }).ping(), { available: false, reason: "no token" });
+  assert.equal((await createDefenseGate({ url: malformed.url, token: TOKEN }).ping()).available, false);
+  assert.deepEqual(await createDefenseGate({ url: "http://127.0.0.1:1", token: TOKEN }).ping(), { available: false, reason: "unreachable" });
+  assert.deepEqual(await createDefenseGate({ url: "http://example.com", token: TOKEN }).ping(), { available: false, reason: "the agent url must be loopback http" });
+});
+
 test("forward base sends provider requests through the Secret Broker with the service token", () => {
   const gate = createDefenseGate({ url: "http://127.0.0.1:8795", token: TOKEN });
   assert.deepEqual(gate.forwardBase("lease_abc1", "https://api.openai.com/v1"), {

@@ -1,0 +1,39 @@
+# Template for .github/workflows/integration-qa.yml.
+# This file is documentation only until a repository maintainer copies it into
+# .github/workflows/ with a token allowed to change GitHub Actions workflows.
+name: integration-qa
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: integration-qa-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  home-contract-qa:
+    name: HOME/contract/QA (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, ubuntu-24.04-arm]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Architecture inventory
+        run: node -e 'console.log(`${process.platform}/${process.arch}`); if (!["x64", "arm64"].includes(process.arch)) process.exit(1)'
+      - name: HOME typecheck, tests and build
+        run: npm run check
+      - name: Strict integration manifest audit
+        run: node packages/integration-qa/src/cli.ts audit --root . --require-manifests

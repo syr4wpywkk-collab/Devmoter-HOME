@@ -64,9 +64,11 @@ function parseVerification(v: unknown): SandboxVerification | null | undefined {
   const backend = oneOf(SANDBOX_BACKENDS, v.backend);
   const checkedAt = iso(v.checked_at);
   const checks = v.checks.map(parseCheck);
-  if (!backend || !checkedAt || typeof v.passed !== "boolean" || checks.some((c) => c === null)) return undefined;
+  const arch = optText(v.arch, 32);
+  const os = optText(v.os, 32);
+  if (!backend || !checkedAt || typeof v.passed !== "boolean" || checks.some((c) => c === null) || arch === undefined || os === undefined) return undefined;
   // A self-test with no checks proves nothing.
-  return { checkedAt, backend, passed: v.passed && checks.length > 0, checks: checks as SandboxCheck[] };
+  return { checkedAt, backend, passed: v.passed && checks.length > 0, checks: checks as SandboxCheck[], arch, os };
 }
 
 function parseRun(v: unknown): SandboxRun | null {

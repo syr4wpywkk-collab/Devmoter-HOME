@@ -198,6 +198,7 @@ test('module least-privilege profiles separate service, embedded and trust-ancho
   assert.equal(moduleDefenseOpAllowed('home', 'read', { integration: true }), true);
   assert.equal(moduleDefenseOpAllowed('home', 'mutation', { integration: true }), false);
   assert.equal(moduleAllowsBrokerLease('fast'), true);
+  assert.equal(moduleAllowsBrokerLease('wrapper'), true);
   assert.equal(moduleAllowsSignInDelegation('fast'), true);
   assert.equal(moduleDefenseOpAllowed('base', 'mutation'), true);
   assert.equal(moduleDefenseOpAllowed('base', 'tool_execution'), false);

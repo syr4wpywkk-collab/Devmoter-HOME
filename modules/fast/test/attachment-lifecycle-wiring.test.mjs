@@ -7,10 +7,14 @@ test("server wires backend upload failure cleanup, explicit discard, and bounded
 
   assert.match(source, /sweepBackendUploadDirectory\(UPLOAD_DIR/);
   assert.match(source, /setInterval\(\(\) => \{\s*void queueBackendUploadSweep\(\);\s*\}, BACKEND_UPLOAD_SWEEP_INTERVAL_MS\)/);
-  assert.match(source, /await writeFileNoFollow\(path, buffer, \{ mode: 0o600 \}\)/);
+  assert.match(source, /const temporaryPath = join\(UPLOAD_DIR, `\.devmoter-upload-\$\{randomUUID\(\)\}\.tmp`\)/);
+  assert.match(source, /await writeFileNoFollow\(temporaryPath, buffer, \{ mode: 0o600 \}\)/);
+  assert.match(source, /await rename\(temporaryPath, path\)/);
+  assert.match(source, /await rm\(temporaryPath, \{ force: true \}\)/);
   assert.match(source, /await queueBackendUploadSweep\(\)/);
   assert.match(source, /if \(uploadId\) uploadRegistry\.remove\(uploadId\)/);
   assert.match(source, /if \(uploadPath\) await rm\(uploadPath, \{ force: true \}\)/);
+  assert.match(source, /clearInterval\(backendUploadSweepTimer\)/);
   assert.match(source, /req\.method === "DELETE" && codexUploadMatch/);
   assert.match(source, /await codexUploadDelete\(codexUploadMatch\[1\], res\)/);
 });

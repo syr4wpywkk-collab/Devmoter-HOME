@@ -1,6 +1,7 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./home.css";
 import { APP_REGISTRY, type AppId, type AppDefinition } from "./app-registry";
-import { mountHomeBackendShortcuts, type ChatBackend } from "./react/home-backend-shortcuts";
+import type { ChatBackend } from "./react/home-backend-shortcuts";
 import { formatDateTime, t, tApp } from "./i18n";
 
 function escapeHtml(value: unknown) {
@@ -121,7 +122,7 @@ function searchShortcutLabel(): string {
 }
 
 export function mountHomeSurface(target: HTMLElement, options: HomeOptions) {
-  // Keep the pre-existing isolated React quick-switch owner and tear down
+  // Keep the lazily loaded isolated quick-switch owner and tear down
   // global listeners if the vanilla home is ever re-mounted.
   pilotDisposers.get(target)?.();
   pilotDisposers.delete(target);
@@ -485,13 +486,25 @@ export function mountHomeSurface(target: HTMLElement, options: HomeOptions) {
   if (options.onSwitchBackend) {
     const pilotHost = target.querySelector<HTMLElement>("[data-home-react-pilot]");
     if (pilotHost) {
-      pilotDisposers.set(target, mountHomeBackendShortcuts(pilotHost, backend => {
+      let disposePilot: (() => void) | undefined;
+      let cancelled = false;
+      pilotDisposers.set(target, () => {
+        cancelled = true;
+        disposePilot?.();
+      });
+      const selectBackend = (backend: ChatBackend) => {
         const chatEntry: RecentApp = { id: "chat", openedAt: Date.now() };
         recent = [chatEntry, ...recent.filter(entry => entry.id !== "chat")].slice(0, RECENT_LIMIT);
         try { storage?.setItem(HOME_RECENTS_KEY, JSON.stringify(recent)); } catch { /* Optional local recents. */ }
         renderRecents();
         options.onSwitchBackend?.(backend);
-      }));
+      };
+      void import("./react/home-backend-shortcuts").then(({ mountHomeBackendShortcuts }) => {
+        if (cancelled || !pilotHost.isConnected) return;
+        disposePilot = mountHomeBackendShortcuts(pilotHost, selectBackend);
+      }).catch(error => {
+        console.error("Home backend shortcuts failed to load", error);
+      });
     }
   }
 
@@ -504,7 +517,7 @@ export function mountHomeSurface(target: HTMLElement, options: HomeOptions) {
     health.dataset.state = "checking";
     healthLabel.textContent = t("home.healthChecking");
     try {
-      const response = await win.fetch("/api/health", { credentials: "same-origin", cache: "no-store" });
+      const response = await win.fetch(fastAppPath("/api/health", win.location.pathname), { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) throw new Error("Health HTTP " + response.status);
       const result: unknown = await response.json();
       if (serial !== healthSerial || !target.isConnected) return;
