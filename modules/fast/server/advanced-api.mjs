@@ -16,6 +16,7 @@ import { readHandle, withOpenFile } from "./safe-file.mjs";
 import { CONTROL_CHARS, fullyDecodePath } from "./security-helpers.mjs";
 
 const ARTIFACT_DOWNLOAD_LIMIT = 64 * 1024 * 1024;
+const MAX_PENDING_PREVIEW_MUTATIONS = 8;
 
 function sendJson(res, status, body) {
   res.writeHead(status, { "content-type": "application/json; charset=utf-8", "cache-control": "no-store" });
@@ -192,7 +193,7 @@ function rewriteRootAssetReferences(text, prefix) {
   return String(text)
     .replace(/\b(src|href|action|poster)=(["'])\/(?!\/)/gi, (_m, attr, quote) => attr + "=" + quote + prefix + "/")
     .replace(/url\(\s*(["']?)\/(?!\/)/gi, (_m, quote) => "url(" + quote + prefix + "/")
-    .replace(/\b(from\s+|import\s*\(\s*|import\s+)(["'])\/(?!\/)/g, (_m, lead, quote) => lead + quote + prefix + "/");
+    .replace(/\b(from\s+|import\s*\(\s*|import\s+)(["'])\//g, (_m, lead, quote) => lead + quote + prefix + "/");
 }
 
 export function rewriteLivePreviewBody(body, contentType, token) {
@@ -227,6 +228,47 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
   });
   const artifacts = createArtifactRegistry({ file: resolve(configDir, "artifacts.json") });
   const previews = new Map();
+
+  // #166: Serialize preview mutations per project. Unrelated projects remain
+  // independent, and a failed mutation must not poison the queue.
+  const previewMutations = new Map();
+
+  function withPreviewMutation(projectId, operation) {
+    const key = String(projectId);
+    let state = previewMutations.get(key);
+
+    if (!state) {
+      state = {
+        tail: Promise.resolve(),
+        pending: 0
+      };
+      previewMutations.set(key, state);
+    }
+
+    if (state.pending >= MAX_PENDING_PREVIEW_MUTATIONS) {
+      return Promise.reject(Object.assign(
+        new Error("Too many pending preview changes"),
+        { statusCode: 429 }
+      ));
+    }
+
+    state.pending += 1;
+
+    const result = state.tail.then(operation);
+    state.tail = result.then(() => {}, () => {});
+
+    return result.finally(() => {
+      state.pending -= 1;
+
+      if (
+        state.pending === 0 &&
+        previewMutations.get(key) === state
+      ) {
+        previewMutations.delete(key);
+      }
+    });
+  }
+
   const approvedPreview = projectId => {
     const preview = previews.get(String(projectId)) || null;
     if (!preview) return null;
@@ -251,6 +293,32 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
     readPreviewListener
   });
   const routingLog = [];
+
+  // Must be called while holding the project's preview mutation queue.
+  async function invalidatePreview(projectId) {
+    // Invalidate the old approval before any asynchronous shutdown.
+    // A concurrent browser start can no longer resolve the old preview.
+    previews.delete(projectId);
+
+    // stopProject marks pending start tickets synchronously before awaiting
+    // process termination. Call it before waiting for the legacy browser.
+    const remoteStop = remoteBrowser.stopProject(projectId);
+    const legacyStop = browser.stop(projectId);
+
+    // Wait for both cleanup paths even if one rejects, so another preview
+    // mutation cannot overtake unfinished cleanup.
+    const results = await Promise.allSettled([
+      remoteStop,
+      legacyStop
+    ]);
+
+    const failed = results.find(result => result.status === "rejected");
+
+    if (failed) {
+      // Do not restore the revoked preview on cleanup failure.
+      throw failed.reason;
+    }
+  }
 
   async function approvedOutputRoots(project) {
     const roots = [{ id: "project", label: "Project", path: await realpath(project.path) }];
@@ -283,9 +351,14 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
         redirect: "manual"
       });
     } catch {
-      // The registered target stopped responding: revoke the registration so
-      // a stopped preview cannot be proxied again later.
-      previews.delete(preview.projectId);
+      // An old request failing after a replacement must not revoke the
+      // replacement's approval or cancel its browser startup.
+      await withPreviewMutation(preview.projectId, async () => {
+        if (previews.get(preview.projectId) !== preview) return;
+
+        await invalidatePreview(preview.projectId);
+      });
+
       sendJson(res, 502, { error: "Preview target is not reachable" });
       return;
     }
@@ -540,7 +613,7 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
           return readHandle(handle, ARTIFACT_DOWNLOAD_LIMIT);
         });
         res.writeHead(200, {
-          "content-type": mimeForDownload(resolved.target),
+          "content-type": mimeForDownload(artifact.name),
           "content-length": String(data.length),
           "content-disposition": 'attachment; filename="' + safeFilename(artifact.name) + '"',
           "cache-control": "no-store",
@@ -572,38 +645,51 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
             throw Object.assign(new Error("Live preview targets must use a loopback host"), { statusCode: 400 });
           }
           assertPreviewPortAllowed(port, env);
-          // Registration is bound to a live, reachable target: probe before
-          // storing so an allowlisted but dead port is never registered.
-          const probeTarget = resolveLivePreviewTarget(host, port, "/", "", { env });
-          try {
-            const probe = await fetchImpl(probeTarget, {
-              method: "GET",
-              redirect: "manual",
-              signal: AbortSignal.timeout(1500)
-            });
-            try { await probe.body?.cancel(); } catch { /* Body cleanup is best-effort. */ }
-          } catch {
-            throw Object.assign(new Error("Preview target is not reachable"), { statusCode: 502 });
-          }
-          await browser.stop(projectId);
-          await remoteBrowser.stopProject(projectId);
-          // The listening socket identifies the process the owner approved; a
-          // different process later bound to the same port is not this preview.
-          const item = {
-            projectId, host, port, token: randomBytes(24).toString("hex"), startedAt: Date.now(),
-            listener: readPreviewListener(host, port),
-            listenerDetails: readListenerDetails(host, port)
-          };
-          previews.set(projectId, item);
+
+          const item = await withPreviewMutation(projectId, async () => {
+            // Keep a failed replacement probe from discarding a working
+            // preview. Serialize the probe and the commit with DELETE.
+            const probeTarget = resolveLivePreviewTarget(host, port, "/", "", { env });
+            try {
+              const probe = await fetchImpl(probeTarget, {
+                method: "GET",
+                redirect: "manual",
+                signal: AbortSignal.timeout(1500)
+              });
+              try { await probe.body?.cancel(); } catch { /* Body cleanup is best-effort. */ }
+            } catch {
+              throw Object.assign(new Error("Preview target is not reachable"), { statusCode: 502 });
+            }
+
+            // Revoke the old preview before awaiting either browser cleanup.
+            await invalidatePreview(projectId);
+
+            // The listening socket identifies the process the owner approved;
+            // a different process later bound to the same port is not this preview.
+            const replacement = {
+              projectId,
+              host,
+              port,
+              token: randomBytes(24).toString("hex"),
+              startedAt: Date.now(),
+              listener: readPreviewListener(host, port),
+              listenerDetails: readListenerDetails(host, port)
+            };
+
+            // Do not publish until invalidation and cleanup have completed.
+            previews.set(projectId, replacement);
+            return replacement;
+          });
+
           sendJson(res, 200, {
             preview: { ...publicPreview(item), url: "/api/live-preview/proxy/" + item.token + "/" }
           });
           return true;
         }
         if (req.method === "DELETE") {
-          await browser.stop(projectId);
-          await remoteBrowser.stopProject(projectId);
-          previews.delete(projectId);
+          await withPreviewMutation(projectId, async () => {
+            await invalidatePreview(projectId);
+          });
           sendJson(res, 200, { ok: true });
           return true;
         }
