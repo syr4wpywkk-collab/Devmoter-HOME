@@ -356,6 +356,17 @@ function fallbackSnapshot(loaded: LoadedModule, now: () => Date): HomeModuleInte
   };
 }
 
+function endpointStatus<T>(endpoint: IntegrationEndpointReport<T>) {
+  const errorCode = endpoint.error?.code;
+  return {
+    state: endpoint.state,
+    auth: endpoint.auth,
+    ...(typeof errorCode === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(errorCode) ? { errorCode } : {}),
+    ...(typeof endpoint.error?.status === "number" && Number.isInteger(endpoint.error.status) && endpoint.error.status >= 400 && endpoint.error.status <= 599 ? { status: endpoint.error.status } : {}),
+    ...(endpoint.error?.retryable === true ? { retryable: true } : {})
+  };
+}
+
 /**
  * Maps an upstream module error to HOME's fixed dependency error.
  * Upstream free text is never echoed: it may carry secret-shaped material
@@ -378,7 +389,14 @@ export function upstreamModuleError(
 
 /** Canonical payloads safe to expose as the additive `ModuleStatusReport.integration` extension. */
 export function integrationReportPayload(snapshot: HomeModuleIntegrationSnapshot): HomeModuleIntegrationReports {
-  const reports: HomeModuleIntegrationReports = {};
+  const reports: HomeModuleIntegrationReports = {
+    endpointStates: {
+      health: endpointStatus(snapshot.endpoints.health),
+      readiness: endpointStatus(snapshot.endpoints.readiness),
+      capabilities: endpointStatus(snapshot.endpoints.capabilities),
+      summary: endpointStatus(snapshot.endpoints.summary)
+    }
+  };
   const health = snapshot.endpoints.health.report;
   if (snapshot.endpoints.health.state === "available" && health?.format === "current" && health.report) reports.health = health.report;
   if (snapshot.endpoints.readiness.state === "available" && snapshot.endpoints.readiness.report) reports.readiness = snapshot.endpoints.readiness.report;

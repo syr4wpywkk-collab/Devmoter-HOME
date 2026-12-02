@@ -15,18 +15,18 @@ export function recoverySteps(recovery: SecurityRecoveryStatus | null, user: str
   const name = /^[A-Za-z0-9._@-]{1,64}$/.test(user) ? user : "NAME";
   const steps: RecoveryStep[] = [];
   if (recovery?.keysActive === 0) {
-    steps.push({ label: "auth.recovery.create", command: "devmoter-recovery key init", due: true });
+    steps.push({ label: "auth.recovery.create", command: "devmoter recovery key init", due: true });
   } else if (recovery) {
     const rotate = recovery.keys.some((k) => k.rotationDue);
     // Rotating replaces only the key used to run it; another key can still be due a test.
     const test = recovery.keys.some((k) => k.testDue && !k.rotationDue);
-    steps.push({ label: "auth.recovery.test", command: "devmoter-recovery key test", due: test });
-    steps.push({ label: "auth.recovery.rotate", command: "devmoter-recovery key rotate", due: rotate });
+    steps.push({ label: "auth.recovery.test", command: "devmoter recovery key test", due: test });
+    steps.push({ label: "auth.recovery.rotate", command: "devmoter recovery key rotate", due: rotate });
     // The CLI refuses to revoke the last key; a spare is what makes losing one recoverable.
-    if (recovery.keysActive >= 2) steps.push({ label: "auth.recovery.revoke", command: "devmoter-recovery key revoke --id KEY_ID" });
-    else steps.push({ label: "auth.recovery.add", command: "devmoter-recovery key add" });
+    if (recovery.keysActive >= 2) steps.push({ label: "auth.recovery.revoke", command: "devmoter recovery key revoke --id KEY_ID" });
+    else steps.push({ label: "auth.recovery.add", command: "devmoter recovery key add" });
   }
-  steps.push({ label: "auth.recovery.resetPassword", command: `devmoter-recovery account reset --user ${name}` });
-  steps.push({ label: "auth.recovery.resetMfa", command: `devmoter-recovery account reset --user ${name} --clear-mfa` });
+  steps.push({ label: "auth.recovery.resetPassword", command: `devmoter recovery account reset --user ${name}` });
+  steps.push({ label: "auth.recovery.resetMfa", command: `devmoter recovery account reset --user ${name} --clear-mfa` });
   return steps;
 }

@@ -43,6 +43,15 @@ function validTimestamp(value) {
   if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) fail("Invalid template timestamp");
   return new Date(value).toISOString();
 }
+function validEditBase(value) {
+  if (typeof value !== "string" || !Number.isFinite(Date.parse(value))) fail("Invalid template edit base");
+  return new Date(value).toISOString();
+}
+function nextRevisionTimestamp(previous, candidate) {
+  const previousMs = Date.parse(previous);
+  const candidateMs = Date.parse(validTimestamp(candidate));
+  return new Date(Math.max(candidateMs, previousMs + 1)).toISOString();
+}
 function isPlainObject(value) {
   return Boolean(value) && typeof value === "object" && !Array.isArray(value);
 }
@@ -162,16 +171,16 @@ export function createPromptTemplateStore({ rootDir, getProjectById = async () =
     },
     async create(input = {}) {
       if (!isPlainObject(input)) fail("Template must be an object");
+      const createdAt = validTimestamp(now());
       const template = {
         id: randomUUID(),
         name: validName(input.name),
         description: validDescription(input.description),
         body: validBody(input.body),
         projectId: await registeredProjectId(input.projectId),
-        createdAt: now(),
-        updatedAt: ""
+        createdAt,
+        updatedAt: createdAt
       };
-      template.updatedAt = template.createdAt;
       return exclusive(async () => {
         const templates = await load();
         if (templates.length >= MAX_TEMPLATES) fail("Template limit reached", 409);
@@ -187,11 +196,15 @@ export function createPromptTemplateStore({ rootDir, getProjectById = async () =
       if (Object.hasOwn(input, "description")) patch.description = validDescription(input.description);
       if (Object.hasOwn(input, "body")) patch.body = validBody(input.body);
       if (Object.hasOwn(input, "projectId")) patch.projectId = await registeredProjectId(input.projectId);
+      const expectedUpdatedAt = Object.hasOwn(input, "baseUpdatedAt") ? validEditBase(input.baseUpdatedAt) : undefined;
       return exclusive(async () => {
         const templates = await load();
         const index = templates.findIndex(item => item.id === key);
         if (index < 0) fail("Template not found", 404);
-        const updated = { ...templates[index], ...patch, updatedAt: now() };
+        if (expectedUpdatedAt !== undefined && templates[index].updatedAt !== expectedUpdatedAt) {
+          fail("Template changed since editing started", 409);
+        }
+        const updated = { ...templates[index], ...patch, updatedAt: nextRevisionTimestamp(templates[index].updatedAt, now()) };
         await persist(templates.map((item, position) => position === index ? updated : item));
         return { ...updated };
       });

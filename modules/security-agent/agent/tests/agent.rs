@@ -469,7 +469,15 @@ fn posture_reports_the_recovery_lifecycle() {
     store.revoke(&gone, now);
     std::fs::write(rec.join("recovery-keys.json"), serde_json::to_vec(&store).unwrap()).unwrap();
     std::fs::write(rec.join("schedule.json"), r#"{"every":"daily","repo":"/r"}"#).unwrap();
-    std::fs::write(rec.join("backup-status.json"), format!(r#"{{"at":{},"error":null}}"#, now - 3_600_000)).unwrap();
+    std::fs::write(
+        rec.join("backup-status.json"),
+        format!(
+            r#"{{"at":{},"repo":"/r","error":null,"protection":{{"repo":"/r","sources":["/data"],"databases":1,"files":3,"bytes":128,"complete":true,"measured_at":{}}}}}"#,
+            now - 3_600_000,
+            now - 3_600_000
+        ),
+    )
+    .unwrap();
     std::fs::write(rec.join("restore-test.json"), r#"{"at":5,"error":"rustic missing"}"#).unwrap();
 
     let r = posture::recovery_status(&rec, &dir, true, now);
@@ -483,6 +491,13 @@ fn posture_reports_the_recovery_lifecycle() {
     assert_eq!(r.schedule.as_deref(), Some("daily"));
     assert!(r.last_backup.as_ref().is_some_and(|b| b.ok) && !r.backup_overdue);
     assert!(r.last_restore_test.as_ref().is_some_and(|t| !t.ok));
+    let protection = r.backup_protection.as_ref().expect("backup protection is reported");
+    assert_eq!(protection.repo.as_deref(), Some("/r"));
+    assert_eq!(protection.sources, vec!["/data".to_string()]);
+    assert_eq!(
+        (protection.databases, protection.files, protection.bytes, protection.complete),
+        (1, Some(3), Some(128), true)
+    );
     let json = serde_json::to_string(&r).unwrap();
     assert!(!json.contains("argon2") && !json.contains(&key), "no key material in the posture");
 

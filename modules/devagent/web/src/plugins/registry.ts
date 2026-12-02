@@ -8,36 +8,8 @@
  * to register their tab component.
  */
 
-import React, {
-  useState,
-  useEffect,
-  useCallback,
-  useMemo,
-  useRef,
-  useContext,
-  createContext,
-} from "react";
-import { api, fetchJSON, authedFetch, buildWsUrl, buildWsAuthParam } from "@/lib/api";
-import { cn, timeAgo, isoTimeAgo } from "@/lib/utils";
-import { Badge } from "@nous-research/ui/ui/components/badge";
-import { Button } from "@nous-research/ui/ui/components/button";
-import { Checkbox } from "@nous-research/ui/ui/components/checkbox";
-import { ConfirmDialog } from "@nous-research/ui/ui/components/confirm-dialog";
-import {
-  Dialog, DialogClose, DialogContent, DialogDescription,
-  DialogFooter, DialogHeader, DialogTitle,
-} from "@nous-research/ui/ui/components/dialog";
-import { Toast } from "@nous-research/ui/ui/components/toast";
-import { useConfirmDelete } from "@nous-research/ui/hooks/use-confirm-delete";
-import { useToast } from "@nous-research/ui/hooks/use-toast";
-import { Select, SelectOption } from "@nous-research/ui/ui/components/select";
-import { Card, CardHeader, CardTitle, CardContent } from "@nous-research/ui/ui/components/card";
-import { Input } from "@nous-research/ui/ui/components/input";
-import { Label } from "@nous-research/ui/ui/components/label";
-import { Separator } from "@nous-research/ui/ui/components/separator";
-import { Tabs, TabsList, TabsTrigger } from "@nous-research/ui/ui/components/tabs";
-import { useI18n } from "@/i18n";
-import { clearPluginSlots, registerSlot, PluginSlot } from "./slots";
+import type { ComponentType } from "react";
+import { clearPluginSlots, registerSlot } from "./slots";
 
 // ---------------------------------------------------------------------------
 // Plugin registry — plugins call register() to add their component.
@@ -45,7 +17,7 @@ import { clearPluginSlots, registerSlot, PluginSlot } from "./slots";
 
 type RegistryListener = () => void;
 
-const _registered: Map<string, React.ComponentType> = new Map();
+const _registered: Map<string, ComponentType> = new Map();
 const _loadErrors: Map<string, string> = new Map();
 const _listeners: Set<RegistryListener> = new Set();
 
@@ -89,15 +61,20 @@ function _fromOtherProfile(): boolean {
 }
 
 /** Register a plugin component. Called by plugin JS bundles. */
-function registerPlugin(name: string, component: React.ComponentType) {
+export function registerPlugin(name: string, component: ComponentType) {
   if (_fromOtherProfile()) return;
   _loadErrors.delete(name);
   _registered.set(name, component);
   _notify();
 }
 
+/** Register a plugin-owned shell slot using the same profile ownership rule as tab registration. */
+export function registerPluginSlot(plugin: string, slot: Parameters<typeof registerSlot>[1], component: Parameters<typeof registerSlot>[2]) {
+  if (!_fromOtherProfile()) registerSlot(plugin, slot, component);
+}
+
 /** Get a registered component by plugin name. */
-export function getPluginComponent(name: string): React.ComponentType | undefined {
+export function getPluginComponent(name: string): ComponentType | undefined {
   return _registered.get(name);
 }
 
@@ -135,89 +112,5 @@ export function getRegisteredCount(): number {
 export const SDK_CONTRACT_VERSION = "1.1.0";
 
 // Window globals for the plugin SDK are declared in ``plugins/sdk.d.ts`` —
-// the single source of truth for the public contract. Don't redeclare them
-// here (duplicate ambient declarations with differing modifiers conflict).
-
-export function exposePluginSDK() {
-  window.__HERMES_PLUGINS__ = {
-    register: registerPlugin,
-    registerSlot: (plugin, slot, component) => {
-      if (!_fromOtherProfile()) registerSlot(plugin, slot, component);
-    },
-  };
-
-  window.__HERMES_PLUGIN_SDK__ = {
-    // Contract version of the plugin SDK surface (see plugins/sdk.d.ts).
-    // Bump on backwards-incompatible changes; additive changes don't need it.
-    sdkVersion: SDK_CONTRACT_VERSION,
-    // React core — plugins use these instead of importing react
-    React,
-    hooks: {
-      useState,
-      useEffect,
-      useCallback,
-      useMemo,
-      useRef,
-      useContext,
-      createContext,
-      // useToast returns { showToast, toast } where toast is the current
-      // visible toast (or null) and showToast(message, 'success'|'error')
-      // replaces it. useConfirmDelete<TId>({ onDelete }) returns the state
-      // machine (requestDelete / confirm / cancel / isOpen / isDeleting /
-      // pendingId) for single-id delete confirmations.
-      useToast,
-      useConfirmDelete,
-    },
-
-    // Hermes API client
-    api,
-    // Raw fetchJSON for plugin-specific JSON endpoints
-    fetchJSON,
-    // Authenticated fetch for non-JSON endpoints (uploads / blob downloads).
-    // Handles loopback-token vs gated-cookie auth so plugins never read
-    // window.__HERMES_SESSION_TOKEN__ directly.
-    authedFetch,
-    // Build a ws(s):// URL with the correct auth param for the active mode
-    // (single-use ticket in gated mode, token in loopback). Use this for any
-    // plugin WebSocket instead of hand-assembling the URL.
-    buildWsUrl,
-    // Lower-level: resolve just the [authParamName, authParamValue] pair, for
-    // plugins that need to build the WS URL themselves.
-    buildWsAuthParam,
-
-    // UI components — Nous DS where available, shadcn/ui primitives elsewhere.
-    components: {
-      Card,
-      CardHeader,
-      CardTitle,
-      CardContent,
-      Badge,
-      Button,
-      Checkbox,
-      ConfirmDialog,
-      Dialog,
-      DialogClose,
-      DialogContent,
-      DialogDescription,
-      DialogFooter,
-      DialogHeader,
-      DialogTitle,
-      Input,
-      Label,
-      Select,
-      SelectOption,
-      Separator,
-      Tabs,
-      TabsList,
-      TabsTrigger,
-      Toast,
-      PluginSlot,
-    },
-
-    // Utilities
-    utils: { cn, timeAgo, isoTimeAgo },
-
-    // Hooks
-    useI18n,
-  };
-}
+// the single source of truth for the public contract. The component-heavy SDK
+// surface lives in ./sdk so this registry stays in the initial shell chunk.

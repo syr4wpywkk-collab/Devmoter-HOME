@@ -5,6 +5,7 @@
 #   base   modules/base   (npm ci + SQLite engine; config in ~/.config/devmoter-home/base.config.json)
 #   agent  apps/agent     (npm ci + build) and its Hermes engine in modules/devagent
 #          (setup-hermes.sh --runtime-only, about 2.3 GB; needs 3 GB free)
+#   wrapper modules/wrapper service and apps/wrapper UI (npm ci + build)
 # Usage: bash scripts/setup-modules.sh MODULE...   Prints the modules that are ready
 # on stdout (one per line); progress and failures go to stderr. Exits 0 even when a
 # module fails, so HOME still starts without it.
@@ -133,6 +134,13 @@ setup_base() {
 " || return 1
     log "created: $config"
   fi
+  node "$REPO/runtime/src/base-setup.ts" ensure-config "$config" "$data" "$BASE_PORT" >&2 || return 1
+}
+
+setup_wrapper() {
+  npm_ci modules/wrapper || return 1
+  npm_ci apps/wrapper || return 1
+  build apps/wrapper apps/wrapper/dist/.devmoter-source-fingerprint npm run build
 }
 
 setup_agent() {
@@ -164,15 +172,28 @@ setup_agent() {
   fi
 }
 
+fast_requested=0
+base_ready=0
 for module in "$@"; do
   case "$module" in
-    fast|base|agent) ;;
-    *) log "unknown module: $module (fast, base, agent)"; continue ;;
+    fast) fast_requested=1 ;;
+    base|agent|wrapper) ;;
+    *) log "unknown module: $module (fast, base, agent, wrapper)"; continue ;;
   esac
   log "-- $module"
   if "setup_$module"; then
     echo "$module"
+    if [ "$module" = base ]; then base_ready=1; fi
   else
     log "$module の準備に失敗しました。HOME はこのモジュールなしで起動します。"
   fi
 done
+
+# FAST's history credential is deliberately not in the shared non-secret env file.
+# Create it whenever both modules were requested, even if FAST cannot build yet,
+# so installing its missing CLI dependencies later does not require a second key.
+if [ "$fast_requested" = 1 ] && [ "$base_ready" = 1 ]; then
+  if ! node "$REPO/runtime/src/base-setup.ts" provision-fast-history "$REPO" "$CONFIG_DIR/base.config.json" "$CONFIG_DIR/fast-base.env" "$BASE_PORT" >&2; then
+    log "FAST 用の BASE 履歴資格情報を準備できませんでした。BASE は起動できますが、履歴連携は未設定のままです。"
+  fi
+fi

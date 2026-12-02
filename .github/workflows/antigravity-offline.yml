@@ -1,0 +1,27 @@
+name: Antigravity offline
+on:
+  pull_request:
+    paths:
+      - 'modules/fast/server/antigravity-bridge.mjs'
+      - 'modules/fast/server/acp-adapter.mjs'
+      - 'modules/fast/server/cli-launch.mjs'
+      - 'modules/fast/server/setup/**'
+      - 'modules/fast/dev/antigravity-preview/**'
+      - 'modules/fast/test/antigravity-*.test.mjs'
+      - '.github/workflows/antigravity-offline.yml'
+permissions:
+  contents: read
+jobs:
+  offline-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Run offline ACP and preview tests
+        working-directory: modules/fast
+        run: node --test test/antigravity-bridge.test.mjs test/antigravity-preview.test.mjs

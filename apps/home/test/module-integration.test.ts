@@ -12,7 +12,7 @@ import { HOME_SERVICE_TOKEN_FILE_ENV, readHomeServiceToken } from "../server/ser
 import { TtlCache } from "../server/cache.ts";
 
 const NOW = "2026-01-01T00:00:00.000Z";
-const TOKEN = "home-service-token-0123456789abcdef";
+const TOKEN = `dsasvc_${"0123456789abcdef".repeat(4)}`;
 
 type Handler = (() => Response | Promise<Response>) | Response;
 
@@ -236,6 +236,9 @@ test("manifest-driven probes accept canonical 503 readiness, use service tokens 
   assert.equal(payload.readiness?.status, "not-ready");
   assert.equal(payload.capabilities?.capabilities[0]?.status, "available");
   assert.equal(payload.summary?.state, "online");
+  assert.equal(payload.endpointStates?.summary.state, "available");
+  assert.equal(payload.endpointStates?.capabilities.auth, "service-token");
+  assert.deepEqual(payload.endpointStates?.health, { state: "available", auth: "none" });
 
   const authed = calls.filter((call) => call.url.includes(":32001/v1/integration/"));
   assert.deepEqual(authed.map((call) => [call.url.split("/").pop(), call.authorization]), [
@@ -445,7 +448,7 @@ test("oversized module payloads are capped rather than trusted", async () => {
   assert.equal(snapshot?.endpoints.capabilities.state, "error");
 });
 
-test("service-token files must exist and contain a single opaque token shape", async () => {
+test("service-token files require the exact service:home wire shape and never accept owner/opaque tokens", async () => {
   const root = makeRoot(["fast"]);
   const tokenFile = path.join(root, "token");
   assert.equal(await readHomeServiceToken({}), null);
@@ -453,6 +456,8 @@ test("service-token files must exist and contain a single opaque token shape", a
   writeFileSync(tokenFile, "short");
   assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
   writeFileSync(tokenFile, "token with whitespace 123456");
+  assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
+  writeFileSync(tokenFile, `${"a".repeat(64)}\n`);
   assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
   writeFileSync(tokenFile, `${TOKEN}\n`);
   chmodSync(tokenFile, 0o644);

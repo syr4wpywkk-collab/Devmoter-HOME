@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import type { SubagentRun } from "./subagent-runtime.mjs";
 import { DeviceAuthError, responseError } from "./device-gate.mjs";
 import { t, translateServerMessage } from "./i18n";
@@ -82,7 +83,7 @@ export class HostAgentRuntime {
   private connectEvents() {
     // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
     if (this.events || this.deviceBlocked || !navigator.onLine || document.visibilityState === "hidden") return;
-    const source = new EventSource("/api/agent-runs/events");
+    const source = new EventSource(fastAppPath("/api/agent-runs/events"));
     this.events = source;
     source.addEventListener("state", event => {
       try {
@@ -112,7 +113,7 @@ export class HostAgentRuntime {
       headers.set("content-type", "application/json");
       headers.set("x-pocket-operation-id", operationId());
     }
-    const response = await fetch(url, { ...init, headers, cache: "no-store" });
+    const response = await fetch(fastAppPath(url), { ...init, headers, cache: "no-store" });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw responseError(response.status, translateServerMessage(payload?.error) || t("agentRuntime.requestFailed", { status: response.status }));
     return payload as T;

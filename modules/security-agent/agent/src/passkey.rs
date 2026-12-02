@@ -2,7 +2,8 @@
 //! and single-use challenges (in memory, 5 minutes; a restart drops them).
 //!
 //! `DEVMOTER_PASSKEY_RP_ID` (default `localhost`) and
-//! `DEVMOTER_PASSKEY_ORIGINS` (comma-separated, default
+//! `DEVMOTER_PASSKEY_ORIGINS` (comma-separated; by default both the systemd
+//! HOME origin `http://localhost:8788` and the development-server origin
 //! `http://localhost:8790`) name where HOME is opened. Browsers offer
 //! WebAuthn only on `https://` with a trusted certificate or on
 //! `http://localhost`; `http://127.0.0.1` and private-network addresses get no
@@ -16,7 +17,7 @@ use std::sync::Mutex;
 
 pub const CEREMONY_MS: u64 = 5 * 60 * 1000;
 const MAX_PENDING: usize = 64;
-const DEFAULT_ORIGIN: &str = "http://localhost:8790";
+const DEFAULT_ORIGINS: [&str; 2] = ["http://localhost:8788", "http://localhost:8790"];
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Purpose {
@@ -39,7 +40,7 @@ pub fn relying_party() -> Result<RelyingParty, String> {
     let id = std::env::var("DEVMOTER_PASSKEY_RP_ID").unwrap_or_else(|_| "localhost".into());
     let origins: Vec<String> = std::env::var("DEVMOTER_PASSKEY_ORIGINS")
         .map(|v| v.split(',').map(|o| o.trim().to_string()).filter(|o| !o.is_empty()).collect())
-        .unwrap_or_else(|_| vec![DEFAULT_ORIGIN.into()]);
+        .unwrap_or_else(|_| DEFAULT_ORIGINS.iter().map(|o| (*o).into()).collect());
     RelyingParty::new(&id, &origins)
 }
 

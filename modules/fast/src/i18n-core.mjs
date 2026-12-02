@@ -31,6 +31,7 @@ const SERVER_MESSAGE_KEYS = Object.freeze({
   "Template body is too large": "promptTemplates.error.bodyTooLarge",
   "Project is not registered": "promptTemplates.error.projectNotRegistered",
   "Template not found": "promptTemplates.error.notFound",
+  "Template changed since editing started": "promptTemplates.error.conflict",
   "Template limit reached": "promptTemplates.error.limitReached",
   "Backup holds too many templates": "promptTemplates.error.backupTooMany",
   "Not a DevMoter prompt template backup": "promptTemplates.error.backupWrongFormat",

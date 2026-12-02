@@ -98,10 +98,10 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
 
     let tokens_path = dir.join("service-tokens.json");
     let mut tokens = ServiceTokens::default();
-    let (_, fast) = tokens.issue(Principal::new(PrincipalKind::Service, "fast"), 1).unwrap();
+    let (fast_token_id, fast) = tokens.issue(Principal::new(PrincipalKind::Service, "fast"), 1).unwrap();
     let (_, base) = tokens.issue(Principal::new(PrincipalKind::Service, "base"), 1).unwrap();
     tokens.save(&tokens_path).unwrap();
-    server::accept_service_tokens(tokens_path);
+    server::accept_service_tokens(tokens_path.clone());
     broker::configure(BrokerPaths {
         vault: vault.clone(),
         defense: defense.clone(),
@@ -144,7 +144,10 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
     assert_eq!(b["lease"]["expires_at"], now + 10 * 60_000);
     assert_eq!(b["lease"]["destinations"][0], "https://api.openai.com:443");
 
-    let use_body = |dest: &str| json!({ "lease_id": lease, "secret_id": id, "purpose": "codex run", "destination": dest, "operation": "chat" }).to_string();
+    let use_body_for = |lease_id: &str, dest: &str| {
+        json!({ "lease_id": lease_id, "secret_id": id, "purpose": "codex run", "destination": dest, "operation": "chat" }).to_string()
+    };
+    let use_body = |dest: &str| use_body_for(&lease, dest);
     let use_as = |t: Option<&str>, body: &str, at: u64| -> (u16, Value) {
         let auth = t.map(|t| format!("Bearer {t}"));
         let r = server::route_broker(HOST, auth.as_deref(), "POST", "/v1/broker/use", body, at);
@@ -221,6 +224,49 @@ fn a_lease_lets_one_service_use_one_secret_for_its_purpose() {
     let revoked =
         json!({ "lease_id": second, "secret_id": id, "purpose": "codex run", "destination": "https://api.openai.com", "operation": "chat" }).to_string();
     assert_eq!(use_as(Some(&fast), &revoked, now + 13).1["error"], "lease-denied");
+
+    // Expiry is part of the authorization lifecycle: the last in-time use succeeds,
+    // the same request at the exact expiry instant is denied, and listings report it.
+    let mut short: Value = serde_json::from_str(&grant("service:fast", "https://api.openai.com")).unwrap();
+    short["ttl_minutes"] = json!(1);
+    let (st, b) = call("POST", leases, Some(&token), &short.to_string(), now + 20);
+    assert_eq!(st, 200, "{b}");
+    let expiring = b["lease"]["id"].as_str().unwrap().to_string();
+    let expires_at = b["lease"]["expires_at"].as_u64().unwrap();
+    assert_eq!(expires_at, now + 20 + 60_000);
+    let expiring_use = use_body_for(&expiring, "https://api.openai.com");
+    assert_eq!(use_as(Some(&fast), &expiring_use, expires_at - 1).0, 200);
+    assert_eq!(use_as(Some(&fast), &expiring_use, expires_at).1["error"], "lease-denied");
+    let (_, list) = call("GET", leases, Some(&token), "", expires_at);
+    let ended = list["leases"].as_array().unwrap().iter().find(|l| l["id"] == expiring.as_str()).unwrap();
+    assert_eq!(ended["state"], "expired");
+
+    // Revoking the underlying secret ends every lease on it; a lease that was
+    // usable a moment earlier cannot mint further uses even before its own expiry.
+    let (st, b) = call("POST", leases, Some(&token), &grant("service:fast", "https://api.openai.com"), now + 70_000);
+    assert_eq!(st, 200, "{b}");
+    let doomed = b["lease"]["id"].as_str().unwrap().to_string();
+    let doomed_use = use_body_for(&doomed, "https://api.openai.com");
+    assert_eq!(use_as(Some(&fast), &doomed_use, now + 70_001).0, 200);
+    let (st, b) = call("POST", "/v1/vault/secrets/revoke", Some(&token), &json!({ "id": id }).to_string(), now + 70_002);
+    assert_eq!(st, 200, "{b}");
+    assert!(b["leases_revoked"].as_u64().unwrap() >= 1, "{b}");
+    assert_eq!(use_as(Some(&fast), &doomed_use, now + 70_003).1["error"], "lease-denied");
+    let (_, list) = call("GET", leases, Some(&token), "", now + 70_004);
+    let ended = list["leases"].as_array().unwrap().iter().find(|l| l["id"] == doomed.as_str()).unwrap();
+    assert_eq!(ended["state"], "revoked");
+
+    // Service-token revocation is enforced from the on-disk store on the next
+    // request; a formerly valid holder cannot even reach lease authorization.
+    tokens.tokens.get_mut(&fast_token_id).unwrap().revoked_at = Some(now + 70_004);
+    tokens.save(&tokens_path).unwrap();
+    assert_eq!(use_as(Some(&fast), &doomed_use, now + 70_005).0, 401);
+
+    // Re-locking the vault closes the lifecycle too: even a syntactically valid
+    // service request cannot touch secret material until a human unlocks it again.
+    let (st, _) = call("POST", "/v1/vault/lock", Some(&token), "{}", now + 70_005);
+    assert_eq!(st, 200);
+    assert_eq!(use_as(Some(&base), &doomed_use, now + 70_006).1["error"], "vault-locked");
 
     let log = std::fs::read_dir(dir.join("audit"))
         .unwrap()

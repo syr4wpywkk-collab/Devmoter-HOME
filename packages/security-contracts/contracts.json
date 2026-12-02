@@ -352,8 +352,8 @@
         "network"
       ],
       "signInScope": "forbidden",
-      "brokerLeaseHolder": false,
-      "reason": "Wrapper is catalogued but not active in HOME; if activated it starts without sign-in or secret-broker custody"
+      "brokerLeaseHolder": true,
+      "reason": "Wrapper is active in HOME without user sign-in delegation; it uses service:wrapper for self-defense checks and owner-granted broker leases delivered only to generated child processes"
     }
   }
 }

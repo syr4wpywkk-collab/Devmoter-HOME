@@ -131,6 +131,9 @@ test("overview carries additive canonical integration reports without changing l
   assert.equal(report.integration.readiness.status, "ready");
   assert.equal(report.integration.capabilities.capabilities[0].id, "workspace");
   assert.equal(report.integration.summary.state, "online");
+  assert.equal(report.integration.endpointStates.summary.state, "available");
+  assert.equal(report.integration.endpointStates.summary.auth, "none");
+  assert.equal(report.integration.endpointStates.events, undefined);
 });
 
 test("integration module routes expose detailed snapshots and canonical errors for unknown routes and methods", async () => {

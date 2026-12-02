@@ -1,4 +1,4 @@
-import { chmod, mkdir, readFile, rm, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import { readHandle, withOpenFile } from "./safe-file.mjs";
@@ -10,7 +10,11 @@ const ALLOWED_IMAGE_TYPES = new Map([
   ["image/gif", ".gif"]
 ]);
 
-const ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
+const IMAGE_FILE_EXTENSIONS = [...new Set(ALLOWED_IMAGE_TYPES.values())];
+const UUID_PATTERN = "[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}";
+const ID_PATTERN = new RegExp(`^${UUID_PATTERN}$`, "i");
+const ARTIFACT_PATTERN = new RegExp(`^(${UUID_PATTERN})(\\.(?:json|jpg|png|webp|gif))(\\.tmp)?$`, "i");
+const INCOMPLETE_GRACE_MS = 10 * 60 * 1000;
 
 function safeDisplayName(value) {
   return String(value || "image")
@@ -25,12 +29,43 @@ function assertId(value) {
   return id;
 }
 
+function artifactInfo(name) {
+  const match = ARTIFACT_PATTERN.exec(name);
+  if (!match) return null;
+  const suffix = match[2].toLowerCase();
+  return {
+    id: match[1],
+    suffix,
+    temporary: Boolean(match[3]),
+    metadata: suffix === ".json"
+  };
+}
+
+function validMetadata(record, id) {
+  const expectedExtension = ALLOWED_IMAGE_TYPES.get(record?.mime);
+  return record?.id === id &&
+    Boolean(expectedExtension) &&
+    record.extension === expectedExtension &&
+    Number.isSafeInteger(record.createdAt) &&
+    Number.isSafeInteger(record.size) &&
+    record.size > 0;
+}
+
+async function readMetadata(path) {
+  const text = await withOpenFile(path, { noFollow: true }, async (handle, info) => {
+    if (!info.isFile() || info.size > 4096) throw new Error("Invalid attachment metadata");
+    return readHandle(handle, 4096, "utf8");
+  });
+  return JSON.parse(text);
+}
+
 export function createMultiApiAttachmentStore({
   directory,
   maxBytes = 15 * 1024 * 1024,
   maxAgeMs = 24 * 60 * 60 * 1000
 } = {}) {
   if (!directory) throw new Error("attachment directory is required");
+  const incompleteGraceMs = Math.min(maxAgeMs, INCOMPLETE_GRACE_MS);
 
   async function ensureDirectory() {
     await mkdir(directory, { recursive: true, mode: 0o700 });
@@ -63,11 +98,27 @@ export function createMultiApiAttachmentStore({
       createdAt
     };
     const target = paths(id, extension);
+    const temporaryImage = `${target.image}.tmp`;
+    const temporaryMetadata = `${target.metadata}.tmp`;
+    let imageCommitted = false;
 
-    await writeFile(target.image, buffer, { mode: 0o600 });
-    await chmod(target.image, 0o600).catch(() => {});
-    await writeFile(target.metadata, JSON.stringify(record), { mode: 0o600 });
-    await chmod(target.metadata, 0o600).catch(() => {});
+    try {
+      await writeFile(temporaryImage, buffer, { mode: 0o600 });
+      await chmod(temporaryImage, 0o600).catch(() => {});
+      await writeFile(temporaryMetadata, JSON.stringify(record), { mode: 0o600 });
+      await chmod(temporaryMetadata, 0o600).catch(() => {});
+      await rename(temporaryImage, target.image);
+      imageCommitted = true;
+      await rename(temporaryMetadata, target.metadata);
+    } catch (error) {
+      await rm(temporaryImage, { force: true }).catch(() => {});
+      await rm(temporaryMetadata, { force: true }).catch(() => {});
+      if (imageCommitted) await rm(target.image, { force: true }).catch(() => {});
+      throw error;
+    }
+
+    await rm(temporaryImage, { force: true }).catch(() => {});
+    await rm(temporaryMetadata, { force: true }).catch(() => {});
 
     return {
       id: record.id,
@@ -82,17 +133,20 @@ export function createMultiApiAttachmentStore({
     const id = assertId(idValue);
     await ensureDirectory();
     const metadataPath = join(directory, `${id}.json`);
-    const record = JSON.parse(await readFile(metadataPath, "utf8"));
+    const record = await readMetadata(metadataPath);
 
-    if (record?.id !== id || !ALLOWED_IMAGE_TYPES.has(record?.mime)) {
+    if (!validMetadata(record, id)) {
       throw new Error("Invalid attachment metadata");
     }
-    const expectedExtension = ALLOWED_IMAGE_TYPES.get(record.mime);
-    if (record.extension !== expectedExtension) throw new Error("Invalid attachment extension");
+    if (Date.now() - Number(record.createdAt) > maxAgeMs) {
+      await remove(id);
+      throw new Error("Attachment expired");
+    }
 
+    const expectedExtension = ALLOWED_IMAGE_TYPES.get(record.mime);
     const imagePath = join(directory, `${id}${expectedExtension}`);
     const { size, buffer } = await withOpenFile(imagePath, { noFollow: true }, async (handle, info) => {
-      if (!info.isFile() || info.size <= 0 || info.size > maxBytes) {
+      if (!info.isFile() || info.size <= 0 || info.size > maxBytes || info.size !== Number(record.size)) {
         throw new Error("Invalid attachment file");
       }
       return { size: info.size, buffer: await readHandle(handle, maxBytes) };
@@ -110,36 +164,87 @@ export function createMultiApiAttachmentStore({
 
   async function remove(idValue) {
     const id = assertId(idValue);
-    let record = null;
-    try {
-      record = JSON.parse(await readFile(join(directory, `${id}.json`), "utf8"));
-    } catch (error) {
-      if (error?.code !== "ENOENT") throw error;
+    const names = [`${id}.json`, `${id}.json.tmp`];
+    for (const extension of IMAGE_FILE_EXTENSIONS) {
+      names.push(`${id}${extension}`, `${id}${extension}.tmp`);
     }
-
-    const extension = ALLOWED_IMAGE_TYPES.get(record?.mime);
-    if (extension) await rm(join(directory, `${id}${extension}`), { force: true });
-    await rm(join(directory, `${id}.json`), { force: true });
+    await Promise.all(names.map(name => rm(join(directory, name), { force: true })));
     return { ok: true };
   }
 
   async function cleanup() {
     await ensureDirectory();
-    const { readdir } = await import("node:fs/promises");
     const entries = await readdir(directory, { withFileTypes: true });
     const now = Date.now();
+    const artifacts = new Map();
 
     for (const entry of entries) {
-      if (!entry.isFile() || !entry.name.endsWith(".json")) continue;
-      const id = entry.name.slice(0, -5);
-      if (!ID_PATTERN.test(id)) continue;
-      try {
-        const record = JSON.parse(await readFile(join(directory, entry.name), "utf8"));
-        if (now - Number(record?.createdAt || 0) <= maxAgeMs) continue;
-        await remove(id);
-      } catch {
-        await rm(join(directory, entry.name), { force: true }).catch(() => {});
+      const artifact = artifactInfo(entry.name);
+      if (!artifact) continue;
+      if (!entry.isFile() && !entry.isSymbolicLink()) continue;
+      if (!artifacts.has(artifact.id)) artifacts.set(artifact.id, []);
+      artifacts.get(artifact.id).push({ ...artifact, entry });
+    }
+
+    const removeIds = new Set();
+    for (const [id, items] of artifacts) {
+      const metadata = items.find(item => item.metadata && !item.temporary);
+      let metadataState = "missing";
+      let record = null;
+      if (metadata) {
+        try {
+          record = await readMetadata(join(directory, metadata.entry.name));
+          if (!validMetadata(record, id)) metadataState = "invalid";
+          else if (now - Number(record.createdAt) > maxAgeMs) metadataState = "expired";
+          else metadataState = "valid";
+        } catch {
+          metadataState = "invalid";
+        }
       }
+
+      if (metadataState === "invalid" || metadataState === "expired") {
+        removeIds.add(id);
+        continue;
+      }
+      if (metadataState === "valid") {
+        const image = items.find(item => !item.metadata && !item.temporary && item.suffix === record.extension);
+        let imageValid = false;
+        if (image) {
+          try {
+            const info = await lstat(join(directory, image.entry.name));
+            imageValid = info.isFile() && info.size === record.size;
+          } catch {
+            imageValid = false;
+          }
+        }
+        if (!imageValid) {
+          removeIds.add(id);
+          continue;
+        }
+        await Promise.all(items
+          .filter(item => item.temporary)
+          .map(item => rm(join(directory, item.entry.name), { force: true })));
+        continue;
+      }
+
+      let incompleteExpired = true;
+      for (const item of items) {
+        try {
+          const info = await lstat(join(directory, item.entry.name));
+          if (now - info.mtimeMs <= incompleteGraceMs) {
+            incompleteExpired = false;
+            break;
+          }
+        } catch {
+          incompleteExpired = false;
+          break;
+        }
+      }
+      if (incompleteExpired) removeIds.add(id);
+    }
+
+    for (const id of removeIds) {
+      await remove(id);
     }
   }
 

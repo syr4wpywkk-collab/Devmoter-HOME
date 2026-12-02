@@ -219,6 +219,19 @@ pub fn route_auth(
         return json(405, r#"{"error":"method-not-allowed"}"#);
     }
     let path = req.path.split('?').next().unwrap_or("");
+    // The chat redemption route accepts exactly the existing FAST principal.
+    // Do not let the owner API token or another sign-in service impersonate FAST.
+    if path == crate::chat_delegation::REDEEM_PATH {
+        if req.method != "POST" {
+            return json(405, r#"{"error":"method-not-allowed"}"#);
+        }
+        let bearer = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+        let caller = bearer.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t));
+        if caller.as_ref() != Some(&dsa_core::Principal::agent("fast-codex")) || bearer_ok(authorization, token) {
+            return json(403, r#"{"error":"service-scope"}"#);
+        }
+        return auth(&crate::identity::AuthRequest { path, service: true, ..*req });
+    }
     if bearer_ok(authorization, token) {
         return auth(&crate::identity::AuthRequest { path, service: false, ..*req });
     }
