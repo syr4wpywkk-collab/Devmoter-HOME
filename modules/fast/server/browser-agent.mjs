@@ -24,9 +24,11 @@ const AUDIT_PRESS_KEYS = new Set([
 ]);
 
 // Built-in decisions used when no workspace policy rule matches.
+// Default-deny (AC-1): an agent browser action is allowed only by an
+// explicit matching policy rule, never by the absence of one.
 const DEFAULT_DECISIONS = Object.freeze({
-  "browser.read": "allow",
-  "browser.act": "allow"
+  "browser.read": "deny",
+  "browser.act": "deny"
 });
 
 function httpError(message, statusCode, code) {
@@ -262,8 +264,10 @@ export function createBrowserAudit({ filePath, now = Date.now, onError = () => {
 
 /**
  * Decides one agent browser action: token capability first, then workspace
- * policy rules (tool "browser", action "browser.read" | "browser.act"), then
- * the built-in defaults. "ask" cannot be answered by an agent, so it denies.
+ * policy rules (tool "browser", action "browser.read" | "browser.act").
+ * Default-deny: without an explicit matching allow rule the action is
+ * denied — a missing evaluator, a null policy result and a no-match result
+ * all deny. "ask" cannot be answered by an agent, so it denies.
  */
 export function decideBrowserAction({ record, type, decide }) {
   const capability = browserActionClass(type);
@@ -286,9 +290,14 @@ export function decideBrowserAction({ record, type, decide }) {
     };
   }
 
+  // Default-deny fallback: no explicit allow rule matched, so the action is
+  // denied. The code and reason let callers and the audit log distinguish a
+  // default denial from a rule-based one.
   const fallback = () => ({
     capability,
-    decision: DEFAULT_DECISIONS[capability] || "deny"
+    decision: DEFAULT_DECISIONS[capability] || "deny",
+    code: "policy_default_deny",
+    reason: `No workspace policy rule allows ${capability}; agent browser actions are denied by default`
   });
 
   const invalid = () => ({
@@ -298,8 +307,8 @@ export function decideBrowserAction({ record, type, decide }) {
     reason: "Workspace policy returned an unrecognized decision"
   });
 
-  // An absent optional evaluator preserves the existing capability defaults.
-  // A supplied but invalid evaluator must not grant access.
+  // An absent optional evaluator cannot grant access: default-deny applies.
+  // A supplied but invalid evaluator must not grant access either.
   if (decide == null) return fallback();
   if (typeof decide !== "function") return invalid();
 
@@ -310,7 +319,7 @@ export function decideBrowserAction({ record, type, decide }) {
       mode: "agent"
     });
 
-    // Preserve the documented legacy no-policy result.
+    // The legacy no-policy result: no rule decided, so default-deny applies.
     if (policy == null) return fallback();
 
     if (
@@ -347,7 +356,8 @@ export function decideBrowserAction({ record, type, decide }) {
 
     // createPolicyEngine() represents a real no-match as:
     // { decision: "ask", matched: false, ruleId: null }
-    // No other decision is allowed to enter this fallback branch.
+    // No other decision is allowed to enter this fallback branch,
+    // which denies by default (AC-1).
     if (matched === false) {
       if (decision === "ask" && ruleId == null) {
         return fallback();

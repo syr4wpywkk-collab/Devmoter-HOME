@@ -708,8 +708,9 @@ test("#165 policy engine integration preserves no-match and deny/ask precedence"
       decide
     });
 
-  // Existing policy contract: an unmatched rule is distinct from an
-  // explicitly matched approval requirement.
+  // Policy contract: an unmatched rule is distinct from an explicitly
+  // matched approval requirement. Since AC-1 the unmatched case denies by
+  // default (policy_default_deny) instead of falling back to allow.
   const unmatched = engine.decide({
     tool: "browser",
     action: "browser.act",
@@ -718,7 +719,8 @@ test("#165 policy engine integration preserves no-match and deny/ask precedence"
 
   assert.equal(unmatched.matched, false);
   assert.equal(unmatched.ruleId, null);
-  assert.equal(check().decision, "allow");
+  assert.equal(check().decision, "deny");
+  assert.equal(check().code, "policy_default_deny");
 
   engine.setRules([
     {
@@ -758,7 +760,9 @@ test("#165 policy engine integration preserves no-match and deny/ask precedence"
   ]);
 
   assert.equal(check().code, "policy_denied");
-  assert.equal(check("dom").decision, "allow");
+  // browser.read has no matching rule here: AC-1 default-deny applies.
+  assert.equal(check("dom").decision, "deny");
+  assert.equal(check("dom").code, "policy_default_deny");
 
   assert.equal(
     check(
