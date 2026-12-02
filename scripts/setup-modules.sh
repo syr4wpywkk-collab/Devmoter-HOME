@@ -92,6 +92,19 @@ build() {
   printf '%s\n' "$print" > "$stamp"
 }
 
+build_ui() {
+  local dir="$1" output="$2" stamp="$1/$2/.devmoter-source-fingerprint"
+  shift 2
+  if [ ! -s "$REPO/$dir/$output/index.html" ] || { [ "$output" = dist-home ] && [ ! -s "$REPO/$dir/$output/build.json" ]; }; then
+    rm -f -- "$REPO/$stamp" || return 1
+  fi
+  build "$dir" "$stamp" "$@" || return 1
+  [ -s "$REPO/$dir/$output/index.html" ] || return 1
+  if [ "$output" = dist-home ]; then
+    [ -s "$REPO/$dir/$output/build.json" ] || return 1
+  fi
+}
+
 secret() {
   node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))'
 }
@@ -109,7 +122,14 @@ setup_fast() {
       return 1
     fi
   done
-  npm_ci modules/fast && build modules/fast modules/fast/dist/.devmoter-source-fingerprint npm run build
+  npm_ci modules/fast || return 1
+  build_ui modules/fast dist npm run build || return 1
+  if [ "$(setting DEVMOTER_HOME_FAST_UI_EXPERIMENTAL 0)" = 1 ]; then
+    if ! build_ui modules/fast dist-home npm run build:home; then
+      log "FAST HOME UI のビルドに失敗しました。通常の FAST は利用可能です。"
+    fi
+  fi
+  return 0
 }
 
 setup_base() {
@@ -140,7 +160,7 @@ setup_base() {
 setup_wrapper() {
   npm_ci modules/wrapper || return 1
   npm_ci apps/wrapper || return 1
-  build apps/wrapper apps/wrapper/dist/.devmoter-source-fingerprint npm run build
+  build_ui apps/wrapper dist npm run build
 }
 
 setup_agent() {
