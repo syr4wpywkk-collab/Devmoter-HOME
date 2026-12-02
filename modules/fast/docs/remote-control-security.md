@@ -46,7 +46,7 @@ GitHub webhooks use a per-trigger HMAC secret. The secret is shown once when the
 
 Incoming event payloads are size-limited, escaped, and marked as untrusted in a delimited JSON block. That block and the trusted task are still sent as one text prompt to either backend. Delimiters prevent payload text from forging the block boundary; they do not prevent the model from following instructions in the payload.
 
-The trigger definition selects the backend and project. Webhook fields cannot change those settings or grant approval. DevMoter does not configure a separate sandbox or permission profile for webhooks, so a triggered run can still perform any action the backend already permits. Use a least-privilege backend configuration for event triggers, and do not enable them for untrusted input if their available actions cannot be adequately restricted.
+The trigger definition selects the backend and project. Webhook fields cannot change those settings or grant approval. Event-triggered runs default to `approvalPolicy: "untrusted"` and pass `untrustedInput: true` with a separate `eventContext` object so backends that support structured input can isolate untrusted data. Backends that only accept a single text prompt still receive the delimited JSON block and must rely on `approvalPolicy: "untrusted"` and least-privilege backend configuration; do not enable event triggers for untrusted input if their available actions cannot be adequately restricted.
 
 ## Bounded autopilot
 

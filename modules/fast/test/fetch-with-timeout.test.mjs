@@ -83,3 +83,33 @@ test("#329: a body that stalls after the headers still times out", async () => {
   const fast = await fetchReadWithTimeout(async () => new Response('{"ok":1}'), "/api/x", {}, () => new Error("timed out"), 50);
   assert.deepEqual(await fast.json(), { ok: 1 });
 });
+
+test("#106: fetchWithTimeout forwards caller abort before and during request", async () => {
+  const preAborted = new AbortController();
+  preAborted.abort("already-cancelled");
+  let seenSignal;
+  await assert.rejects(
+    fetchWithTimeout((_input, init) => {
+      seenSignal = init.signal;
+      return init.signal.aborted
+        ? Promise.reject(new DOMException("Aborted", "AbortError"))
+        : new Promise(() => {});
+    }, "/api/x", { signal: preAborted.signal }, 50, () => new Error("timeout")),
+    err => err.name === "AbortError"
+  );
+  assert.equal(seenSignal.aborted, true);
+  assert.equal(seenSignal.reason, "already-cancelled");
+
+  const during = new AbortController();
+  let duringSignal;
+  const pending = fetchWithTimeout((_input, init) => {
+    duringSignal = init.signal;
+    return new Promise((_resolve, reject) => {
+      init.signal.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError")), { once: true });
+    });
+  }, "/api/x", { signal: during.signal }, 500, () => new Error("timeout"));
+  during.abort("user-cancelled");
+  await assert.rejects(pending, err => err.name === "AbortError");
+  assert.equal(duringSignal.aborted, true);
+  assert.equal(duringSignal.reason, "user-cancelled");
+});

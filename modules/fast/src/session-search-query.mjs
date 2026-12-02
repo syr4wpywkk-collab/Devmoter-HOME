@@ -8,7 +8,8 @@ const ALIASES = { agent: "agent", backend: "agent", project: "project", state: "
 export const AGENT_VALUES = ["codex", "opencode"];
 export const STATE_VALUES = ["running", "waiting", "done", "idle", "failed", "interrupted"];
 
-const TOKEN = /(\S+?):("([^"]*)"?|\S*)|"([^"]*)"?|\S+/g;
+const TOKEN = /(\S+?):("((?:[^"\\]|\\.)*)"?|\S*)|"((?:[^"\\]|\\.)*)"?|\S+/g;
+const unescapeQuoted = value => value.replace(/\\(["\\])/g, "$1");
 
 /** Pure: split a query into filters and free text. */
 export function parseSessionQuery(input) {
@@ -19,19 +20,19 @@ export function parseSessionQuery(input) {
     const [whole, rawKey, rawValue, quoted, bareQuoted] = match;
     if (rawKey !== undefined) {
       const key = ALIASES[rawKey.toLowerCase()];
-      const value = (quoted !== undefined ? quoted : rawValue).trim();
+      const value = (quoted !== undefined ? unescapeQuoted(quoted) : rawValue).trim();
       if (key && value) { result[key] = key === "project" ? value : value.toLowerCase(); continue; }
       if (key && !value) continue; // a key still being typed filters nothing yet
       words.push(whole);
       continue;
     }
-    words.push(bareQuoted !== undefined ? bareQuoted : whole);
+    words.push(bareQuoted !== undefined ? unescapeQuoted(bareQuoted) : whole);
   }
   result.text = words.join(" ").trim();
   return result;
 }
 
-const quote = value => (/\s/.test(value) ? `"${value}"` : value);
+const quote = value => (/[\s"]/.test(value) ? `"${value.replace(/\\/g, "\\\\").replace(/"/g, '\\"')}"` : value);
 
 /** Pure: completions for the token at the end of the query. */
 export function suggestSessionTokens(input, { projects = [] } = {}) {

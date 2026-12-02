@@ -813,12 +813,20 @@ def _reserve_pending_api_work(adapter):
             _release_pending_api_work(adapter, reservation)
 
 
+class _IdempotencyConflictError(Exception):
+    """One idempotency key was reused for a different request fingerprint."""
+
+
+class _IdempotencyCapacityError(Exception):
+    """The bounded idempotency registry cannot admit another distinct key yet."""
+
+
 class _IdempotencyCache:
-    """In-memory idempotency cache with TTL and basic LRU semantics."""
+    """In-memory idempotency cache with TTL, LRU eviction, and a bound covering in-flight keys."""
     def __init__(self, max_items: int = 1000, ttl_seconds: int = 300):
         from collections import OrderedDict
         self._store = OrderedDict()
-        self._inflight: dict[tuple[str, str], asyncio.Task[Any]] = {}
+        self._inflight: dict[str, tuple[str, asyncio.Task[Any]]] = {}
         self._ttl = ttl_seconds
         self._max = max_items
 
@@ -833,22 +841,34 @@ class _IdempotencyCache:
     async def get_or_set(self, key: str, fingerprint: str, compute_coro):
         self._purge()
         item = self._store.get(key)
-        if item and item["fp"] == fingerprint:
+        if item is not None:
+            if item["fp"] != fingerprint:
+                raise _IdempotencyConflictError(key)
             return item["resp"]
-        inflight_key = (key, fingerprint)
-        task = self._inflight.get(inflight_key)
-        if task is None:
+        inflight = self._inflight.get(key)
+        if inflight is not None:
+            inflight_fingerprint, task = inflight
+            if inflight_fingerprint != fingerprint:
+                raise _IdempotencyConflictError(key)
+        else:
+            admitted_keys = set(self._store) | set(self._inflight)
+            while key not in admitted_keys and len(admitted_keys) >= self._max and self._store:
+                self._store.popitem(last=False)
+                admitted_keys = set(self._store) | set(self._inflight)
+            if key not in admitted_keys and len(admitted_keys) >= self._max:
+                raise _IdempotencyCapacityError(key)
+
             async def _compute_and_store():
                 resp = await compute_coro()
                 self._store[key] = {"resp": resp, "fp": fingerprint, "ts": time.time()}
                 self._purge()
                 return resp
             task = asyncio.create_task(_compute_and_store())
-            self._inflight[inflight_key] = task
+            self._inflight[key] = (fingerprint, task)
 
             def _clear_inflight(done_task: asyncio.Task[Any]) -> None:
-                if self._inflight.get(inflight_key) is done_task:
-                    self._inflight.pop(inflight_key, None)
+                if self._inflight.get(key, (None, None))[1] is done_task:
+                    self._inflight.pop(key, None)
             task.add_done_callback(_clear_inflight)
         return await asyncio.shield(task)
 

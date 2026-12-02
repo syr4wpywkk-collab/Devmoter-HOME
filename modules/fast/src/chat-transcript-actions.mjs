@@ -28,6 +28,8 @@ export function createHistoryRetryNotice(doc, { className, message, retryLabel, 
     retry.disabled = true;
     try {
       await onRetry();
+    } catch {
+      // Failure notification is handled by the caller; prevent unhandled rejection.
     } finally {
       retry.disabled = false;
     }
