@@ -7,7 +7,7 @@ import { needsLogin, useAuth } from "./hooks/useAuth.ts";
 import { LoginScreen } from "./features/auth/LoginScreen.tsx";
 import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useRoute } from "./hooks/useRoute.ts";
-import { moduleWorkspaceHref, routeHref } from "./hooks/route.ts";
+import { moduleWorkspaceHref, nativeFastLink, routeHref } from "./hooks/route.ts";
 import { Header } from "./layouts/Header.tsx";
 import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
@@ -107,16 +107,18 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
           <div className="dm-module-switcher__links">
             <a className="dm-button" href={routeHref("home")} aria-current={route === "home" ? "page" : undefined}>HOME</a>
             {modules.map((module) => {
-              const href = moduleWorkspaceHref(module.id, module.nav);
+              const report = overview.data?.modules.find(r => r.id === module.id);
+              const native = module.id === "fast" ? nativeFastLink(report, location.hostname) : null;
+              const href = native ?? (module.id === "fast" || module.id === "wrapper" && report?.state !== "running" ? routeHref(module.nav) : moduleWorkspaceHref(module.id, module.nav));
               const internal = href === routeHref(module.nav);
-              const suffix = module.id === "fast" ? (locale === "ja" ? "（試験版）" : " (experimental)") :
+              const suffix = module.id === "fast" ? (native ? (locale === "ja" ? "（完全版）" : " (full)") : (locale === "ja" ? "（管理）" : " (manage)")) :
                 module.kind === "library" || module.id === "base" || module.id === "security-agent" ? (locale === "ja" ? "（管理）" : " (manage)") : "";
-              return <a key={module.id} className="dm-button" href={href} aria-current={internal && route === module.nav ? "page" : undefined}>{module.name}{suffix}</a>;
+              return <a key={module.id} className="dm-button" href={href} {...(native ? { target: "_blank", rel: "noopener noreferrer" } : {})} aria-current={internal && route === module.nav ? "page" : undefined}>{module.name}{suffix}</a>;
             })}
           </div>
           <p className="dm-muted dm-module-switcher__hint">{locale === "ja"
-            ? "FAST・Agent・Wrapperは既存の操作画面を開きます。FASTはホスト側の試験版設定が必要です。管理画面は従来のメニューから開けます。"
-            : "FAST, Agent and Wrapper open their existing workspaces. FAST requires host opt-in. Management screens remain in the original menu."}</p>
+            ? "FASTは完全版の接続先を優先します。未設定の場合は管理画面から試験版を選べます。"
+            : "FAST prefers its native workspace. If not configured, choose the experimental workspace from its management page."}</p>
         </nav>
         {page}
       </main>
