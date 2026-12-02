@@ -405,3 +405,59 @@ test("a run cancelled while the Security Agent decides never reaches Codex", asy
   assert.equal(codex.calls.some(call => call.method === "thread/start"), false);
   assert.equal((await service.getRun(runs[0].id)).state, "cancelled");
 });
+
+test("#119: cancel vs natural completion race, repeated cancel, and upstream failure keep a single terminal state", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-agent-qa02-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const codex = new FakeCodex();
+  const service = createAgentRunService({ filePath: join(dir, "agent-runs.json"), codex, resolveProject });
+  t.after(() => service.dispose());
+
+  // 1. Repeated cancel and late natural completion after cancel
+  const runA = await service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "Cancel race",
+    context: { projectId: "project-1" },
+    capabilityPolicy: { allow: ["read"], deny: ["files", "commands", "network"] }
+  });
+  await service.cancel(runA.id);
+  await service.cancel(runA.id);
+  codex.emit("notification", {
+    method: "turn/completed",
+    params: { threadId: runA.sessionId, turn: { id: runA.turnId, status: "completed" } }
+  });
+  const afterCancel = await service.getRun(runA.id);
+  assert.equal(afterCancel.state, "cancelled");
+
+  // 2. Cancel after natural completion does not override completed
+  const runB = await service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "Complete then cancel",
+    context: { projectId: "project-1" },
+    capabilityPolicy: { allow: ["read"], deny: ["files", "commands", "network"] }
+  });
+  codex.emit("notification", {
+    method: "turn/completed",
+    params: { threadId: runB.sessionId, turn: { id: runB.turnId, status: "completed" } }
+  });
+  await service.cancel(runB.id);
+  assert.equal((await service.getRun(runB.id)).state, "completed");
+
+  // 3. Upstream failure transitions cleanly to failed without remaining active
+  const runC = await service.spawn({
+    backend: "codex",
+    parentSessionId: "parent",
+    task: "Upstream failure",
+    context: { projectId: "project-1" },
+    capabilityPolicy: { allow: ["read"], deny: ["files", "commands", "network"] }
+  });
+  codex.emit("notification", {
+    method: "turn/completed",
+    params: { threadId: runC.sessionId, turn: { id: runC.turnId, status: "failed", error: { message: "upstream crashed" } } }
+  });
+  const failedRun = await service.getRun(runC.id);
+  assert.equal(failedRun.state, "failed");
+  assert.equal(failedRun.error, "upstream crashed");
+});

@@ -384,6 +384,28 @@ export class SubagentRuntime {
 
     try {
       const started = await adapter.start(snapshot(run), patch => this.update(run.id, patch));
+      const current = this.runs.get(run.id);
+      if (started && typeof started === "object" && current && TERMINAL_RUN_STATES.has(current.state)) {
+        // Cancellation can land after the backend thread/turn was created but
+        // before the adapter returned its ids. The first cancel call then had
+        // no turn id to interrupt. Reconcile that race instead of leaving an
+        // orphaned backend execution whose events this runtime will ignore.
+        const cleanupRun = {
+          ...snapshot(current),
+          sessionId: started.sessionId ?? current.sessionId,
+          turnId: started.turnId ?? current.turnId
+        };
+        if (cleanupRun.sessionId && cleanupRun.turnId) {
+          try {
+            await adapter.cancel(cleanupRun);
+          } catch (error) {
+            current.error = `Backend cleanup after cancellation failed: ${error instanceof Error ? error.message : String(error)}`;
+            current.updatedAt = Date.now();
+            this.#emit(current);
+          }
+        }
+        return snapshot(current);
+      }
       if (started && typeof started === "object") this.update(run.id, started);
       if (this.runs.get(run.id)?.state === "starting") this.update(run.id, { state: "running" });
       return this.getRun(run.id);

@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { OverviewState } from "../../hooks/useOverview.ts";
 import type { MessageKey } from "../../i18n/messages.ts";
 import { securitySummary } from "../security/summary.ts";
+import { buildCompactStatusSummary } from "./summary.ts";
 
 function Tile({ icon, label, value, detail, children }: { icon: IconName; label: string; value: string; detail?: string; children?: React.ReactNode }) {
   return (
@@ -28,6 +29,7 @@ export function SystemOverview({ overview, modules }: { overview: OverviewState;
   const serviceReports = data?.modules.filter((report) => kindOf(report) === "service") ?? [];
   const libraryCount = data?.modules.filter((report) => kindOf(report) === "library").length ?? 0;
   const runningServices = serviceReports.filter((report) => report.state === "running").length;
+  const compactSummary = buildCompactStatusSummary(data, modules);
 
   const metric = (icon: IconName, label: string, value: Metric | undefined) => {
     if (!value) return <Tile icon={icon} label={label} value={t("overview.disconnected")} />;
@@ -69,6 +71,34 @@ export function SystemOverview({ overview, modules }: { overview: OverviewState;
         {metric("cpu", t("overview.cpu"), data?.system.cpu)}
         {metric("memory", t("overview.memory"), data?.system.memory)}
         {metric("disk", t("overview.storage"), data?.system.storage)}
+      </div>
+      <div className="dm-summary-bar" role="region" aria-label={t("overview.summary.title")}>
+        <div className="dm-summary-bar__item">
+          <span className="dm-summary-bar__label">{t("overview.summary.sessions")}</span>
+          <span className="dm-summary-bar__value">
+            {compactSummary.sessions.state === "reported"
+              ? t("overview.summary.sessionsCount", { active: compactSummary.sessions.active, total: compactSummary.sessions.total })
+              : t("overview.summary.unreported")}
+          </span>
+        </div>
+        <div className="dm-summary-bar__item">
+          <span className="dm-summary-bar__label">{t("overview.summary.tasks")}</span>
+          <span className="dm-summary-bar__value">
+            {compactSummary.tasks.state === "reported"
+              ? t("overview.summary.sessionsCount", { active: compactSummary.tasks.active, total: compactSummary.tasks.total })
+              : t("overview.summary.unreported")}
+          </span>
+        </div>
+        <div className="dm-summary-bar__item">
+          <span className="dm-summary-bar__label">{t("overview.summary.apps")}</span>
+          <span className="dm-summary-bar__value">
+            {compactSummary.apps.state === "reported"
+              ? `${t("overview.summary.appsCount", { running: compactSummary.apps.running, total: compactSummary.apps.total })}${
+                  compactSummary.apps.error > 0 ? ` (${t("overview.summary.appsError", { error: compactSummary.apps.error })})` : ""
+                }`
+              : t("overview.summary.unreported")}
+          </span>
+        </div>
       </div>
     </section>
   );

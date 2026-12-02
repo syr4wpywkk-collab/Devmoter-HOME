@@ -39,12 +39,33 @@ function response() {
 function fakePty() {
   const child = new EventEmitter();
   child.writes = [];
+  child.kills = [];
   child.onData = listener => child.on("data", listener);
   child.onExit = listener => child.on("exit", listener);
   child.write = data => child.writes.push(data);
   child.resize = () => {};
-  child.kill = signal => child.emit("exit", { exitCode: null, signal });
+  child.kill = signal => {
+    child.kills.push(signal);
+    child.emit("exit", { exitCode: null, signal });
+  };
   return child;
+}
+
+function fakeSocket() {
+  const socket = new EventEmitter();
+  socket.readyState = 1;
+  socket.bufferedAmount = 0;
+  socket.sent = [];
+  socket.send = (data, callback) => {
+    socket.sent.push(JSON.parse(data));
+    callback?.();
+  };
+  socket.close = (code, reason) => {
+    socket.closed = { code, reason };
+    socket.emit("close");
+  };
+  socket.terminate = () => socket.emit("close");
+  return socket;
 }
 
 function tmuxHarness() {
@@ -63,7 +84,7 @@ function tmuxHarness() {
   };
 }
 
-function makeManager({ storeFile, tmux, children, authenticateDevice, isDeviceActive }) {
+function makeManager({ storeFile, tmux, children, authenticateDevice, isDeviceActive, persistentDetachGraceMs }) {
   return createTerminalManager({
     authPassword: PASSWORD,
     resolveProject: async id => ({ id, name: id, path: `/tmp/${id}` }),
@@ -72,6 +93,7 @@ function makeManager({ storeFile, tmux, children, authenticateDevice, isDeviceAc
     runTmux: tmux.run,
     authenticateDevice,
     isDeviceActive,
+    persistentDetachGraceMs,
     spawnPty: (...args) => {
       const child = fakePty();
       children.push({ child, args });
@@ -155,6 +177,65 @@ test("persistent terminal survives manager restart and re-claim rotates its Http
     }
   } finally {
     first.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("persistent terminal releases an idle tmux attach process and reconnect replay stays monotonic", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "devmoter-terminal-detach-"));
+  const storeFile = join(directory, "sessions.json");
+  const tmux = tmuxHarness();
+  const children = [];
+  const manager = makeManager({ storeFile, tmux, children, persistentDetachGraceMs: 5 });
+  const origin = "https://devmoter.example";
+  try {
+    const createdResponse = response();
+    await manager.create(request({
+      headers: { origin, "x-devmoter-terminal-entry": "explicit" },
+      body: JSON.stringify({ projectId: "project-a", persistent: true, name: "detach-job" })
+    }), createdResponse);
+    assert.equal(createdResponse.statusCode, 201);
+    const id = JSON.parse(createdResponse.body).session.id;
+    const cookie = createdResponse.headers["set-cookie"][0].split(";")[0];
+    assert.equal(children.length, 1);
+
+    const firstTicketResponse = response();
+    await manager.issueSocketTicket(request({ headers: { origin, cookie } }), firstTicketResponse, id);
+    assert.equal(firstTicketResponse.statusCode, 201);
+    const firstTicket = JSON.parse(firstTicketResponse.body).ticket;
+    const firstSession = await manager.authorizeSocket(request(), id, firstTicket, origin);
+    assert.ok(firstSession?.process);
+    const firstSocket = fakeSocket();
+    manager.attachSocket(firstSession, firstSocket, 0);
+    children[0].child.emit("data", "before disconnect\r\n");
+    assert.equal(firstSocket.sent.at(-1).seq, 2);
+    firstSocket.close(1000, "Client detached.");
+
+    await new Promise(resolve => setTimeout(resolve, 30));
+    assert.equal(children[0].child.kills.length, 1, "idle tmux attach client is released");
+    assert.equal(tmux.active.size, 1, "releasing the client does not kill the persistent tmux session");
+    const detachedList = response();
+    await manager.listSessions(request(), detachedList);
+    assert.equal(JSON.parse(detachedList.body).sessions[0].status, "detached");
+
+    const secondTicketResponse = response();
+    await manager.issueSocketTicket(request({ headers: { origin, cookie } }), secondTicketResponse, id);
+    assert.equal(secondTicketResponse.statusCode, 201);
+    const secondTicket = JSON.parse(secondTicketResponse.body).ticket;
+    const secondSession = await manager.authorizeSocket(request(), id, secondTicket, origin);
+    assert.ok(secondSession?.process);
+    assert.equal(children.length, 2, "reattachment creates one replacement tmux attach client");
+    children[1].child.emit("data", "tmux redraw after reattach\r\n");
+
+    const secondSocket = fakeSocket();
+    manager.attachSocket(secondSession, secondSocket, 2);
+    assert.deepEqual(
+      secondSocket.sent.map(item => [item.seq, item.data]),
+      [[3, "tmux redraw after reattach\r\n"]],
+      "the client receives only post-cursor resynchronization output"
+    );
+  } finally {
+    manager.shutdown();
     await rm(directory, { recursive: true, force: true });
   }
 });

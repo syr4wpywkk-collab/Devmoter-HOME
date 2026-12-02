@@ -45,6 +45,7 @@ import { reconnectAfterSync } from "./reconnect-after-sync.mjs";
 import { normalizeCodexThreadList } from "./codex-thread-list.mjs";
 import { normalizeCodexThreadHistory } from "./codex-thread-history.mjs";
 import { createChatDraftBinding } from "./chat-draft.mjs";
+import { discardBackendUpload } from "./backend-uploads.mjs";
 import { createHistoryRetryNotice, latestAssistantText } from "./chat-transcript-actions.mjs";
 import { recoverAfterEventOpen } from "./event-recovery.mjs";
 import { fetchWithTimeout } from "./fetch-with-timeout.mjs";
@@ -409,7 +410,7 @@ export function mountCodexRemote(
   const transcript = root.querySelector<HTMLDivElement>("#cxTranscript")!;
   let followsBottom = true;
   const followLatest = () => {
-    enforceTranscriptLimit(transcript);
+    trimTranscript();
     if (followsBottom) transcript.scrollTop = transcript.scrollHeight;
   };
   transcript.addEventListener("scroll", () => {
@@ -418,15 +419,10 @@ export function mountCodexRemote(
 
   const TRANSCRIPT_NODE_LIMIT = 400;
   function trimTranscript() {
-    if (transcript.childElementCount <= TRANSCRIPT_NODE_LIMIT) return;
-
     const activeRow = activeAssistantBubble?.closest(".cx-message-row") ?? null;
-    let candidate = transcript.firstElementChild;
-    while (transcript.childElementCount > TRANSCRIPT_NODE_LIMIT && candidate) {
-      const next = candidate.nextElementSibling;
-      if (candidate !== activeRow) candidate.remove();
-      candidate = next;
-    }
+    enforceTranscriptLimit(transcript, TRANSCRIPT_NODE_LIMIT, {
+      protect: node => node === activeRow
+    });
   }
   const approval = root.querySelector<HTMLDivElement>("#cxApproval")!;
   const approvalTitle = root.querySelector<HTMLElement>("#cxApprovalTitle")!;
@@ -1839,6 +1835,14 @@ export function mountCodexRemote(
     promptInput.style.height = `${Math.min(promptInput.scrollHeight, 160)}px`;
   }
 
+  function discardUploadedAttachment(attachment: PendingAttachment) {
+    if (!attachment.uploadId) return;
+    void fetch(`/api/codex/upload/${encodeURIComponent(attachment.uploadId)}`, {
+      method: "DELETE",
+      headers: { "x-pocket-operation-id": uid() }
+    }).catch(() => {});
+  }
+
   function renderAttachments() {
     attachmentStrip.replaceChildren();
     attachmentStrip.classList.toggle("hidden", pendingAttachments.length === 0);
@@ -1867,7 +1871,9 @@ export function mountCodexRemote(
       remove.type = "button";
       remove.textContent = "×";
       remove.addEventListener("click", () => {
+        discardUploadedAttachment(attachment);
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
+        if (attachment.uploadId) discardBackendUpload(attachment.uploadId);
         renderAttachments();
       });
       chip.appendChild(remove);

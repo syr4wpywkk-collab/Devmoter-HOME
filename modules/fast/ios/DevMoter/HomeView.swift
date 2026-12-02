@@ -139,6 +139,7 @@ struct PairingView: View {
     let link: PairingLink
     let onConnected: (URL, [HTTPCookie]) -> Void
     let onCancel: () -> Void
+    @ScaledMetric(relativeTo: .largeTitle) private var codeFontSize = 44.0
     @State private var code = ""
     @State private var status = "PCに接続しています…"
     @State private var failed = false
@@ -152,7 +153,7 @@ struct PairingView: View {
                 } else {
                     VStack(spacing: 12) {
                         Text("PCのターミナルにこのコードを入力してください").font(.subheadline)
-                        Text(code).font(.system(size: 44, weight: .semibold, design: .monospaced)).kerning(6)
+                        Text(code).font(.system(size: codeFontSize, weight: .semibold, design: .monospaced)).kerning(6)
                             .textSelection(.enabled)
                     }
                     .padding(24)

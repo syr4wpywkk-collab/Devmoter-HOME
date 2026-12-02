@@ -20,6 +20,14 @@ test("side conversation retains a registered workspace once the agent session st
   assert.doesNotMatch(source, /finally\{if\(scratchId\)await json\("\/api\/projects\//);
 });
 
+test("checkpoint and fork UI preserve source sessions and validate the source point before creating a new session", async () => {
+  const source = await readFile(new URL("../src/session-control.ts", import.meta.url), "utf8");
+  assert.match(source, /point=Number\(raw\);if\(!Number\.isInteger\(point\)\|\|point<1\|\|point>max\)throw new Error/);
+  assert.match(source, /const ms=all\.slice\(0,point\)/);
+  assert.match(source, /createFromContext\(source,cp\.backend,cp\.messages,"checkpoint restore","",cp\.sourcePoint\)/);
+  assert.match(source, /Restored checkpoint into "\+target\.key\+"; original unchanged/);
+});
+
 test("queue UI distinguishes uncertain sends from pending follow-ups", async () => {
   const source = await readFile(new URL("../src/session-control.ts", import.meta.url), "utf8");
   assert.match(source, /t\("sessionControl\.deliveryUncertain"\)/);

@@ -15,6 +15,7 @@ const DEFAULT_MAX_SESSIONS = 4;
 const MAX_SOCKET_CLIENTS_PER_SESSION = 2;
 const MAX_PENDING_SOCKET_TICKETS = 32;
 const SOCKET_TICKET_TTL_MS = 20_000;
+const PERSISTENT_DETACH_GRACE_MS = 5000;
 const MAX_TERMINAL_COLS = 500;
 const MAX_TERMINAL_ROWS = 300;
 const MAX_SESSION_NAME_LENGTH = 48;
@@ -200,6 +201,11 @@ function appendOutputChunk(session, stream, text) {
   }
 }
 
+function outputGapRequiresResync(session, after) {
+  if (!Number.isSafeInteger(after) || after <= 0 || session.seq <= after) return false;
+  return !session.output.length || session.output[0].seq > after + 1;
+}
+
 function publicSession(session) {
   return {
     id: session.id,
@@ -215,7 +221,8 @@ function publicSession(session) {
     closed: session.closed,
     exitCode: session.exitCode,
     signal: session.signal,
-    seq: session.seq
+    seq: session.seq,
+    outputEpoch: session.outputEpoch
   };
 }
 
@@ -227,6 +234,10 @@ export function createTerminalManager(options = {}) {
   const isDeviceActive = typeof options.isDeviceActive === "function" ? options.isDeviceActive : null;
   const spawnPtyImpl = options.spawnPty || spawnPty;
   const maxSessions = Math.max(1, Math.min(16, Math.floor(Number(options.maxSessions) || DEFAULT_MAX_SESSIONS)));
+  const requestedDetachGrace = Number(options.persistentDetachGraceMs ?? PERSISTENT_DETACH_GRACE_MS);
+  const persistentDetachGraceMs = Number.isFinite(requestedDetachGrace)
+    ? Math.max(0, Math.min(60_000, Math.floor(requestedDetachGrace)))
+    : PERSISTENT_DETACH_GRACE_MS;
   const shell = resolveShell(options.shell || process.env.SHELL);
   const sessionStore = options.sessionStoreFile ? new TerminalSessionStore(options.sessionStoreFile) : null;
   const runTmux = options.runTmux || (args => execFileAsync("tmux", args, {
@@ -271,12 +282,16 @@ export function createTerminalManager(options = {}) {
             signal: null,
             lastAttachedAt: null,
             seq: 0,
+            outputEpoch: randomBytes(8).toString("hex"),
             output: [],
             outputBytes: 0,
             listeners: new Set(),
             sockets: new Set(),
             streams: new Set(),
             cleanupTimer: null,
+            detachTimer: null,
+            processQueue: null,
+            processExit: null,
             detaching: false
           });
         }
@@ -308,19 +323,81 @@ export function createTerminalManager(options = {}) {
   }
 
   async function removePersistedSession(session) {
+    if (session.detachTimer) clearTimeout(session.detachTimer);
+    session.detachTimer = null;
     sessions.delete(session.id);
     if (session.persistent && sessionStore && storeLoaded) await persistSessions();
+  }
+
+  function clearPersistentDetachTimer(session) {
+    if (session.detachTimer) clearTimeout(session.detachTimer);
+    session.detachTimer = null;
+  }
+
+  function enqueueProcessOperation(session, operation) {
+    const run = (session.processQueue || Promise.resolve()).then(operation);
+    session.processQueue = run.catch(() => {});
+    return run;
+  }
+
+  function waitForProcessExit(session, timeoutMs) {
+    const exit = session.processExit;
+    if (!exit) return Promise.resolve(false);
+    let timer = null;
+    const timeout = new Promise(resolve => {
+      timer = setTimeout(() => resolve(false), timeoutMs);
+      timer.unref?.();
+    });
+    return Promise.race([exit.then(() => true), timeout]).finally(() => clearTimeout(timer));
+  }
+
+  async function releasePersistentProcess(session, child) {
+    session.detaching = true;
+    try {
+      try { child.kill(); } catch {}
+      if (!await waitForProcessExit(session, 500)) {
+        try { child.kill("SIGKILL"); } catch {}
+        await waitForProcessExit(session, 500);
+      }
+    } finally {
+      if (session.process === child) session.process = null;
+      session.detaching = false;
+    }
+  }
+
+  function schedulePersistentDetach(session) {
+    if (!session.persistent || session.closed || !session.process || session.detaching) return;
+    if (session.sockets.size || session.streams.size) return;
+    if (session.detachTimer) return;
+    session.detachTimer = setTimeout(() => {
+      session.detachTimer = null;
+      void enqueueProcessOperation(session, async () => {
+        if (!session.persistent || session.closed || !session.process || session.detaching) return;
+        if (session.sockets.size || session.streams.size) return;
+        await releasePersistentProcess(session, session.process);
+      }).catch(() => {});
+    }, persistentDetachGraceMs);
+    session.detachTimer.unref?.();
   }
 
   function bindProcess(session, child) {
     session.process = child;
     session.detaching = false;
+    let resolveExit;
+    session.processExit = new Promise(resolve => { resolveExit = resolve; });
     child.onData(chunk => {
+      if (session.process !== child) return;
       session.lastActivityAt = Date.now();
       appendOutput(session, "stdout", chunk);
     });
     child.onExit(({ exitCode, signal }) => {
+      if (session.process !== child) {
+        resolveExit({ exitCode, signal });
+        return;
+      }
       session.process = null;
+      clearPersistentDetachTimer(session);
+      resolveExit({ exitCode, signal });
       if (session.detaching && session.persistent) {
         session.detaching = false;
         return;
@@ -343,34 +420,42 @@ export function createTerminalManager(options = {}) {
   }
 
   async function attachPersistentProcess(session) {
-    if (!session.persistent || session.process || session.closed) return Boolean(session.process);
-    if (session.expiresAt <= Date.now()) {
-      session.closed = true;
-      await callTmux(["kill-session", "-t", session.tmuxName]).catch(() => {});
-      await removePersistedSession(session).catch(() => {});
-      return false;
-    }
-    try {
-      const project = await resolveProject(session.projectId);
-      if (project.path !== session.cwd) return false;
-      await callTmux(["has-session", "-t", session.tmuxName]);
-      const child = spawnPtyImpl("tmux", [...tmuxArgs, "attach-session", "-t", session.tmuxName], {
-        name: "xterm-256color",
-        cols: 80,
-        rows: 24,
-        cwd: session.cwd,
-        env: terminalChildEnv(process.env)
-      });
-      bindProcess(session, child);
-      return true;
-    } catch {
-      session.closed = true;
-      session.exitCode = null;
-      session.signal = null;
-      appendOutput(session, "system", "\r\n[terminal session unavailable]\r\n");
-      await removePersistedSession(session).catch(() => {});
-      return false;
-    }
+    if (!session.persistent || session.closed) return false;
+    return enqueueProcessOperation(session, async () => {
+      if (session.closed) return false;
+      if (session.process) {
+        schedulePersistentDetach(session);
+        return true;
+      }
+      if (session.expiresAt <= Date.now()) {
+        session.closed = true;
+        await callTmux(["kill-session", "-t", session.tmuxName]).catch(() => {});
+        await removePersistedSession(session).catch(() => {});
+        return false;
+      }
+      try {
+        const project = await resolveProject(session.projectId);
+        if (project.path !== session.cwd) return false;
+        await callTmux(["has-session", "-t", session.tmuxName]);
+        const child = spawnPtyImpl("tmux", [...tmuxArgs, "attach-session", "-t", session.tmuxName], {
+          name: "xterm-256color",
+          cols: 80,
+          rows: 24,
+          cwd: session.cwd,
+          env: terminalChildEnv(process.env)
+        });
+        bindProcess(session, child);
+        schedulePersistentDetach(session);
+        return true;
+      } catch {
+        session.closed = true;
+        session.exitCode = null;
+        session.signal = null;
+        appendOutput(session, "system", "\r\n[terminal session unavailable]\r\n");
+        await removePersistedSession(session).catch(() => {});
+        return false;
+      }
+    });
   }
 
   async function auth(req, res) {
@@ -555,15 +640,21 @@ export function createTerminalManager(options = {}) {
         exitCode: null,
         signal: null,
         seq: 0,
+        outputEpoch: randomBytes(8).toString("hex"),
         output: [],
         outputBytes: 0,
         listeners: new Set(),
         sockets: new Set(),
         streams: new Set(),
-        cleanupTimer: null
+        cleanupTimer: null,
+        detachTimer: null,
+        processQueue: null,
+        processExit: null,
+        detaching: false
       };
       sessions.set(id, session);
       bindProcess(session, child);
+      if (persistent) schedulePersistentDetach(session);
 
       appendOutput(session, "system", `[DevMoter terminal · ${project.name}]\r\n`);
       if (persistent) {
@@ -571,6 +662,7 @@ export function createTerminalManager(options = {}) {
           await persistSessions();
         } catch (error) {
           sessions.delete(id);
+          clearPersistentDetachTimer(session);
           session.closed = true;
           child.kill();
           await callTmux(["kill-session", "-t", tmuxName]).catch(() => {});
@@ -580,6 +672,7 @@ export function createTerminalManager(options = {}) {
       }
       if (device && revokedDeviceIds.has(device.id)) {
         sessions.delete(id);
+        clearPersistentDetachTimer(session);
         session.closed = true;
         if (persistent) await callTmux(["kill-session", "-t", tmuxName]).catch(() => {});
         try { child.kill("SIGTERM"); } catch { /* The revoked device cannot retain the new PTY. */ }
@@ -790,6 +883,7 @@ export function createTerminalManager(options = {}) {
     }
     session.lastAttachedAt = Date.now();
     session.sockets.add(socket);
+    clearPersistentDetachTimer(session);
     let inputWindowStartedAt = Date.now();
     let inputWindowMessages = 0;
     const write = item => {
@@ -801,8 +895,11 @@ export function createTerminalManager(options = {}) {
       try { socket.send(JSON.stringify(item), error => { if (error) socket.terminate?.(); }); }
       catch { socket.terminate?.(); }
     };
+    const resync = outputGapRequiresResync(session, after);
+    if (resync) write({ type: "resync", at: Date.now() });
+    const replayAfter = resync ? 0 : after;
     for (const item of session.output) {
-      if (item.seq > after) write(item);
+      if (item.seq > replayAfter) write(item);
     }
     if (session.closed) {
       socket.close(1000, "Terminal process exited.");
@@ -848,6 +945,7 @@ export function createTerminalManager(options = {}) {
     const detach = () => {
       session.listeners.delete(listener);
       session.sockets.delete(socket);
+      schedulePersistentDetach(session);
     };
     socket.once("close", detach);
     socket.once("error", detach);
@@ -883,8 +981,15 @@ export function createTerminalManager(options = {}) {
       res.write(`${JSON.stringify(item)}\n`);
     };
 
+    const requestedAfter = Number(after || 0);
+    const cursorAfter = Number.isSafeInteger(requestedAfter) && requestedAfter > 0 && requestedAfter <= session.seq
+      ? requestedAfter
+      : 0;
+    const resync = outputGapRequiresResync(session, cursorAfter);
+    if (resync) write({ type: "resync", at: Date.now() });
+    const replayAfter = resync ? 0 : cursorAfter;
     for (const item of session.output) {
-      if (item.seq > Number(after || 0)) write(item);
+      if (item.seq > replayAfter) write(item);
     }
 
     if (session.closed) {
@@ -897,6 +1002,7 @@ export function createTerminalManager(options = {}) {
       if (heartbeat) clearInterval(heartbeat);
       session.listeners.delete(listener);
       session.streams?.delete(res);
+      schedulePersistentDetach(session);
     };
     const listener = item => {
       if (!sessionDeviceAllowed(session)) {
@@ -908,6 +1014,7 @@ export function createTerminalManager(options = {}) {
     };
     session.listeners.add(listener);
     session.streams?.add(res);
+    clearPersistentDetachTimer(session);
     heartbeat = setInterval(() => {
       if (!sessionDeviceAllowed(session)) {
         detachStream();
@@ -929,6 +1036,7 @@ export function createTerminalManager(options = {}) {
     if (!session.closed) {
       if (session.persistent) {
         await callTmux(["kill-session", "-t", session.tmuxName]).catch(() => {});
+        clearPersistentDetachTimer(session);
         session.closed = true;
         closeSockets(session, 1000, "Terminal session terminated.");
         if (session.process) session.process.kill("SIGTERM");
@@ -960,6 +1068,7 @@ export function createTerminalManager(options = {}) {
     const affected = [...sessions.values()].filter(session => session.ownerDeviceId === id);
     for (const session of affected) {
       if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+      clearPersistentDetachTimer(session);
       session.closed = true;
       closeSockets(session, 1008, "Trusted device revoked.");
       if (session.persistent) await callTmux(["kill-session", "-t", session.tmuxName]).catch(() => {});
@@ -997,6 +1106,7 @@ export function createTerminalManager(options = {}) {
     for (const session of sessions.values()) {
       if (session.persistent && !session.closed && now >= session.expiresAt) {
         await callTmux(["kill-session", "-t", session.tmuxName]).catch(() => {});
+        clearPersistentDetachTimer(session);
         session.closed = true;
         closeSockets(session, 1000, "Terminal session expired.");
         if (session.process) session.process.kill("SIGTERM");
@@ -1016,6 +1126,7 @@ export function createTerminalManager(options = {}) {
     clearInterval(sweepTimer);
     for (const session of sessions.values()) {
       if (session.cleanupTimer) clearTimeout(session.cleanupTimer);
+      clearPersistentDetachTimer(session);
       closeSockets(session, 1001, "DevMoter is shutting down.");
       if (!session.closed && session.process) {
         if (session.persistent) session.detaching = true;

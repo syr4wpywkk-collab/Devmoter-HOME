@@ -5,6 +5,7 @@ import { mkdtemp, writeFile, chmod, readFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
+  QwenChatError,
   classifyQwenFailure,
   createQwenRunRegistry,
   createQwenStreamParser,
@@ -231,6 +232,32 @@ test("the chat route validates before streaming and allows one turn per session"
   release({ text: "", sessionId: SID });
   await first;
   assert.equal(registry.size, 0);
+});
+
+test("cancel waits for qwen settlement and returns the dynamic resume id", async () => {
+  const registry = createQwenRunRegistry();
+  const res = fakeResponse();
+  const handling = handleQwenChatRequest({
+    res, registry, cwd: "/p", payload: { prompt: "hi", runId: RUN },
+    run: ({ signal, onEvent }) => new Promise((_resolve, reject) => {
+      onEvent({ type: "session", sessionId: SID });
+      signal.addEventListener("abort", () => {
+        setTimeout(() => reject(new QwenChatError("停止しました", 499, "cancelled")), 20);
+      }, { once: true });
+    })
+  });
+  await new Promise(resolve => setImmediate(resolve));
+
+  const cancellation = await registry.cancelAndWait(RUN, 1000);
+  assert.deepEqual(cancellation, { cancelled: true, settled: true, sessionId: SID });
+  await handling;
+  assert.equal(registry.size, 0);
+
+  // The cancel request can arrive just after the aborted stream finished.
+  // The settled result remains available long enough for the client to learn
+  // which qwen session is safe to resume.
+  const late = await registry.cancelAndWait(RUN, 10);
+  assert.deepEqual(late, { cancelled: false, settled: true, sessionId: SID });
 });
 
 test("server keeps the Qwen chat behind the operation claim and adds a cancel route", async () => {

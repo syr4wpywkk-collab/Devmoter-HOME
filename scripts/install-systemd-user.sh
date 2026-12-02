@@ -57,6 +57,15 @@ if [[ "$CONFIG_HOME" != /* ]] || [ -L "$CONFIG_HOME" ] || [ -L "$CONFIG_HOME/sys
   exit 1
 fi
 
+if [ -L "$ENV_DIR" ] || [ -L "$ENV_FILE" ] || { [ -e "$ENV_FILE" ] && [ ! -f "$ENV_FILE" ]; }; then
+  echo "Refusing a symlinked or non-regular DevMoter HOME env configuration path." >&2
+  exit 1
+fi
+if [ "$MODE" = install ]; then
+  if [ -d "$ENV_DIR" ]; then chmod 700 "$ENV_DIR"; fi
+  if [ -f "$ENV_FILE" ]; then chmod 600 "$ENV_FILE"; fi
+fi
+
 # The operator-edited env file is the shared non-secret runtime configuration.
 # It is parsed as data (never sourced) and wins over process environment so the
 # rendered units and HOME's later EnvironmentFile= read the same values.
@@ -328,9 +337,10 @@ if [ ! -e "$ENV_FILE" ]; then
       });' || true)"
     [[ "$ts_name" =~ ^[A-Za-z0-9.-]+$ ]] || ts_name=""
   fi
-  (
-    umask 077
-    {
+  env_tmp="$(mktemp "$ENV_DIR/.env.XXXXXX")"
+  trap 'rm -f "$env_tmp"' EXIT
+  chmod 600 "$env_tmp"
+  {
       echo "# DevMoter HOME runtime settings (KEY=value per line, no shell expansion, no secrets)."
       echo "# Run devmoter after editing. Orchestration ports: DEVMOTER_HOME_PORT,"
       echo "# DEVMOTER_SECURITY_PORT, DEVMOTER_FAST_PORT, DEVMOTER_BASE_PORT,"
@@ -359,8 +369,10 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# Passkeys through Tailscale Serve (https):"
       echo "# DEVMOTER_PASSKEY_RP_ID=${ts_name:-your-pc.your-tailnet.ts.net}"
       echo "# DEVMOTER_PASSKEY_ORIGINS=https://${ts_name:-your-pc.your-tailnet.ts.net},http://localhost:$PORT"
-    } > "$ENV_FILE"
-  )
+  } > "$env_tmp"
+  chmod 600 "$env_tmp"
+  mv -f "$env_tmp" "$ENV_FILE"
+  trap - EXIT
   echo "created: $ENV_FILE${ts_name:+ (Tailscale: $ts_name)}"
 fi
 
@@ -383,12 +395,19 @@ for unit in "${UNITS[@]}"; do
     changed+=("$unit:$state")
   fi
 done
+reload_pending="$UNIT_DIR/.devmoter-reload-pending"
 if [ "${#changed[@]}" -eq 0 ]; then
+  if [ -e "$reload_pending" ]; then
+    command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; unit reload is still pending." >&2; exit 1; }
+    systemctl --user daemon-reload
+    rm -f "$reload_pending"
+  fi
   ensure_boot_persistence
   exit 0
 fi
 command -v systemctl >/dev/null 2>&1 || { echo "systemctl is unavailable; no service changes made." >&2; exit 1; }
 mkdir -p "$UNIT_DIR"
+: > "$reload_pending"
 staged=""
 trap 'rm -f "$staged"' EXIT
 for entry in "${changed[@]}"; do
@@ -405,4 +424,5 @@ for entry in "${changed[@]}"; do
   fi
 done
 systemctl --user daemon-reload
+rm -f "$reload_pending"
 ensure_boot_persistence

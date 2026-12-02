@@ -166,3 +166,71 @@ test("a project opened from GitHub is followed by open event streams", async () 
   const handler = source.slice(source.indexOf("async function githubOpen("), source.indexOf("async function githubFetch("));
   assert.match(handler, /for \(const follow of openCodeEventFollowers\) follow\(result\.path\)/);
 });
+
+test("fresh registry, initial location and first OpenCode session agree on configured directory", async () => {
+  const home = await realpath(await mkdtemp(join(tmpdir(), "devmoter-default-project-")));
+  const defaultDir = join(home, "open-code-project");
+  const codexDir = join(home, "codex-project");
+  await mkdir(defaultDir);
+  await mkdir(codexDir);
+  const fixture = JSON.parse(await readFile(new URL("./fixtures/opencode/opencode-v1.19.5.json", import.meta.url), "utf8"));
+  const sessionDirectories = [];
+  const upstream = http.createServer((req, res) => {
+    const directory = String(req.headers["x-opencode-directory"] || "");
+    let payload = fixture[req.url] ?? {};
+    if (req.url === "/api/location") payload = { directory };
+    if (req.method === "POST" && req.url === "/api/session") {
+      sessionDirectories.push(directory);
+      payload = { id: "ses_default", agent: "plan", location: { directory } };
+    }
+    req.resume();
+    res.writeHead(200, { "content-type": "application/json" });
+    res.end(JSON.stringify(payload));
+  });
+  upstream.listen(0, "127.0.0.1");
+  await once(upstream, "listening");
+  const port = await freePort();
+  const password = "fixture-project-password";
+  const child = spawn(process.execPath, ["server.mjs"], {
+    cwd: repoRoot,
+    env: {
+      ...process.env, HOME: home,
+      POCKET_HOST: "127.0.0.1", POCKET_PORT: String(port),
+      OPENCODE_URL: `http://127.0.0.1:${upstream.address().port}`,
+      OPENCODE_DIRECTORY: defaultDir, CODEX_CWD: codexDir,
+      DEVMOTER_AUTH_PASSWORD: password
+    },
+    stdio: ["ignore", "pipe", "pipe"]
+  });
+  try {
+    await waitForReady(child);
+    const base = `http://127.0.0.1:${port}`;
+    const headers = { authorization: `Basic ${Buffer.from(`devmoter:${password}`).toString("base64")}`, origin: base };
+    const call = async (path, init = {}) => {
+      const response = await fetch(base + path, { ...init, headers: { ...headers, ...init.headers }, signal: AbortSignal.timeout(4000) });
+      assert.equal(response.status, 200, await response.clone().text());
+      return response.json();
+    };
+    const location = await call("/api/opencode/location");
+    const { projects } = await call("/api/projects");
+    assert.deepEqual(projects.map(project => project.path), [defaultDir, codexDir]);
+    assert.equal(location.directory, projects[0].path);
+    const session = await call("/api/opencode/session", {
+      method: "POST",
+      headers: {
+        "content-type": "application/json",
+        "x-pocket-project-id": projects[0].id,
+        "x-pocket-operation-id": "initial-project-session",
+        "x-pocket-agent-mode": "plan"
+      },
+      body: JSON.stringify({ agent: "plan" })
+    });
+    assert.equal(session.id, "ses_default");
+    assert.deepEqual(sessionDirectories, [location.directory]);
+  } finally {
+    child.kill();
+    upstream.closeAllConnections();
+    upstream.close();
+    await rm(home, { recursive: true, force: true });
+  }
+});

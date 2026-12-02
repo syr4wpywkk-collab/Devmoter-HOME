@@ -5,7 +5,10 @@ import { readHandle, withOpenFile } from "./safe-file.mjs";
 
 const DEFAULT_EXCLUDED_DIRS = new Set([
   ".git", "node_modules", "dist", "build", ".next", ".nuxt", ".cache",
-  ".venv", "venv", "vendor", "coverage", "target", "out",
+  ".venv", "venv", "vendor", "coverage", "target", "out"
+]);
+
+const DEFAULT_SENSITIVE_DIRS = new Set([
   ".ssh", ".aws", ".gnupg", ".docker", ".kube"
 ]);
 
@@ -127,7 +130,7 @@ export function createProjectIndex(options = {}) {
   if (!stateDir || typeof resolveProject !== "function") {
     throw new Error("Project index requires stateDir and resolveProject.");
   }
-  const rebuildChains = new Map();
+  const operationChains = new Map();
 
   function fileFor(projectId) {
     return join(stateDir, `${safeId(projectId)}.json`);
@@ -201,7 +204,7 @@ export function createProjectIndex(options = {}) {
             skipped.push({ path: rel, reason: "vendor-or-build-directory" });
             continue;
           }
-          if (defaultSensitive(rel)) {
+          if (DEFAULT_SENSITIVE_DIRS.has(entry.name) || defaultSensitive(rel)) {
             skipped.push({ path: rel, reason: "sensitive-directory-default" });
             continue;
           }
@@ -326,11 +329,11 @@ export function createProjectIndex(options = {}) {
 
   function enqueue(projectId, operation) {
     const key = String(projectId || "");
-    const prior = rebuildChains.get(key) || Promise.resolve();
+    const prior = operationChains.get(key) || Promise.resolve();
     const current = prior.then(operation, operation);
-    rebuildChains.set(key, current);
+    operationChains.set(key, current);
     const cleanup = () => {
-      if (rebuildChains.get(key) === current) rebuildChains.delete(key);
+      if (operationChains.get(key) === current) operationChains.delete(key);
     };
     current.then(cleanup, cleanup);
     return current;

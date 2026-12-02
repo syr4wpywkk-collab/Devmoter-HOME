@@ -280,3 +280,23 @@ test("activity feed state keeps loading, offline, unreported, invalid, empty and
   assert.equal(activityFeedState({ ...input, report: valid, empty: true }), "empty");
   assert.equal(activityFeedState({ ...input, report: valid }), "reported");
 });
+
+test("Wrapper not-configured/offline/online states are distinct and Office/Math Engine are excluded from service denominator", () => {
+  const serviceModules = catalogModules.filter((module) => module.kind === "service");
+  assert.equal(serviceModules.some((module) => module.id === "office" || module.id === "math-engine"), false);
+  assert.equal(serviceModules.length, 5);
+
+  const coverage = integrationCoverage(catalogModules, [
+    statusReport("fast", { state: "online", integration: { health: health("fast") } }),
+    statusReport("devagent", { state: "online", integration: { health: health("devagent") } }),
+    statusReport("base", { state: "online", integration: { health: health("base") } }),
+    statusReport("security-agent", { state: "online", integration: { health: health("security-agent") } }),
+    statusReport("wrapper", { state: "not_configured", reason: "not_configured" }),
+    statusReport("office", { state: "online" }),
+    statusReport("math-engine", { state: "online" })
+  ]);
+  assert.equal(coverage.total, 5);
+  assert.equal(coverage.reported, 4);
+  assert.equal(coverage.unreported, 1);
+  assert.equal(coverage.libraries, 2);
+});

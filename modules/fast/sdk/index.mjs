@@ -1,4 +1,5 @@
 import { randomUUID } from "node:crypto";
+import { redactSecretPatternsInText, redactSecretsInText } from "../shared/secret-patterns.mjs";
 
 export const DEVMOTER_API_VERSION = 1;
 
@@ -42,6 +43,46 @@ function operationId(prefix = "devmoter") {
 function basicAuthorization(username, password) {
   if (!password) return "";
   return "Basic " + Buffer.from(String(username || "devmoter") + ":" + String(password), "utf8").toString("base64");
+}
+
+const MAX_SDK_ERROR_TEXT = 500;
+const SENSITIVE_DATA_KEY = /(?:authorization|cookie|password|passwd|secret|api[-_]?key|token|private[-_]?key)/i;
+
+function credentialSecrets(username, password) {
+  const secret = String(password || "");
+  return [
+    secret,
+    secret ? basicAuthorization(username, secret) : "",
+    secret ? Buffer.from(String(username || "devmoter") + ":" + secret, "utf8").toString("base64") : ""
+  ].filter(Boolean);
+}
+
+function sanitizeSdkText(value, secrets, { firstLine = true } = {}) {
+  let text = redactSecretPatternsInText(redactSecretsInText(String(value ?? ""), secrets));
+  if (firstLine) text = text.split(/[\r\n]/, 1)[0];
+  text = text.replace(/[\u0000-\u001f\u007f]/g, " ").replace(/\s+/g, " ").trim();
+  return Array.from(text).slice(0, MAX_SDK_ERROR_TEXT).join("");
+}
+
+function sanitizeSdkData(value, secrets, depth = 0) {
+  // Error data follows the same one-line public contract as the message:
+  // later lines of an upstream error string can carry stack frames.
+  if (typeof value === "string") return sanitizeSdkText(value, secrets);
+  if (depth > 6 || value === null || typeof value !== "object") return value;
+  if (Array.isArray(value)) return value.slice(0, 100).map(item => sanitizeSdkData(item, secrets, depth + 1));
+  const output = {};
+  for (const [key, entry] of Object.entries(value).slice(0, 100)) {
+    output[key] = SENSITIVE_DATA_KEY.test(key) ? "[REDACTED]" : sanitizeSdkData(entry, secrets, depth + 1);
+  }
+  return output;
+}
+
+function responseErrorMessage(payload, status, secrets) {
+  const raw = typeof payload?.error === "string" ? payload.error
+    : typeof payload?.error?.message === "string" ? payload.error.message
+      : typeof payload?.message === "string" ? payload.message
+        : "DevMoter HTTP " + status;
+  return sanitizeSdkText(raw, secrets) || "DevMoter HTTP " + status;
 }
 
 function isMutation(method) {
@@ -165,6 +206,7 @@ export class DevMoterClient {
       requestHeaders.set("x-pocket-operation-id", requestedOperationId);
     }
 
+    const secrets = credentialSecrets(this.username, this.password);
     let response;
     try {
       response = await this.fetchImpl(url, {
@@ -176,12 +218,20 @@ export class DevMoterClient {
       });
     } catch (cause) {
       throw new DevMoterError(
-        cause instanceof Error ? cause.message : String(cause),
+        sanitizeSdkText(cause instanceof Error ? cause.message : String(cause), secrets) || "DevMoter network request failed",
         { code: "network_error" }
       );
     }
 
-    const text = await response.text();
+    let text;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw new DevMoterError(
+        cause instanceof Error ? cause.message : String(cause),
+        { code: "network_error" }
+      );
+    }
     let payload = null;
     if (text) {
       try {
@@ -193,11 +243,11 @@ export class DevMoterClient {
 
     if (!response.ok) {
       throw new DevMoterError(
-        payload?.error || "DevMoter HTTP " + response.status,
+        responseErrorMessage(payload, response.status, secrets),
         {
           status: response.status,
-          code: payload?.code || "http_error",
-          data: payload
+          code: typeof payload?.code === "string" ? sanitizeSdkText(payload.code, secrets) : "http_error",
+          data: sanitizeSdkData(payload, secrets)
         }
       );
     }
@@ -247,6 +297,7 @@ export class DevMoterClient {
     const authorization = this.authHeader();
     if (authorization) headers.set("authorization", authorization);
 
+    const secrets = credentialSecrets(this.username, this.password);
     let response;
     try {
       response = await this.fetchImpl(url, {
@@ -258,21 +309,29 @@ export class DevMoterClient {
       });
     } catch (cause) {
       throw new DevMoterError(
-        cause instanceof Error ? cause.message : String(cause),
+        sanitizeSdkText(cause instanceof Error ? cause.message : String(cause), secrets) || "DevMoter network request failed",
         { code: "network_error" }
       );
     }
 
     if (!response.ok) {
-      const text = await response.text();
+      let text;
+    try {
+      text = await response.text();
+    } catch (cause) {
+      throw new DevMoterError(
+        cause instanceof Error ? cause.message : String(cause),
+        { code: "network_error" }
+      );
+    }
       let payload = null;
       try { payload = text ? JSON.parse(text) : null; } catch {}
       throw new DevMoterError(
-        payload?.error || "DevMoter HTTP " + response.status,
+        responseErrorMessage(payload, response.status, secrets),
         {
           status: response.status,
-          code: payload?.code || "http_error",
-          data: payload
+          code: typeof payload?.code === "string" ? sanitizeSdkText(payload.code, secrets) : "http_error",
+          data: sanitizeSdkData(payload, secrets)
         }
       );
     }
@@ -285,36 +344,61 @@ export class DevMoterClient {
     const reader = response.body.getReader();
     const decoder = new TextDecoder();
     let buffer = "";
+    let streamDone = false;
 
-    while (true) {
-      const { done, value } = await reader.read();
-      buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
-      const lines = buffer.split("\n");
-      buffer = lines.pop() || "";
-
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (!trimmed) continue;
+    try {
+      while (true) {
+        let readResult;
         try {
-          yield JSON.parse(trimmed);
+          readResult = await reader.read();
+        } catch (cause) {
+          throw new DevMoterError(
+            cause instanceof Error ? cause.message : String(cause),
+            { code: "network_error" }
+          );
+        }
+        const { done, value } = readResult;
+        buffer += decoder.decode(value || new Uint8Array(), { stream: !done });
+        const lines = buffer.split("\n");
+        buffer = lines.pop() || "";
+
+        for (const line of lines) {
+          const trimmed = line.trim();
+          if (!trimmed) continue;
+          try {
+            yield JSON.parse(trimmed);
+          } catch {
+            throw new DevMoterError("Invalid stream-JSON event", {
+              code: "invalid_stream_event",
+              data: { line: trimmed.slice(0, 500) }
+            });
+          }
+        }
+        if (done) {
+          streamDone = true;
+          break;
+        }
+      }
+
+      if (buffer.trim()) {
+        try {
+          yield JSON.parse(buffer.trim());
         } catch {
-          throw new DevMoterError("Invalid stream-JSON event", {
+          throw new DevMoterError("Invalid final stream-JSON event", {
             code: "invalid_stream_event",
-            data: { line: trimmed.slice(0, 500) }
+            data: { line: sanitizeSdkText(buffer.trim(), secrets, { firstLine: false }) }
           });
         }
       }
-      if (done) break;
-    }
-
-    if (buffer.trim()) {
-      try {
-        yield JSON.parse(buffer.trim());
-      } catch {
-        throw new DevMoterError("Invalid final stream-JSON event", {
-          code: "invalid_stream_event"
-        });
+    } finally {
+      if (!streamDone) {
+        try {
+          await reader.cancel();
+        } catch {}
       }
+      try {
+        reader.releaseLock();
+      } catch {}
     }
   }
 
