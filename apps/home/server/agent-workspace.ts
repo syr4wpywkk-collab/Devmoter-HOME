@@ -7,6 +7,7 @@ import { sendModuleError } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { homePublicOrigin, matchesHomeBrowserOrigin, isJsonRequest } from "./public-origin.ts";
 import { readCapped } from "./module-status.ts";
+import { revalidateHomeSession, watchHomeSession } from "./workspace-session.ts";
 import { readHomeServiceToken } from "./service-token.ts";
 
 export const AGENT_WORKSPACE_PREFIX = HOME_API_PREFIX + "/workspaces/agent";
@@ -142,16 +143,14 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const close = () => controller.abort();
     res.once("close", close);
     try {
-      if (sso) {
-        // Recheck after body collection without extending the user's idle timeout.
-        req.headers["x-devmoter-background"] = "1";
-        const fresh = await auth.check(req);
-        if (typeof fresh === "string" || fresh.id !== session.id || fresh.user !== session.user ||
-            fresh.state !== "active" || !fresh.current || !fresh.thisDevice || fresh.suspicious !== false) {
-          return error(res, fresh === "unavailable" ? 503 : 403, "home_session_denied", "HOME session is no longer valid");
-        }
-      }
+      const before = await revalidateHomeSession(auth, req, session);
+      if (before !== 200 || controller.signal.aborted) return error(res, before === 200 ? 503 : before, "home_session_denied", "HOME session is no longer valid");
       const upstream = await fetcher(new URL(route.path, base), { method, headers, body, redirect: "manual", signal: controller.signal });
+      const after = await revalidateHomeSession(auth, req, session);
+      if (after !== 200 || controller.signal.aborted) {
+        await upstream.body?.cancel();
+        return error(res, after === 200 ? 503 : after, "home_session_denied", "HOME session is no longer valid");
+      }
       const type = upstream.headers.get("content-type") ?? "";
       if (upstream.status >= 300 && upstream.status < 400) {
         await upstream.body?.cancel();
@@ -168,13 +167,18 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
         res.setHeader("X-Accel-Buffering", "no");
         res.flushHeaders();
         const reader = upstream.body.getReader();
+        const stopWatch = watchHomeSession(auth, req, session, controller, () => { res.end(); });
+        const cancelReader = () => { void reader.cancel().catch(() => {}); };
+        controller.signal.addEventListener("abort", cancelReader, { once: true });
         try {
           for (;;) {
             const next = await reader.read();
-            if (next.done) break;
+            if (next.done || controller.signal.aborted) break;
             if (!res.write(next.value)) await once(res, "drain", { signal: controller.signal });
           }
         } finally {
+          stopWatch();
+          controller.signal.removeEventListener("abort", cancelReader);
           await reader.cancel().catch(() => {});
         }
         res.end();
@@ -186,6 +190,8 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
       }
       const raw = await readCapped(upstream, JSON_LIMIT);
       if (raw === null) return error(res, 502, "agent_bad_response", "Agent response too large");
+      const finalCheck = await revalidateHomeSession(auth, req, session);
+      if (finalCheck !== 200 || controller.signal.aborted) return error(res, finalCheck === 200 ? 503 : finalCheck, "home_session_denied", "HOME session is no longer valid");
       const payload: unknown = JSON.parse(raw);
       if (method === "POST" && route.path === "/api/auth/login" && upstream.ok) {
         const set = upstream.headers.get("set-cookie") ?? "";

@@ -7,6 +7,7 @@ import { type HomeAuth, parseCookies, DEVICE_COOKIE } from "./home-auth.ts";
 import { sendJson } from "./http.ts";
 import { isLoopbackHost, parseLoopbackUrl } from "./loopback.ts";
 import { readCapped } from "./module-status.ts";
+import { revalidateHomeSession, watchHomeSession } from "./workspace-session.ts";
 
 // Keep the HOME auth cookie's existing path; do not broaden it to /apps/*.
 export const FAST_UI_API = HOME_API_PREFIX + "/workspaces/fast-ui";
@@ -218,7 +219,14 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
         const rawGuard = await readCapped(guard, 128 * 1024);
         if (!guard.ok || rawGuard === null || JSON.parse(rawGuard)?.decision !== "allow") return fail(res, 403, "FAST safety review requires host attention");
       }
+      const before = await revalidateHomeSession(auth, req, session);
+      if (before !== 200 || controller.signal.aborted) return fail(res, before === 200 ? 503 : before, "HOME session is no longer valid");
       const upstream = await fetcher(new URL(route, base), { method, headers, body, signal: controller.signal, redirect: "manual" });
+      const after = await revalidateHomeSession(auth, req, session);
+      if (after !== 200 || controller.signal.aborted) {
+        await upstream.body?.cancel();
+        return fail(res, after === 200 ? 503 : after, "HOME session is no longer valid");
+      }
       if (stream && upstream.ok) {
         if (!upstream.body || !/^text\/event-stream(?:\s*;|$)/i.test(upstream.headers.get("content-type") ?? "")) {
           await upstream.body?.cancel(); return fail(res, 502, "Invalid FAST event stream");
@@ -229,13 +237,20 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
         res.setHeader("X-Accel-Buffering", "no");
         res.flushHeaders();
         const reader = upstream.body.getReader();
+        const stopWatch = watchHomeSession(auth, req, session, controller, () => { res.end(); });
+        const cancelReader = () => { void reader.cancel().catch(() => {}); };
+        controller.signal.addEventListener("abort", cancelReader, { once: true });
         try {
           for (;;) {
             const next = await reader.read();
-            if (next.done) break;
+            if (next.done || controller.signal.aborted) break;
             if (!res.write(next.value)) await once(res, "drain", { signal: controller.signal });
           }
-        } finally { await reader.cancel().catch(() => {}); }
+        } finally {
+          stopWatch();
+          controller.signal.removeEventListener("abort", cancelReader);
+          await reader.cancel().catch(() => {});
+        }
         res.end();
         return;
       }
@@ -246,6 +261,8 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
       }
       const raw = await readCapped(upstream, MAX_RESPONSE);
       if (raw === null) return fail(res, 502, "FAST response too large");
+      const finalCheck = await revalidateHomeSession(auth, req, session);
+      if (finalCheck !== 200 || controller.signal.aborted) return fail(res, finalCheck === 200 ? 503 : finalCheck, "HOME session is no longer valid");
       const data: unknown = JSON.parse(raw);
       if (method === "POST" && AUTH_WRITES.has(route.slice("/api/".length)) && upstream.ok) {
         const projected = upstream.headers.getSetCookie().map(v => projectCookie(v, binding)).filter((v): v is string => v !== null);

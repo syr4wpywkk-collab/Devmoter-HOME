@@ -6,7 +6,7 @@ import type { RuntimeConfig } from "./config.ts";
 import { makeSpawnRunner, type CommandRunner } from "./systemd.ts";
 
 export interface ServiceTokenBinding {
-  id: "home" | "fast" | "base" | "devagent";
+  id: "home" | "fast" | "base" | "devagent" | "home-agent-gateway";
   principal: string;
   signIn: boolean;
   fileName: string;
@@ -16,7 +16,8 @@ export const SERVICE_TOKEN_BINDINGS: readonly ServiceTokenBinding[] = [
   { id: "home", principal: "service:home", signIn: false, fileName: "home.token" },
   { id: "fast", principal: "agent:fast-codex", signIn: false, fileName: "fast.token" },
   { id: "base", principal: "service:base", signIn: false, fileName: "base.token" },
-  { id: "devagent", principal: "service:devagent", signIn: false, fileName: "devagent.token" }
+  { id: "devagent", principal: "service:devagent", signIn: false, fileName: "devagent.token" },
+  { id: "home-agent-gateway", principal: "service:home-agent-gateway", signIn: false, fileName: "home-agent-gateway.token" }
 ] as const;
 
 const TOKEN_PATTERN = /^dsasvc_[0-9a-f]{64}$/;
@@ -155,7 +156,8 @@ export function serviceTokenFile(config: RuntimeConfig, id: ServiceTokenBinding[
 
 export function scopedServiceTokenBindings(config: RuntimeConfig): ServiceTokenBinding[] {
   const fastSignIn = Boolean(config.settings.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER?.value.trim());
-  return SERVICE_TOKEN_BINDINGS.map((binding) => binding.id === "fast" ? { ...binding, signIn: fastSignIn } : binding);
+  const sso = config.settings.DEVMOTER_HOME_AGENT_SSO?.value.trim() === "1" && config.modules.agent.enabled.value && config.security.enabled.value && config.home.auth.value === "required" && /^[A-Za-z0-9._-]{1,64}$/.test(config.settings.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER?.value ?? "");
+  return SERVICE_TOKEN_BINDINGS.filter(binding => binding.id !== "home-agent-gateway" || sso).map((binding) => binding.id === "fast" ? { ...binding, signIn: fastSignIn } : binding);
 }
 
 export function bindingsForRuntime(config: RuntimeConfig): ServiceTokenBinding[] {
@@ -163,7 +165,8 @@ export function bindingsForRuntime(config: RuntimeConfig): ServiceTokenBinding[]
     binding.id === "home" ||
     (binding.id === "fast" && config.modules.fast.enabled.value) ||
     (binding.id === "base" && config.modules.base.enabled.value) ||
-    (binding.id === "devagent" && config.modules.agent.enabled.value)
+    (binding.id === "devagent" && config.modules.agent.enabled.value) ||
+    binding.id === "home-agent-gateway"
   );
 }
 

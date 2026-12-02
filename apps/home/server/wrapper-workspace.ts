@@ -7,6 +7,7 @@ import { applySecurityHeaders, rejectForeignHost, sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { matchesHomeBrowserOrigin } from "./public-origin.ts";
 import { readCapped } from "./module-status.ts";
+import { revalidateHomeSession } from "./workspace-session.ts";
 import { createStaticHandler } from "./static.ts";
 
 export const WRAPPER_MOUNT = "/apps/wrapper/";
@@ -105,6 +106,8 @@ export function createWrapperWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick
         headers["content-type"] = "application/json";
         headers.origin = base.origin;
       }
+      const before = await revalidateHomeSession(auth, req, session);
+      if (before !== 200 || controller.signal.aborted) return error(res, before === 200 ? 503 : before, "HOME session is no longer valid");
       const upstream = await fetcher(new URL(route, base), { method, headers, body, redirect: "manual", signal: controller.signal });
       if (upstream.status >= 300 && upstream.status < 400 || !/^application\/json(?:\s*;|$)/i.test(upstream.headers.get("content-type") ?? "")) {
         await upstream.body?.cancel();
@@ -112,6 +115,8 @@ export function createWrapperWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick
       }
       const raw = await readCapped(upstream, RESPONSE_LIMIT);
       if (raw === null) return error(res, 502, "Wrapper response too large");
+      const finalCheck = await revalidateHomeSession(auth, req, session);
+      if (finalCheck !== 200 || controller.signal.aborted) return error(res, finalCheck === 200 ? 503 : finalCheck, "HOME session is no longer valid");
       const data: unknown = JSON.parse(raw);
       if (route === "/api/bootstrap") {
         if (!data || typeof data !== "object" || Array.isArray(data)) return error(res, 502, "Invalid Wrapper bootstrap");

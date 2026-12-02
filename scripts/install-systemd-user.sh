@@ -41,11 +41,12 @@ HOME_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/home.token"
 FAST_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/fast.token"
 BASE_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/base.token"
 DEVAGENT_SERVICE_TOKEN_FILE="$SERVICE_TOKEN_DIR/devagent.token"
+HOME_AGENT_GATEWAY_TOKEN_FILE="$SERVICE_TOKEN_DIR/home-agent-gateway.token"
 SAFE_PATH='^/[A-Za-z0-9_./+-]+$'
 
 # systemd unit values have their own escaping and % specifiers; only plain paths are rendered.
 for value in "$REPO" "$ENV_FILE" "$SECURITY_BIN" "${DEVMOTER_SECURITY_DIR:-$HOME/.devmoter/security}" \
-  "$SERVICE_TOKEN_DIR" "$HOME_SERVICE_TOKEN_FILE" "$FAST_SERVICE_TOKEN_FILE" "$BASE_SERVICE_TOKEN_FILE" "$DEVAGENT_SERVICE_TOKEN_FILE"; do
+  "$SERVICE_TOKEN_DIR" "$HOME_SERVICE_TOKEN_FILE" "$FAST_SERVICE_TOKEN_FILE" "$BASE_SERVICE_TOKEN_FILE" "$DEVAGENT_SERVICE_TOKEN_FILE" "$HOME_AGENT_GATEWAY_TOKEN_FILE"; do
   if [[ ! "$value" =~ $SAFE_PATH ]]; then
     echo "Path contains characters unsafe for the systemd unit: $value" >&2
     exit 1
@@ -169,6 +170,12 @@ if [ -n "$FAST_SIGN_IN_USER" ] && [[ ! "$FAST_SIGN_IN_USER" =~ ^[A-Za-z0-9._-]{1
   exit 1
 fi
 
+AGENT_SSO="$(setting DEVMOTER_HOME_AGENT_SSO 0)"
+case "$AGENT_SSO" in 0|1) ;; *) echo "DEVMOTER_HOME_AGENT_SSO must be 0 or 1." >&2; exit 1 ;; esac
+if [ "$AGENT_SSO" = 1 ] && { [ "$HOME_AUTH" != required ] || [ "$SECURITY_AGENT_ENABLED" != 1 ] || ! has_module agent || [ -z "$FAST_SIGN_IN_USER" ]; }; then
+  echo "Agent SSO requires Agent, Security Agent, HOME auth=required and an explicit owner." >&2; exit 1
+fi
+
 # Explicitly propagate the same opt-in configuration to all three services.
 CHAT_OWNER="$(setting DEVMOTER_SECURITY_CHAT_OWNER "")"
 CHAT_ENV=""
@@ -240,6 +247,10 @@ if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
   if [ -n "$FAST_SIGN_IN_USER" ]; then FAST_SECURITY_ENV+="Environment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"; fi
   BASE_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$BASE_SERVICE_TOKEN_FILE\n"
   AGENT_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$DEVAGENT_SERVICE_TOKEN_FILE\n"
+fi
+if [ "$AGENT_SSO" = 1 ]; then
+  HOME_SECURITY_ENV+="Environment=DEVMOTER_HOME_AGENT_SSO=1\nEnvironment=DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE=$HOME_AGENT_GATEWAY_TOKEN_FILE\nEnvironment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"
+  AGENT_SECURITY_ENV+="Environment=DEVMOTER_AGENT_HOME_SSO=1\n"
 fi
 if [ -n "$FAST_WORKSPACE_ORIGIN" ]; then
   FAST_SECURITY_ENV+="Environment=DEVMOTER_PUBLIC_ORIGIN=$FAST_WORKSPACE_ORIGIN\n"
@@ -393,6 +404,7 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_HOME_MODULES=fast,base,agent,wrapper"
       echo "# Sign-in with a Security Agent account (devmoter security identity init --user NAME):"
       echo "# DEVMOTER_HOME_AUTH=required"
+      echo "# DEVMOTER_HOME_AGENT_SSO=1 # optional: requires HOME auth and explicit owner"
       echo "# Tailscale Serve: allowing this name lets every device on the tailnet reach HOME;"
       echo "# devmoter refuses it unless DEVMOTER_HOME_AUTH=required is set too."
       echo "# DEVMOTER_HOME_ALLOWED_HOSTS=${ts_name:-your-pc.your-tailnet.ts.net}"
@@ -411,6 +423,7 @@ if [ "$MODE" = "install" ] && [ "$SECURITY_AGENT_ENABLED" -eq 1 ] && [ -x "$SECU
   if has_module fast; then token_bindings+=(fast); fi
   if has_module base; then token_bindings+=(base); fi
   if has_module agent; then token_bindings+=(devagent); fi
+  if [ "$AGENT_SSO" = 1 ]; then token_bindings+=(home-agent-gateway); fi
   if ! XDG_CONFIG_HOME="$CONFIG_HOME" DEVMOTER_SECURITY_BIN_DIR="${SECURITY_BIN%/*}" "$NODE" "$REPO/runtime/src/cli.ts" provision-service-tokens "${token_bindings[@]}"; then
     echo "warning: per-service Security Agent tokens could not all be provisioned; protected operations will fail closed until devmoter provisions them." >&2
   fi
