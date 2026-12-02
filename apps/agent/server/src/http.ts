@@ -6,7 +6,7 @@ import { z } from 'zod';
 import type { AuditLog } from './audit.ts';
 import { EngineError, type Engine, type ModelInventory } from './engines/types.ts';
 import { MODES, isModeId } from './policy/modes.ts';
-import type { SecurityAuthorizer } from './policy/security.ts';
+import type { SecurityAuthorizer, HomeDelegationAuthorizer, HomeDelegatedIdentity } from './policy/security.ts';
 import { PRODUCT_ADAPTERS, classifyTool } from './policy/tools.ts';
 import { RunError, isTerminal, type RunRecord, type RunSupervisor } from './runs.ts';
 import { Settings, type SettingsStore } from './settings.ts';
@@ -24,7 +24,7 @@ export interface AppDeps {
   staticDir: string | null;
   homeUrl?: string;
   /** Explicit owner-operated HOME delegation; separate from direct Agent login. */
-  authorizeHomeDelegation?: (token: string, op: "read" | "mutation") => Promise<boolean>;
+  authorizeHomeDelegation?: HomeDelegationAuthorizer;
 }
 
 class HttpError extends Error {
@@ -43,6 +43,7 @@ interface Ctx {
   url: URL;
   params: string[];
   body: () => Promise<unknown>;
+  continuation?: () => Promise<boolean>;
 }
 
 type Handler = (ctx: Ctx) => Promise<unknown>;
@@ -213,13 +214,13 @@ export function createApp(deps: AppDeps): Server {
     }],
     ['POST', /^\/api\/sessions\/([^/]+)\/fork$/, async ({ params }) => deps.engine.forkSession(parse(SessionId, params[0]))],
     ['GET', /^\/api\/runs$/, async () => ({ data: deps.runs.all().map(runView) })],
-    ['POST', /^\/api\/runs$/, async ({ body }) => {
+    ['POST', /^\/api\/runs$/, async ({ body, continuation }) => {
       const input = parse(StartRun, await body());
       await ensureModelAllowed(input.model, input.provider);
       const mode = MODES[input.mode as keyof typeof MODES];
       const run = await deps.runs.start(
         { sessionId: input.sessionId, input: input.input, model: input.model, provider: input.provider, reasoningEffort: input.reasoningEffort, idempotencyKey: input.idempotencyKey },
-        mode,
+        mode, continuation,
       );
       return runView(run);
     }],
@@ -301,12 +302,17 @@ export function createApp(deps: AppDeps): Server {
             (!status && (!hit || url.pathname === "/api/home/summary"))) {
           throw new HttpError(403, "agent_sso_denied", "Agent delegation refused");
         }
-        if (!(await deps.authorizeHomeDelegation(delegation, method === "GET" ? "read" : "mutation"))) {
+        const id = req.headers["x-devmoter-home-session-id"], user = req.headers["x-devmoter-home-user"], device = req.headers["x-devmoter-home-device"];
+        if (typeof id !== "string" || typeof user !== "string" || typeof device !== "string") throw new HttpError(403, "agent_sso_denied", "Parent identity required");
+        const identity: HomeDelegatedIdentity = { id, user, device };
+        const authorize = deps.authorizeHomeDelegation;
+        const op = method === "GET" ? "read" : "mutation";
+        if (!(await authorize(delegation, op, identity))) {
           throw new HttpError(403, "agent_sso_denied", "Agent delegation refused");
         }
         if (status) { send(res, 200, { authenticated: true }); return; }
         if (!hit) throw new HttpError(404, "not_found", "No such endpoint");
-        const out = await hit.h(ctx(hit.params));
+        const out = await hit.h({ ...ctx(hit.params), continuation: () => authorize(delegation, "mutation", identity) });
         if (out !== undefined) send(res, 200, out);
         return;
       }

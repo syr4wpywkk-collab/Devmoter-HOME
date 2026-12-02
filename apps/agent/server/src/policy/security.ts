@@ -126,9 +126,14 @@ function validateAgentUrl(value: string): string | null {
 /** Dedicated opt-in caller identity. Do not use the callee's own service token
  * to authenticate HOME. The HOME gateway separately authenticates its owner.
  * No positive decision is cached. */
-export function createHomeDelegationAuthorizer(url: string, fetchImpl: typeof fetch = fetch) {
-  return async (token: string, op: 'read' | 'mutation'): Promise<boolean> => {
-    if (validateAgentUrl(url) || !/^dsasvc_[0-9a-f]{64}$/.test(token)) return false;
+export interface HomeDelegatedIdentity { id: string; user: string; device: string }
+export type HomeDelegationAuthorizer = (token: string, op: 'read' | 'mutation', identity: HomeDelegatedIdentity) => Promise<boolean>;
+
+export function createHomeDelegationAuthorizer(url: string, owner: string, fetchImpl: typeof fetch = fetch): HomeDelegationAuthorizer {
+  return async (token, op, identity): Promise<boolean> => {
+    if (validateAgentUrl(url) || !/^dsasvc_[0-9a-f]{64}$/.test(token) || !identity ||
+        !/^[A-Za-z0-9._-]{1,64}$/.test(owner) || identity.user !== owner ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(identity.id) || !/^home-[A-Za-z0-9_-]{16,59}$/.test(identity.device)) return false;
     const target = new URL('/v1/check', url);
     target.searchParams.set('principal', 'service:home-agent-gateway');
     target.searchParams.set('op', op);
@@ -150,8 +155,24 @@ export function createHomeDelegationAuthorizer(url: string, fetchImpl: typeof fe
           chunks.push(next.value);
         }
         const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
-        return !!body && typeof body === 'object' && (body as { allowed?: unknown }).allowed === true;
+        if (!body || typeof body !== 'object' || (body as { allowed?: unknown }).allowed !== true) return false;
       } finally { await reader.cancel().catch(() => {}); }
+      const parent = await fetchImpl(new URL('/v1/auth/workspace-session/check-agent', url), {
+        method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+        body: JSON.stringify(identity), redirect: 'error', signal: AbortSignal.timeout(3000),
+      });
+      if (parent.status !== 200 || !parent.body) { await parent.body?.cancel(); return false; }
+      const pr = parent.body.getReader(), pc: Uint8Array[] = [];
+      let ps = 0;
+      try {
+        for (;;) {
+          const next = await pr.read(); if (next.done) break;
+          ps += next.value.byteLength; if (ps > 4096) return false;
+          pc.push(next.value);
+        }
+        const value: unknown = JSON.parse(Buffer.concat(pc).toString('utf8'));
+        return !!value && typeof value === 'object' && (value as { active?: unknown }).active === true;
+      } finally { await pr.cancel().catch(() => {}); }
     } catch { return false; }
   };
 }

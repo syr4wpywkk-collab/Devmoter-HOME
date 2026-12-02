@@ -10,6 +10,7 @@ export interface AgentConfig {
   /** Token the browser presents to this control plane (never the Hermes key). */
   accessToken: string;
   homeSso: boolean;
+  homeSsoOwner: string;
   engine: 'hermes' | 'mock';
   hermesUrl: string;
   /** Hermes API_SERVER_KEY. Server-side only; never sent to the browser. */
@@ -35,7 +36,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     );
   }
   const homeSso = env.DEVMOTER_AGENT_HOME_SSO === '1';
-  if (homeSso && (!LOOPBACK.has(host) || !env.DEVMOTER_SECURITY_AGENT_URL)) {
+  const homeSsoOwner = env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER?.trim() ?? '';
+  if (homeSso && (!LOOPBACK.has(host) || !env.DEVMOTER_SECURITY_AGENT_URL || !/^[A-Za-z0-9._-]{1,64}$/.test(homeSsoOwner))) {
     throw new Error('HOME delegation requires a loopback Agent and Security Agent');
   }
   const port = Number(env.DEVMOTER_AGENT_PORT ?? 8650);
@@ -49,6 +51,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     dataDir,
     accessToken: env.DEVMOTER_AGENT_TOKEN ?? loadOrCreateToken(dataDir),
     homeSso,
+    homeSsoOwner,
     engine,
     hermesUrl: (env.HERMES_API_URL ?? 'http://127.0.0.1:8642').replace(/\/+$/, ''),
     hermesKey: env.HERMES_API_KEY ?? env.API_SERVER_KEY ?? '',

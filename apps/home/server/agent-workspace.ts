@@ -104,6 +104,10 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
       const token = await readHomeServiceToken({ DEVMOTER_HOME_SERVICE_TOKEN_FILE: env.DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE });
       if (!token) return error(res, 503, "agent_sso_unavailable", "Agent delegation unavailable");
       headers["x-devmoter-home-delegation"] = token;
+      // Identity metadata is taken from the checked HOME session, never client headers.
+      headers["x-devmoter-home-session-id"] = session.id;
+      headers["x-devmoter-home-user"] = session.user;
+      headers["x-devmoter-home-device"] = device;
     }
     const value = cookies.get(COOKIE);
     if (!sso && value) {

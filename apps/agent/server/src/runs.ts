@@ -47,6 +47,7 @@ interface StoredRun {
   sessionId: string;
   mode: string;
   startedAt: number;
+  delegated?: boolean;
 }
 
 interface LiveRun extends RunRecord {
@@ -55,6 +56,10 @@ interface LiveRun extends RunRecord {
   lastEventId: string | null;
   timer: NodeJS.Timeout | null;
   recovering: boolean;
+  delegated?: boolean;
+  continuation?: () => Promise<boolean>;
+  authorizationTimer?: NodeJS.Timeout;
+  authorizationRevoked?: boolean;
 }
 
 const EVENT_BUFFER_LIMIT = 5000;
@@ -109,6 +114,41 @@ export class RunSupervisor {
     run.timer.unref?.();
   }
 
+  private async continuationAllowed(run: LiveRun): Promise<boolean> {
+    if (!run.delegated) return true;
+    if (run.authorizationRevoked || !run.continuation) return false;
+    try { return await run.continuation() && !run.authorizationRevoked; } catch { return false; }
+  }
+
+  private async revokeAuthorization(run: LiveRun): Promise<void> {
+    if (isTerminal(run.status) || run.authorizationRevoked) return;
+    run.authorizationRevoked = true;
+    if (run.authorizationTimer) clearTimeout(run.authorizationTimer);
+    run.continuation = undefined;
+    run.pending.clear(); run.pendingClarifications.clear();
+    this.emit(run, { type: 'policy.violation', code: 'home_authorization_revoked', message: 'HOME authorization ended' });
+    await this.stop(run.runId, 'home_authorization_revoked');
+  }
+
+  private async requireContinuation(run: LiveRun): Promise<void> {
+    if (isTerminal(run.status) || run.status === 'stopping') throw new RunError(409, 'run_not_active', 'Run is not active');
+    if (!await this.continuationAllowed(run)) {
+      void this.revokeAuthorization(run);
+      throw new RunError(403, 'home_authorization_revoked', 'HOME authorization ended');
+    }
+    if (isTerminal(run.status) || run.authorizationRevoked) throw new RunError(403, 'home_authorization_revoked', 'Run authorization ended');
+  }
+
+  private armAuthorization(run: LiveRun): void {
+    if (!run.delegated || isTerminal(run.status) || run.authorizationRevoked) return;
+    run.authorizationTimer = setTimeout(async () => {
+      if (isTerminal(run.status) || run.authorizationRevoked) return;
+      if (!await this.continuationAllowed(run)) { await this.revokeAuthorization(run); return; }
+      this.armAuthorization(run);
+    }, 1000);
+    run.authorizationTimer.unref?.();
+  }
+
   /**
    * Re-adopt active runs after a control-plane restart. The registry stores ids
    * and mode only, never the prompt or output; Hermes remains the authoritative
@@ -151,19 +191,23 @@ export class RunSupervisor {
         controller: new AbortController(),
         lastEventId: null,
         timer: null,
-        recovering: true,
+        recovering: row.delegated !== true,
+        delegated: row.delegated === true,
       };
       this.armBudget(run);
       this.runs.set(run.runId, run);
       this.audit.record({ kind: 'run.recovered', runId: run.runId, sessionId: run.sessionId, mode: mode.id });
       this.emit(run, { type: 'run.started', runId: run.runId, sessionId: run.sessionId });
+      // No credentials are persisted. A delegated run recovered after restart
+      // cannot prove its original authorization, so request engine cancellation.
+      if (run.delegated) void this.revokeAuthorization(run);
       void this.pump(run);
     }
   }
 
   private persistActive(): void {
     if (!this.registryFile) return;
-    const rows: StoredRun[] = this.active().map((r) => ({ runId: r.runId, sessionId: r.sessionId, mode: r.mode.id, startedAt: r.startedAt }));
+    const rows: StoredRun[] = this.active().map((r) => ({ runId: r.runId, sessionId: r.sessionId, mode: r.mode.id, startedAt: r.startedAt, ...(this.runs.get(r.runId)?.delegated ? { delegated: true } : {}) }));
     const tmp = `${this.registryFile}.tmp`;
     try {
       writeFileSync(tmp, JSON.stringify({ version: RUN_REGISTRY_VERSION, runs: rows }, null, 2) + '\n', { mode: 0o600 });
@@ -180,7 +224,7 @@ export class RunSupervisor {
     await Promise.allSettled(this.active().map((r) => this.stop(r.runId, 'shutdown')));
   }
 
-  async start(input: Omit<StartRunInput, 'instructions'>, mode: ModePolicy): Promise<RunRecord> {
+  async start(input: Omit<StartRunInput, 'instructions'>, mode: ModePolicy, continuation?: () => Promise<boolean>): Promise<RunRecord> {
     if (this.closing) throw new RunError(503, 'shutting_down', 'DevMoter Agent is shutting down');
     if (!mode.available) throw new RunError(409, 'mode_unavailable', mode.unavailableReason ?? 'Mode is not available');
     for (const r of this.runs.values()) {
@@ -188,6 +232,7 @@ export class RunSupervisor {
         throw new RunError(409, 'session_busy', 'This session already has an active run');
       }
     }
+    if (continuation && !await continuation().catch(() => false)) throw new RunError(403, 'home_authorization_revoked', 'HOME authorization ended');
     const { runId } = await this.engine.startRun({ ...input, instructions: mode.instructions });
     const run: LiveRun = {
       runId,
@@ -207,6 +252,7 @@ export class RunSupervisor {
       lastEventId: null,
       timer: null,
       recovering: false,
+      delegated: !!continuation, continuation,
     };
     this.armBudget(run);
     this.runs.set(runId, run);
@@ -214,6 +260,8 @@ export class RunSupervisor {
     this.prune();
     this.audit.record({ kind: 'run.start', runId, sessionId: input.sessionId, mode: mode.id });
     this.emit(run, { type: 'run.started', runId, sessionId: input.sessionId });
+    this.armAuthorization(run);
+    if (continuation && !await this.continuationAllowed(run)) void this.revokeAuthorization(run);
     void this.pump(run);
     return run;
   }
@@ -254,14 +302,16 @@ export class RunSupervisor {
       this.audit.record({ kind: 'run.stop.engine_error', runId, reason: (err as Error).message });
     }
     const fallback = setTimeout(() => {
-      if (!isTerminal(run.status)) this.finish(run, { type: 'run.cancelled', reason: `stop_${reason}_unconfirmed` });
+      if (!isTerminal(run.status)) this.finish(run, run.authorizationRevoked
+        ? { type: 'run.failed', error: 'HOME authorization revoked; engine stop unconfirmed' }
+        : { type: 'run.cancelled', reason: `stop_${reason}_unconfirmed` });
     }, STOP_FALLBACK_MS);
     fallback.unref?.();
   }
 
   async steer(runId: string, input: string): Promise<void> {
     const run = this.require(runId);
-    if (isTerminal(run.status)) throw new RunError(409, 'run_not_active', 'Run is not active');
+    await this.requireContinuation(run);
     if (!input.trim()) throw new RunError(400, 'invalid_steer_input', 'Steer input is empty');
     await this.engine.steerRun(runId, input);
     this.audit.record({ kind: 'run.steer', runId, sessionId: run.sessionId });
@@ -269,6 +319,7 @@ export class RunSupervisor {
 
   async clarify(runId: string, requestId: string, answer: string): Promise<void> {
     const run = this.require(runId);
+    await this.requireContinuation(run);
     const pending = run.pendingClarifications.get(requestId);
     if (!pending) throw new RunError(409, 'clarification_not_pending', 'No matching clarification request is pending');
     if (!answer.trim() || answer.length > 16_384) throw new RunError(400, 'invalid_clarification_answer', 'Clarification answer is empty or too long');
@@ -281,6 +332,7 @@ export class RunSupervisor {
 
   async approve(runId: string, requestId: string, choice: string): Promise<void> {
     const run = this.require(runId);
+    await this.requireContinuation(run);
     const pending = run.pending.get(requestId);
     if (!pending) throw new RunError(409, 'approval_not_pending', 'No matching approval request is pending');
     if (!pending.choices.includes(choice)) throw new RunError(400, 'approval_choice_not_allowed', 'Choice is not allowed for this request');
@@ -291,6 +343,8 @@ export class RunSupervisor {
       this.audit.record({ kind: 'approval.widen', runId, tool: pending.tool, decision: decision.allow ? 'allow' : 'deny', reason: decision.reason });
       if (!decision.allow) throw new RunError(403, 'security_denied', decision.reason);
     }
+    await this.requireContinuation(run);
+    if (run.pending.get(requestId) !== pending) throw new RunError(409, 'approval_not_pending', 'Approval is no longer pending');
     await this.engine.respondApproval(runId, requestId, pending.generation, choice);
     run.pending.delete(requestId);
     if (run.status === 'waiting_for_approval' && run.pending.size === 0 && run.pendingClarifications.size === 0) run.status = 'running';
@@ -439,6 +493,10 @@ export class RunSupervisor {
   }
 
   private async handle(run: LiveRun, event: AgentEvent): Promise<void> {
+    if (run.authorizationRevoked) { if (TERMINAL_EVENTS.has(event.type)) this.finish(run, event); return; }
+    if (run.delegated && ['tool.started','approval.request','clarification.request'].includes(event.type) && !await this.continuationAllowed(run)) {
+      await this.revokeAuthorization(run); return;
+    }
     switch (event.type) {
       case 'run.started':
         return;
@@ -497,6 +555,7 @@ export class RunSupervisor {
     const decision = verdict.allowed
       ? await this.security.authorize({ action: 'approval.grant', tool, mode: run.mode.id, sessionId: run.sessionId, risk: policy.risk })
       : { allow: false, reason: verdict.code ?? 'mode_denied' };
+    if (run.authorizationRevoked || isTerminal(run.status)) return;
     if (!decision.allow) {
       this.audit.record({ kind: 'approval.auto_deny', runId: run.runId, tool, decision: 'deny', reason: decision.reason });
       try {
@@ -548,6 +607,8 @@ export class RunSupervisor {
     run.pending.clear();
     run.pendingClarifications.clear();
     if (run.timer) clearTimeout(run.timer);
+    if (run.authorizationTimer) clearTimeout(run.authorizationTimer);
+    run.continuation = undefined;
     this.emit(run, event.type === 'run.failed' ? { ...event, error: redact(event.error) } : event);
     this.audit.record({ kind: 'run.end', runId: run.runId, reason: run.status });
     run.controller.abort();
