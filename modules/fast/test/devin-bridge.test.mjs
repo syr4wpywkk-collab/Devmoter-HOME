@@ -499,3 +499,71 @@ test("Devin bridge cancel clears session pending permissions", async () => {
 
   bridge.close();
 });
+
+test("Devin bridge clears pending permissions on offline/exit and allows subsequent requests", async () => {
+  const seen = [];
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    permissionTimeoutMs: 5_000,
+    spawnImpl: () => standardFake(seen)
+  });
+
+  // Simulate an unresolved permission request while connected.
+  const permPromise = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: {
+      sessionId: "s-1",
+      toolCall: { title: "Run shell", kind: "execute" },
+      options: [{ kind: "allow_once", optionId: "once-1" }]
+    }
+  });
+  assert.equal(bridge.pendingPermissionRequests().length, 1);
+
+  // Adapter goes offline (abnormal exit / disconnect).
+  bridge.adapter.emit("offline", { code: 1, signal: null });
+  const outcome = await permPromise;
+  assert.deepEqual(outcome, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+  assert.equal(bridge.serverInfo, null);
+
+  // Bridge can still be reused for a new session after offline.
+  const session = await bridge.request("session/new", { cwd: "/workspace", mcpServers: [] });
+  assert.equal(session.sessionId, "happy-path words");
+  bridge.close();
+});
+
+test("Devin bridge cancel clears only the target session pending permissions", async () => {
+  const sent = [];
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    permissionTimeoutMs: 5_000,
+    spawnImpl: () => standardFake(sent)
+  });
+  await bridge.connect();
+
+  const p1 = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: { sessionId: "s-a", toolCall: { title: "A" }, options: [{ kind: "allow_once", optionId: "o-a" }] }
+  });
+  const p2 = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: { sessionId: "s-b", toolCall: { title: "B" }, options: [{ kind: "allow_once", optionId: "o-b" }] }
+  });
+  assert.equal(bridge.pendingPermissionRequests().length, 2);
+
+  await bridge.cancel("s-a");
+  assert.deepEqual(await p1, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 1);
+  assert.equal(bridge.pendingPermissionRequests()[0].sessionId, "s-b");
+  assert.ok(sent.some(m => m.method === "session/cancel" && m.params?.sessionId === "s-a"));
+
+  bridge.close();
+  assert.deepEqual(await p2, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+});
