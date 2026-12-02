@@ -50,6 +50,21 @@ function isBrowserLoopback(host: string): boolean {
     /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host);
 }
 
+/** Native FAST runs at its own hostname (cookies are not isolated by port). */
+export function nativeFastLink(report: { state: string; openUrl?: string | null; nativeWorkspaceUrl?: string } | undefined, homeHostname: string): string | null {
+  if (report?.state !== "running") return null;
+  const local = localModuleLink(report.openUrl, homeHostname);
+  if (local) return local;
+  try {
+    const url = new URL(report.nativeWorkspaceUrl ?? "");
+    const host = url.hostname.toLowerCase().replace(/\.$/, "");
+    return url.protocol === "https:" && !url.username && !url.password &&
+      url.pathname === "/" && !url.search && !url.hash &&
+      /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(host) &&
+      host !== homeHostname.toLowerCase().replace(/\.$/, "") ? url.href : null;
+  } catch { return null; }
+}
+
 /** Only pre-existing, same-origin workspace mounts; never use a reported URL here. */
 export function moduleWorkspaceHref(id: string, nav: NavSection): string {
   switch (id) {
