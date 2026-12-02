@@ -259,7 +259,7 @@ const browserAgentLauncher = createBrowserAgentLauncher({
 });
 const securityAgentGate = await defenseGateFromEnv(process.env);
 const homeSso = createHomeSsoFlow({ homeOrigin: process.env.DEVMOTER_FAST_HOME_SSO_ORIGIN, fastOrigin: DEVMOTER_PUBLIC_ORIGIN, owner: process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER, request: securityAgentGate?.homeSsoRequest, externalAuth });
-const homeLifetimes = createHomeLifetimes({ verify: async s => Boolean(await externalAuth.sessionById(s.ownerId, s.id, s.host)), onStopFailure: kind => console.warn("HOME continuation stop unconfirmed:", kind) });
+const homeLifetimes = createHomeLifetimes({ verify: async s => Boolean(await externalAuth.sessionById(s.ownerId, s.id, s.host)), onStopFailure: kind => console.warn("HOME continuation stop unconfirmed:", redactLog(kind)) });
 // Child processes (Codex, terminals) inherit process.env; the agent credential stays with FAST.
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN;
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
