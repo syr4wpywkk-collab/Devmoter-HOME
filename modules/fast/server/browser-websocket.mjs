@@ -119,7 +119,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     return null;
   }
   webSocket.on("message", (data, isBinary) => {
-    if (disconnected || !handle) return;
+    if (disconnected || !handle || grant.homeScope?.signal.aborted) return;
     const current = now();
     if (current - windowStart >= 1000) { windowStart = current; windowCount = 0; }
     windowCount += 1;

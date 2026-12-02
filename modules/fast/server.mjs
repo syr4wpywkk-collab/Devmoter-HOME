@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { createHomeSsoFlow, isHomeSsoSession } from "./server/home-sso.mjs";
-import { HOME_SCOPE, createHomeLifetimes } from "./server/home-lifetime.mjs";
+import { HOME_SCOPE, createHomeLifetimes, scopedStart } from "./server/home-lifetime.mjs";
+import { createExecutionOwnership, untrackedHomeExecution } from "./server/home-execution.mjs";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
 import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
@@ -126,6 +127,12 @@ const openCode = createOpenCodeClient({
     setOpenCodeSessionMode(id, mode);
   }
 });
+const executionOwnership = createExecutionOwnership();
+const rawOpenCodePrompt = openCode.prompt;
+openCode.prompt = (id, input, options = {}) => {
+  executionOwnership.require("opencode", id, options.homeScope);
+  return rawOpenCodePrompt(id, input, options);
+};
 const fetchOpenCodeJson = openCode.fetchJson;
 const DEVMOTER_AUTH_USERNAME = process.env.DEVMOTER_AUTH_USERNAME || "devmoter";
 const DEVMOTER_AUTH_PASSWORD = assertAuthPassword(process.env.DEVMOTER_AUTH_PASSWORD || "");
@@ -616,8 +623,17 @@ function notifyAgentState(payload) {
   });
 }
 
+const completedHomeTurns = new Map();
+const homeTurnKey = (thread, turn) => JSON.stringify([thread, turn]);
 codex.on("notification", event => {
   const sessionId = codexThreadIdFromEvent(event.params);
+  if (event?.method === "turn/completed" && sessionId) {
+    const id = event.params?.turn?.id || event.params?.turnId;
+    if (typeof id === "string") {
+      completedHomeTurns.set(homeTurnKey(sessionId,id),true);
+      if (completedHomeTurns.size > 2048) completedHomeTurns.delete(completedHomeTurns.keys().next().value);
+    }
+  }
   if (sessionId) {
     const method = String(event?.method || "");
     const type =
@@ -2369,6 +2385,10 @@ async function opencodeSessionRoute(req, res, pathname) {
     return true;
   }
   const subroute = action ? `${operation}/${action}` : operation;
+  if (req.method === "POST" && subroute !== "prompt") {
+    try { executionOwnership.require("opencode", sessionId, req[HOME_SCOPE]); if (req[HOME_SCOPE]) await req[HOME_SCOPE].require(); }
+    catch (error) { json(res,error.status || 403,{error:"OpenCode session authorization denied"}); return true; }
+  }
   const allowed = {
     prompt: "POST",
     context: "GET",
@@ -2423,7 +2443,29 @@ async function opencodeSessionRoute(req, res, pathname) {
         if (generation === OPENCODE_API_V2) setOpenCodeSessionMode(sessionId, promptAgentMode);
       }
       prompt.text = materializeOpenCodeUploadText(prompt.text);
-      await openCode.prompt(sessionId, prompt, { readOnlyTools: readOnlyToolsFor(effectiveMode) });
+      const scope = req[HOME_SCOPE];
+      executionOwnership.require("opencode", sessionId, scope);
+      if (!scope) await openCode.prompt(sessionId, prompt, { readOnlyTools: readOnlyToolsFor(effectiveMode) });
+      else {
+        const lock = executionOwnership.lock("opencode", sessionId, scope);
+        let acceptedAt = 0, seenActive = false, dispatched = false;
+        try {
+          await scopedStart(scope, "opencode-prompt", async () => {
+            if ((await openCode.active({signal:AbortSignal.timeout(5000)}))[sessionId]) throw Object.assign(new Error("OpenCode session is busy"), {status:409});
+            await scope.require(); dispatched = true;
+            try { await openCode.prompt(sessionId, prompt, { readOnlyTools: readOnlyToolsFor(effectiveMode), homeScope:scope, signal:scope.signal }); }
+            catch (error) { if (lock.current()) await openCode.interrupt(sessionId, {signal:AbortSignal.timeout(5000)}).catch(()=>{}); throw error; }
+            acceptedAt = Date.now(); return true;
+          }, async () => { if (lock.current()) { await openCode.interrupt(sessionId, {signal:AbortSignal.timeout(5000)}); lock.release(); } },
+          async () => {
+            if (!lock.current()) return true;
+            const active = Boolean((await openCode.active({signal:AbortSignal.timeout(5000)}))[sessionId]);
+            if (active) seenActive = true;
+            if (!active && (seenActive || Date.now()-acceptedAt >= 5000)) { lock.release(); return true; }
+            return false;
+          });
+        } catch (error) { if (!dispatched) lock.release(); throw error; }
+      }
       json(res, 200, { ok: true });
     } else if (subroute === "context") {
       json(res, 200, await openCode.context(sessionId));
@@ -2610,6 +2652,12 @@ async function proxy(req, res, { upstreamUrl, policyPath }) {
   const sessionId = sessionIdFromOpenCodePath(policyPath);
   const isSessionCreate = req.method === "POST" && isSessionCreateRoute(policyPath);
   const isSessionAgentUpdate = req.method === "POST" && Boolean(sessionId) && isSessionAgentRoute(policyPath);
+  if (req.method === "POST" && sessionId) {
+    try {
+      executionOwnership.require("opencode",sessionId,req[HOME_SCOPE]);
+      if (req[HOME_SCOPE] && isDirectMutationRoute(policyPath)) throw Object.assign(new Error("Direct shell and commands require independent authentication"),{status:403});
+    } catch(error) { json(res,error.status||403,{error:errorMessage(error)}); return; }
+  }
 
   // Only POST may change a session's agent. Any other method on the agent
   // route is rejected here, before anything is forwarded, so a method
@@ -2760,6 +2808,7 @@ async function proxy(req, res, { upstreamUrl, policyPath }) {
         if (createdId) {
           const upstreamMode = modeFromAgent(createdSession?.agent) || parseAgentMode(createdSession?.mode);
           setOpenCodeSessionMode(createdId, upstreamMode || initialCreateMode);
+          if (req[HOME_SCOPE]) executionOwnership.claim("opencode",createdId,req[HOME_SCOPE]);
         }
       }
       headers["content-type"] = `${mediaType}; charset=utf-8`;
@@ -2888,11 +2937,15 @@ async function codexRpc(req, res, delegatedPayload = null) {
 
     params = await materializeCodexUploadInputs(method, params);
 
-    const result = await codex.request(
-      method,
-      params,
-      inventoryMethod ? { timeoutMs: 8000 } : {}
-    );
+    const scope = req[HOME_SCOPE];
+    const invoke = () => codex.request(method, params, inventoryMethod ? { timeoutMs: 8000 } : {});
+    if (scope) await scope.require();
+    const result = method === "turn/start" && scope ? await scopedStart(scope, "codex-turn", invoke,
+      async result => {
+        const turnId = result?.turn?.id;
+        if (typeof turnId !== "string" || typeof params.threadId !== "string") throw new Error("Codex stop target unknown");
+        if (!completedHomeTurns.has(homeTurnKey(params.threadId,turnId))) await codex.request("turn/interrupt", { threadId: params.threadId, turnId }, {timeoutMs:5000});
+      }, result => completedHomeTurns.has(homeTurnKey(params.threadId,result?.turn?.id))) : await invoke();
     if (delegatedPayload) {
       const turnId = result?.turn?.id;
       if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) {
@@ -3001,6 +3054,7 @@ async function codexApproval(req, res) {
         throw error;
       }
     }
+    if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
     codex.respondApproval(payload?.id, payload?.decision);
     json(res, 200, { ok: true });
   } catch (error) {
@@ -3086,12 +3140,33 @@ async function devinRpc(req, res) {
       return;
     }
 
-    const result = await devin.request(
-      method,
-      params,
-      method === "session/prompt" ? { timeoutMs: 180000 } :
-      method === "session/list" ? { timeoutMs: 90000 } : {}
-    );
+    const scope = req[HOME_SCOPE];
+    if (scope) await scope.require();
+    if (method === "session/prompt" || method === "session/set_config_option") executionOwnership.require("devin",params.sessionId,scope);
+    let result;
+    if (method === "session/prompt" && scope) {
+      const lock = executionOwnership.lock("devin",params.sessionId,scope);
+      let slot, dispatched = false, complete = false;
+      try {
+        slot = scope.reserve("devin-prompt");
+        await devin.connect(); await scope.require();
+        slot.bind(async () => { if (lock.current() && !complete) await devin.cancel(params.sessionId); });
+        dispatched = true;
+        result = await devin.request(method,params,{timeoutMs:180000,skipConnect:true});
+        complete = true;
+        await scope.require();
+      } catch(error) {
+        if (dispatched && !complete && lock.current()) await devin.cancel(params.sessionId).catch(()=>{});
+        throw error;
+      } finally {
+        slot?.release();
+        // Unknown backend outcome remains locked; do not interrupt a later run by accident.
+        if (!dispatched || complete) lock.release();
+      }
+    } else {
+      result = await devin.request(method,params,method === "session/prompt" ? {timeoutMs:180000} : method === "session/list" ? {timeoutMs:90000} : {});
+      if (scope && method === "session/new") executionOwnership.claim("devin",result?.sessionId,scope);
+    }
     json(res, 200, { result });
   } catch (error) {
     const message = errorMessage(error);
@@ -3126,6 +3201,8 @@ async function devinNotify(req, res) {
         json(res, 400, { error: "Devin session/cancel requires sessionId" });
         return;
       }
+      executionOwnership.require("devin",sessionId,req[HOME_SCOPE]);
+      if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
       await devin.cancel(sessionId);
     } else {
       await devin.notify(method, params);
@@ -3152,6 +3229,8 @@ async function devinPermissionDecision(req, res) {
       json(res, 400, { error: "Invalid Devin permission response" });
       return;
     }
+    executionOwnership.require("devin",sessionId,req[HOME_SCOPE]);
+    if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
     const resolved = devin.resolvePermission({ requestId, sessionId, decision });
     json(res, resolved ? 200 : 409, resolved ? { ok: true } : { error: "Permission request expired or not found" });
   } catch (error) {
@@ -3477,7 +3556,9 @@ async function multiApiChat(req, res) {
       providers = providers.map(provider => provider.id === selectedProvider.id ? throughSecretBroker(provider, securityAgentGate) : provider);
       secrets.add(providers.find(provider => provider.id === selectedProvider.id).apiKey);
     }
-    const result = await runMultiApiChat(providers, payload, fetch, { attachmentStore: multiApiAttachments, signal: upstreamAbort.signal });
+    if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
+    const signal = req[HOME_SCOPE] ? AbortSignal.any([upstreamAbort.signal,req[HOME_SCOPE].signal]) : upstreamAbort.signal;
+    const result = await runMultiApiChat(providers, payload, fetch, { attachmentStore: multiApiAttachments, signal });
     json(res, 200, secrets.size > 0
       ? { ...result, message: { ...result.message, content: mask(result.message.content) } }
       : result);
@@ -3809,6 +3890,7 @@ const server = http.createServer(async (req, res) => {
         const scope = homeLifetimes.scope(ownerSession);
         req[HOME_SCOPE] = scope;
         scope.attach(res, () => res.destroy());
+        if (untrackedHomeExecution(req.method,url.pathname)) { json(res,403,{error:"This execution requires independent FAST authentication",code:"HOME_EXECUTION_UNTRACKED"}); return; }
       } catch (error) { json(res, error.status || 503, { error: "HOME continuation unavailable" }); return; }
     }
 
@@ -3850,7 +3932,7 @@ const server = http.createServer(async (req, res) => {
           if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
             validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
           }
-          json(res, 202, await officeAi.start(payload, identity));
+          json(res, 202, await scopedStart(req[HOME_SCOPE],"office-ai",()=>officeAi.start(payload,identity),run=>officeAi.stop(run.id,identity),run=>!["planning","stop_requested"].includes(officeAi.get(run.id,identity).status)));
           return;
         }
         if (path === "/api/office/ai/ask" && req.method === "POST") {
@@ -3858,7 +3940,7 @@ const server = http.createServer(async (req, res) => {
           if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
             validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
           }
-          json(res, 202, await officeAi.ask(payload, identity));
+          json(res, 202, await scopedStart(req[HOME_SCOPE],"office-ai",()=>officeAi.ask(payload,identity),run=>officeAi.stop(run.id,identity),run=>!["planning","stop_requested"].includes(officeAi.get(run.id,identity).status)));
           return;
         }
         if (path === "/api/office/ai/generate" && req.method === "POST") {
@@ -3866,7 +3948,7 @@ const server = http.createServer(async (req, res) => {
           if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
             validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
           }
-          json(res, 202, await officeAi.generate(payload, identity));
+          json(res, 202, await scopedStart(req[HOME_SCOPE],"office-ai",()=>officeAi.generate(payload,identity),run=>officeAi.stop(run.id,identity),run=>!["planning","stop_requested"].includes(officeAi.get(run.id,identity).status)));
           return;
         }
         const aiMatch = path.match(/^\/api\/office\/ai\/runs\/([a-f0-9-]{36})(\/stop)?$/);
@@ -3900,7 +3982,8 @@ const server = http.createServer(async (req, res) => {
           return;
         }
         if (req.method === "POST" && url.pathname === "/api/tools-ai/runs") {
-          json(res, 202, await toolsAiService.start(await readJson(req, 12_000), identity)); return;
+          const payload = await readJson(req, 12_000);
+          json(res,202,await scopedStart(req[HOME_SCOPE],"tools-ai",()=>toolsAiService.start(payload,identity),run=>toolsAiService.stop(run.runId,identity),async run=>["completed","failed","stopped","unknown"].includes((await toolsAiService.get(run.runId,identity)).status))); return;
         }
         const requestMatch = url.pathname.match(/^\/api\/tools-ai\/requests\/([a-zA-Z0-9_-]{8,100})$/);
         if (requestMatch && req.method === "GET") { json(res, 200, await toolsAiService.findRequest(requestMatch[1], identity)); return; }
@@ -4718,7 +4801,7 @@ const server = http.createServer(async (req, res) => {
             throw new QwenChatError(safe.error, safe.status, safe.code);
           }
         };
-        await handleQwenChatRequest({ res, payload, cwd: project.path, registry: qwenRuns, redact: redactText, resolveModel });
+        await handleQwenChatRequest({ res, payload, cwd: project.path, registry: qwenRuns, redact: redactText, resolveModel, homeScope:req[HOME_SCOPE] });
       } catch (error) {
         const safe = publicQwenChatError(error);
         json(res, safe.status, { error: safe.error, code: safe.code });
