@@ -3,7 +3,7 @@ import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
 import http from "node:http";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
@@ -38,7 +38,8 @@ import { createMobileLoginHandler, configuredMobileOrigin } from "./server/mobil
 import { createAuthAudit } from "./server/auth-audit.mjs";
 import { createHostAdapter } from "./server/host/adapters.mjs";
 import { createAutomationApi, AUTOMATION_API_VERSION } from "./server/automation-api.mjs";
-import { createUploadRegistry } from "./server/upload-registry.mjs";
+import { createUploadRegistry, UPLOAD_TTL_MS } from "./server/upload-registry.mjs";
+import { cleanupExpiredUploads } from "./server/upload-cleanup.mjs";
 import { ControlPlane } from "./server/control-plane.mjs";
 import { createWorkspaceControl, handleWorkspaceControlRequest } from "./server/workspace-control.mjs";
 import { createHomeIntegrationAuth, createHomeSummaryService } from "./server/home-integration.mjs";
@@ -205,6 +206,14 @@ const operationRegistry = createOperationRegistry({
 });
 const multiApiVaultMigrations = new Set();
 const uploadRegistry = createUploadRegistry();
+function cleanupExpiredUploadFiles() {
+  void cleanupExpiredUploads(UPLOAD_DIR, { ttlMs: UPLOAD_TTL_MS }).catch(error => {
+    console.warn("upload cleanup failed", redactLog(errorMessage(error)));
+  });
+}
+cleanupExpiredUploadFiles();
+const uploadCleanupTimer = setInterval(cleanupExpiredUploadFiles, 10 * 60 * 1000);
+uploadCleanupTimer.unref();
 const openCodeSessionModes = createSessionModeMap();
 const codex = new CodexBridge({
   bin: process.env.CODEX_BIN || "codex",
@@ -250,9 +259,14 @@ const multiApiStore = createMultiApiStore({ filePath: MULTI_API_FILE, env: proce
 const qwenRuns = createQwenRunRegistry();
 const secretStore = createSecretStore({ filePath: SECRET_VAULT_FILE });
 const multiApiAttachments = createMultiApiAttachmentStore({ directory: MULTI_API_IMAGE_DIR });
-void multiApiAttachments.cleanup().catch(error => {
-  console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
-});
+function cleanupMultiApiAttachments() {
+  void multiApiAttachments.cleanup().catch(error => {
+    console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
+  });
+}
+cleanupMultiApiAttachments();
+const multiApiAttachmentCleanupTimer = setInterval(cleanupMultiApiAttachments, 60 * 60 * 1000);
+multiApiAttachmentCleanupTimer.unref();
 const passkeys = new PasskeyAuth({
   configDir: PROJECT_CONFIG_DIR, publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionResolver: req => externalAuth.session(req),
@@ -2886,8 +2900,16 @@ async function codexUpload(req, res) {
     const { buffer } = decodeUploadDataUrl(data);
 
     await mkdir(UPLOAD_DIR, { recursive: true, mode: 0o700 });
+    await chmod(UPLOAD_DIR, 0o700).catch(() => {});
     const { path } = createUploadPath(UPLOAD_DIR, name);
-    await writeFile(path, buffer, { mode: 0o600 });
+    const temporaryPath = `${path}.${randomUUID()}.tmp`;
+    try {
+      await writeFile(temporaryPath, buffer, { mode: 0o600 });
+      await rename(temporaryPath, path);
+    } catch (error) {
+      await rm(temporaryPath, { force: true }).catch(() => {});
+      throw error;
+    }
 
     const uploadId = uploadRegistry.add({
       path,
@@ -4842,6 +4864,8 @@ const terminalSockets = installTerminalWebSocketEndpoint(server, terminal, {
 });
 
 server.on("close", () => {
+  clearInterval(multiApiAttachmentCleanupTimer);
+  clearInterval(uploadCleanupTimer);
   controlPlane.stop();
   terminal.shutdown();
   void agentRunService.dispose();
