@@ -6,7 +6,7 @@ import { loadConfig } from './config.ts';
 import { HermesEngine } from './engines/hermes.ts';
 import { MockEngine } from './engines/mock.ts';
 import { createApp } from './http.ts';
-import { HttpSecurityAgent, UnconfiguredSecurityAgent } from './policy/security.ts';
+import { HttpSecurityAgent, UnconfiguredSecurityAgent, createHomeDelegationAuthorizer } from './policy/security.ts';
 import { RunSupervisor } from './runs.ts';
 import { SettingsStore } from './settings.ts';
 
@@ -24,6 +24,7 @@ const app = createApp({
   audit,
   settings: new SettingsStore(config.dataDir),
   accessToken: config.accessToken,
+  authorizeHomeDelegation: config.homeSso && config.securityAgentUrl ? createHomeDelegationAuthorizer(config.securityAgentUrl) : undefined,
   allowedHosts: config.allowedHosts,
   homeUrl: config.homeUrl,
   staticDir: config.staticDir ?? (existsSync(builtUi) ? builtUi : null),

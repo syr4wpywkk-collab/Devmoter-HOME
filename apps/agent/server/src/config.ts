@@ -9,6 +9,7 @@ export interface AgentConfig {
   dataDir: string;
   /** Token the browser presents to this control plane (never the Hermes key). */
   accessToken: string;
+  homeSso: boolean;
   engine: 'hermes' | 'mock';
   hermesUrl: string;
   /** Hermes API_SERVER_KEY. Server-side only; never sent to the browser. */
@@ -33,6 +34,10 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
         'Put it behind HOME or set DEVMOTER_AGENT_ALLOW_NON_LOOPBACK=1 deliberately.',
     );
   }
+  const homeSso = env.DEVMOTER_AGENT_HOME_SSO === '1';
+  if (homeSso && (!LOOPBACK.has(host) || !env.DEVMOTER_SECURITY_AGENT_URL)) {
+    throw new Error('HOME delegation requires a loopback Agent and Security Agent');
+  }
   const port = Number(env.DEVMOTER_AGENT_PORT ?? 8650);
   const dataDir = env.DEVMOTER_AGENT_DATA_DIR ?? join(homedir(), '.devmoter', 'agent');
   mkdirSync(dataDir, { recursive: true, mode: 0o700 });
@@ -43,6 +48,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     port,
     dataDir,
     accessToken: env.DEVMOTER_AGENT_TOKEN ?? loadOrCreateToken(dataDir),
+    homeSso,
     engine,
     hermesUrl: (env.HERMES_API_URL ?? 'http://127.0.0.1:8642').replace(/\/+$/, ''),
     hermesKey: env.HERMES_API_KEY ?? env.API_SERVER_KEY ?? '',
