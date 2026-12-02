@@ -109,7 +109,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
             {modules.map((module) => {
               const report = overview.data?.modules.find(r => r.id === module.id);
               const native = module.id === "fast" ? nativeFastLink(report, location.hostname) : null;
-              const href = native ?? (module.id === "fast" || module.id === "wrapper" && report?.state !== "running" ? routeHref(module.nav) : moduleWorkspaceHref(module.id, module.nav));
+              const href = native ?? (module.id === "fast" || (module.id === "wrapper" || module.id === "devagent") && report?.state !== "running" ? routeHref(module.nav) : moduleWorkspaceHref(module.id, module.nav));
               const internal = href === routeHref(module.nav);
               const suffix = module.id === "fast" ? (native ? (locale === "ja" ? "（完全版）" : " (full)") : (locale === "ja" ? "（管理）" : " (manage)")) :
                 module.kind === "library" || module.id === "base" || module.id === "security-agent" ? (locale === "ja" ? "（管理）" : " (manage)") : "";
@@ -117,8 +117,8 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
             })}
           </div>
           <p className="dm-muted dm-module-switcher__hint">{locale === "ja"
-            ? "FASTは完全版の接続先を優先します。未設定の場合は管理画面から試験版を選べます。"
-            : "FAST prefers its native workspace. If not configured, choose the experimental workspace from its management page."}</p>
+            ? "Agent・WrapperはHOME経由で利用します。FAST完全版は別オリジンで開き、その他のホスト管理用接続は各管理画面で選択してください。"
+            : "Agent and Wrapper use HOME. Full FAST opens on a separate origin; host-only management links are available from module management pages."}</p>
         </nav>
         {page}
       </main>
