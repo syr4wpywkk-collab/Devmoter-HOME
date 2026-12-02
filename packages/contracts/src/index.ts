@@ -44,6 +44,8 @@ export interface ModuleStatusReport {
   openUrl: string | null;
   /** Explicit operator-configured HTTPS FAST native workspace; never a health probe target. */
   nativeWorkspaceUrl?: string;
+  /** FAST Basic launch prerequisites, not an authorization or live E2E guarantee. */
+  fastBasic?: { state: "disabled" | "configuration-required" | "bundle-missing" } | { state: "configured"; origin: string };
   checkedAt: string;
 }
 

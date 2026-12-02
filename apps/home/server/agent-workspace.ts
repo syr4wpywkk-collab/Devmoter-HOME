@@ -84,6 +84,9 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const session = await auth.check(req);
     if (session === "none") return error(res, 401, "home_login_required", "Sign in to HOME first");
     if (session === "unavailable") return error(res, 503, "home_auth_unavailable", "HOME authentication is unavailable");
+    if (session.state !== "active" || session.current !== true || session.thisDevice !== true || session.suspicious !== false) {
+      return error(res, 403, "home_session_denied", "Current HOME session on this device required");
+    }
     const cookies = parseCookies(req.headers.cookie);
     const home = cookies.get(SESSION_COOKIE), device = cookies.get(DEVICE_COOKIE);
     if (!home || !device) return error(res, 401, "home_login_required", "Sign in to HOME first");
