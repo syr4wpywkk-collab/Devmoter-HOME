@@ -53,7 +53,8 @@ function error(res: ServerResponse, status: number, code: string, message: strin
 
 export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check">, fetcher: typeof fetch = fetch) {
   // Never forward HOME credentials, service tokens, or browser Authorization.
-  // Bind the separate Agent session to this HOME login/device; restart or rotation requires Agent sign-in again.
+  // Bind to the verified HOME session identity rather than its rotating bearer token.
+  // A new login or gateway restart still requires independent Agent sign-in.
   const key = randomBytes(32);
   const signature = (sid: string, binding: string) => createHmac("sha256", key).update(JSON.stringify([sid, binding])).digest("base64url");
 
@@ -75,7 +76,8 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const cookies = parseCookies(req.headers.cookie);
     const home = cookies.get(SESSION_COOKIE), device = cookies.get(DEVICE_COOKIE);
     if (!home || !device) return error(res, 401, "home_login_required", "Sign in to HOME first");
-    const binding = JSON.stringify([home, device]);
+    if (!session.id || !session.user) return error(res, 403, "home_session_denied", "Verified HOME identity required");
+    const binding = JSON.stringify([session.id, session.user, device]);
 
     const base = parseLoopbackUrl(env.DEVMOTER_HOME_AGENT_URL);
     if (!base || base.protocol !== "http:" || base.pathname !== "/" || base.search || base.hash) {

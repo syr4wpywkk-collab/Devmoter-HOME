@@ -41,7 +41,7 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
       const kind = /(?:^|; )test_session=([^;]+)/.exec(cookie)?.[1];
       if (kind === "unavailable") return "unavailable";
       return {
-        id: "session", user: "owner", method: "password", mfa: false,
+        id: cookie.includes("devmoter_home_session=home2") ? "other-session" : "session", user: "owner", method: "password", mfa: false,
         thisDevice: kind !== "wrong-device", issuedAt: "", expiresAt: "", lastSeen: "",
         state: kind === "revoked" ? "revoked" : kind === "expired" ? "expired" : "active",
         current: kind !== "not-current", suspicious: kind === "suspicious"
@@ -103,7 +103,9 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
     const agent = set.split(";")[0];
     assert.equal((await call("/sessions", { headers: { cookie: home + "; " + agent } })).status, 200);
     assert.equal(last?.headers.get("cookie"), "dm_agent_session=" + agentSid);
+    assert.equal((await call("/sessions", { headers: { cookie: home.replace("home1", "home-rotated") + "; " + agent } })).status, 200);
     assert.equal((await call("/sessions", { headers: { cookie: home.replace("home1", "home2") + "; " + agent } })).status, 401);
+    assert.equal((await call("/sessions", { headers: { cookie: home.replace("device1", "device2") + "; " + agent } })).status, 401);
     const stream = await call("/runs/run1/events", { headers: { cookie: home + "; " + agent, "last-event-id": "1" } });
     assert.equal(stream.status, 200);
     assert.match(await stream.text(), /run.completed/);
