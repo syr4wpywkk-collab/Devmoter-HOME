@@ -83,7 +83,7 @@ final class KeyboardBarView: UIInputView {
             stack.leadingAnchor.constraint(equalTo: scroll.contentLayoutGuide.leadingAnchor, constant: 8),
             stack.trailingAnchor.constraint(equalTo: scroll.contentLayoutGuide.trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: scroll.centerYAnchor),
-            stack.heightAnchor.constraint(equalToConstant: 34)
+            stack.heightAnchor.constraint(equalToConstant: 44)
         ])
         for key in keys {
             var config = UIButton.Configuration.gray()
@@ -91,12 +91,12 @@ final class KeyboardBarView: UIInputView {
             config.contentInsets = NSDirectionalEdgeInsets(top: 4, leading: 12, bottom: 4, trailing: 12)
             config.titleTextAttributesTransformer = UIConfigurationTextAttributesTransformer { incoming in
                 var attributes = incoming
-                attributes.font = UIFont.monospacedSystemFont(ofSize: 15, weight: .medium)
+                attributes.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont.monospacedSystemFont(ofSize: 15, weight: .medium))
                 return attributes
             }
             let button = UIButton(configuration: config, primaryAction: UIAction { [weak self] _ in self?.press(key) })
             button.accessibilityLabel = key.accessibility
-            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+            button.widthAnchor.constraint(greaterThanOrEqualToConstant: 44).isActive = true
             if case .control = key.action { controlButton = button }
             stack.addArrangedSubview(button)
         }
@@ -150,9 +150,11 @@ struct PromptKeyBar: ToolbarContent {
                     key("改行") { draft += "\n" }
                     Button("画像から文字", systemImage: "text.viewfinder", action: onScan)
                         .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
                         .accessibilityLabel("スクリーンショットから文字を読み取る")
                     Button("消去", systemImage: "delete.left") { draft = "" }
                         .labelStyle(.iconOnly)
+                        .frame(width: 44, height: 44)
                         .disabled(draft.isEmpty)
                 }
             }
@@ -164,5 +166,6 @@ struct PromptKeyBar: ToolbarContent {
         Button(title) { Haptics.tap(); action() }
             .font(.body.monospaced())
             .buttonStyle(.bordered)
+            .frame(minWidth: 44, minHeight: 44)
     }
 }
