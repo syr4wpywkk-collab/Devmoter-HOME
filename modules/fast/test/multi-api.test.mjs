@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -257,6 +257,77 @@ test("binary image attachment store keeps image bytes on disk with private permi
     const loaded = await store.read(saved.id);
     assert.deepEqual(loaded.buffer, bytes);
     assert.equal(loaded.mime, "image/jpeg");
+
+    await store.remove(saved.id);
+    assert.deepEqual(await readdir(dir), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("attachment cleanup preserves fresh pairs and removes only expired or stale partial data", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-cleanup-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir, maxAgeMs: 60_000 });
+    const saved = await store.save({ name: "fresh.png", mime: "image/png", buffer: Buffer.from([1, 2, 3]) });
+    const orphanId = "123e4567-e89b-42d3-a456-426614174000";
+    const orphan = join(dir, `${orphanId}.png`);
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    await writeFile(orphan, Buffer.from([9]));
+    await utimes(orphan, old, old);
+    const expiredId = "123e4567-e89b-42d3-a456-426614174002";
+    const expiredMetadata = join(dir, `${expiredId}.json`);
+    const expiredImage = join(dir, `${expiredId}.png`);
+    await writeFile(expiredImage, Buffer.from([8]));
+    await writeFile(expiredMetadata, JSON.stringify({
+      id: expiredId,
+      name: "expired.png",
+      mime: "image/png",
+      size: 1,
+      extension: ".png",
+      createdAt: Date.now() - 120_000
+    }));
+
+    await store.cleanup();
+    assert.deepEqual((await readdir(dir)).sort(), [`${saved.id}.json`, `${saved.id}.png`].sort());
+    assert.ok((await readdir(dir)).includes(`${orphanId}.png`) === false, "stale orphan image should be removed");
+
+    const valid = await store.read(saved.id);
+    assert.equal(valid.mime, "image/png");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("attachment cleanup keeps young partial uploads so interrupted writes are not raced", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-partial-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir, maxAgeMs: 60_000 });
+    const orphanId = "123e4567-e89b-42d3-a456-426614174001";
+    await writeFile(join(dir, `${orphanId}.jpg`), Buffer.from([1]));
+    await writeFile(join(dir, `.${orphanId}.json.123.tmp`), "partial");
+
+    await store.cleanup();
+    const entries = await readdir(dir);
+    assert.ok(entries.includes(`${orphanId}.jpg`));
+    assert.ok(entries.includes(`.${orphanId}.json.123.tmp`));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("attachment removal deletes image bytes even when metadata extension is inconsistent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-inconsistent-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir });
+    const saved = await store.save({ name: "photo.png", mime: "image/png", buffer: Buffer.from([1]) });
+    const metadataPath = join(dir, `${saved.id}.json`);
+    const record = JSON.parse(await readFile(metadataPath, "utf8"));
+    record.mime = "image/jpeg";
+    await writeFile(metadataPath, JSON.stringify(record), { mode: 0o600 });
 
     await store.remove(saved.id);
     assert.deepEqual(await readdir(dir), []);
