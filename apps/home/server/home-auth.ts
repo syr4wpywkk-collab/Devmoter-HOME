@@ -230,6 +230,8 @@ export interface HomeAuth {
   mode: HomeAuthMode;
   /** For mode "required": the caller's valid session, "none" (401) or "unavailable" (503, fail closed). */
   check(req: IncomingMessage): Promise<HomeAuthSession | "none" | "unavailable">;
+  /** Internal continuation check only, after a successful browser session check. */
+  checkWorkspaceSession?(original: HomeAuthSession, device: string): Promise<200 | 401 | 403 | 503>;
   mintFastRead(req: IncomingMessage, threadId: string): Promise<{ ticket: string } | { status: number }>;
   mintFastSend(req: IncomingMessage, threadId: string, requestId: string, text: string): Promise<{ ticket: string } | { status: number }>;
   mintFastInterrupt(req: IncomingMessage, threadId: string, turnId: string): Promise<{ ticket: string } | { status: number }>;
@@ -312,6 +314,15 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
   async function check(req: IncomingMessage) {
     const c = await current(req);
     return typeof c === "string" ? c : c.session;
+  }
+
+  async function checkWorkspaceSession(original: HomeAuthSession, device: string): Promise<200 | 401 | 403 | 503> {
+    if (mode !== "required" || !DEVICE.test(device) || !original.id || !original.user ||
+        original.state !== "active" || !original.current || !original.thisDevice || original.suspicious !== false) return 403;
+    const reply = await agent("POST", "/v1/auth/workspace-session/check", null, JSON.stringify({ id: original.id, user: original.user, device }));
+    if (reply === "not-connected" || reply.status === "unreachable") return 503;
+    if (reply.status === 401 || reply.status === 403) return reply.status;
+    return reply.status === 200 && reply.body.active === true && (!original.mfa || reply.body.mfa === true) ? 200 : 503;
   }
 
   async function status(req: IncomingMessage): Promise<HomeAuthStatus> {
@@ -738,7 +749,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     return typeof ticket === "string" && /^dsachat_[0-9a-f]{64}$/.test(ticket) ? { ticket } : { status: 503 };
   }
 
-  return { mode, check, handle,
+  return { mode, check, checkWorkspaceSession, handle,
     mintFastRead: (req, threadId) => mintFastTicket(req, threadId),
     mintFastSend: (req, threadId, requestId, text) => mintFastTicket(req, threadId, { requestId, text }),
     mintFastInterrupt: (req, threadId, turnId) => mintFastTicket(req, threadId, undefined, turnId),

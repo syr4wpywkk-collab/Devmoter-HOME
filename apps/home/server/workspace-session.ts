@@ -1,12 +1,16 @@
 import type { IncomingMessage } from "node:http";
-import type { HomeAuth } from "./home-auth.ts";
+import { DEVICE_COOKIE, parseCookies, type HomeAuth } from "./home-auth.ts";
 
 type Session = Exclude<Awaited<ReturnType<HomeAuth["check"]>>, string>;
 
 /** Revalidate without refreshing idle expiry. Never treat errors as authorization. */
-export async function revalidateHomeSession(auth: Pick<HomeAuth, "check">, req: IncomingMessage, original: Session): Promise<200 | 401 | 403 | 503> {
+export async function revalidateHomeSession(auth: Pick<HomeAuth, "check" | "checkWorkspaceSession">, req: IncomingMessage, original: Session): Promise<200 | 401 | 403 | 503> {
   req.headers["x-devmoter-background"] = "1";
   try {
+    if (auth.checkWorkspaceSession) {
+      const device = parseCookies(req.headers.cookie).get(DEVICE_COOKIE);
+      return device ? await auth.checkWorkspaceSession(original, device) : 401;
+    }
     const current = await auth.check(req);
     if (current === "none") return 401;
     if (current === "unavailable") return 503;
@@ -19,7 +23,7 @@ export async function revalidateHomeSession(auth: Pick<HomeAuth, "check">, req: 
 /** A bounded, non-overlapping passive recheck for an open stream.
  * The real auth client already has a 3 second request timeout.
  * Not a guarantee of instantaneous revocation or cancellation of upstream work. */
-export function watchHomeSession(auth: Pick<HomeAuth, "check">, req: IncomingMessage, original: Session, controller: AbortController, onDenied: () => void, intervalMs = 1000): () => void {
+export function watchHomeSession(auth: Pick<HomeAuth, "check" | "checkWorkspaceSession">, req: IncomingMessage, original: Session, controller: AbortController, onDenied: () => void, intervalMs = 1000): () => void {
   let stopped = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const stop = () => {

@@ -68,6 +68,7 @@ export const RUNTIME_ENV_KEYS = [
   "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER",
   "DEVMOTER_SECURITY_CHAT_OWNER",
   "DEVMOTER_HOME_AGENT_SSO",
+  "DEVMOTER_BASE_REQUIRE_SECURITY_READS",
   "DEVMOTER_HOME_FAST_FULL_URL",
   "DEVMOTER_HOME_FAST_UI_EXPERIMENTAL",
   "DEVMOTER_HOME_FAST_UI_ORIGIN",
@@ -320,6 +321,8 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   if (authMode === "required" && !config.security.enabled.value) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH=required requires the Security Agent" });
   }
+  const strictBase = rawPort(config, "DEVMOTER_BASE_REQUIRE_SECURITY_READS");
+  if (!["", "0", "1"].includes(strictBase) || (strictBase === "1" && (!config.modules.base.enabled.value || !config.security.enabled.value))) issues.push({ severity: "error", key: "DEVMOTER_BASE_REQUIRE_SECURITY_READS", message: "Strict BASE reads require enabled BASE and Security Agent; use 0 or 1" });
   const agentSso = rawPort(config, "DEVMOTER_HOME_AGENT_SSO");
   if (!["", "0", "1"].includes(agentSso)) issues.push({ severity: "error", key: "DEVMOTER_HOME_AGENT_SSO", message: "DEVMOTER_HOME_AGENT_SSO must be 0 or 1" });
   if (agentSso === "1" && (!config.modules.agent.enabled.value || !config.security.enabled.value || authMode !== "required" || !/^[A-Za-z0-9._-]{1,64}$/.test(rawPort(config, "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER")))) {

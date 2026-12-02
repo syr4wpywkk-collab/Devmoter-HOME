@@ -219,6 +219,41 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
             Err(_) => return err(400, "invalid-json"),
         }
     };
+    // Owner API only: recheck an already authenticated HOME request by stable
+    // session identity. This is not a bearer authenticator and never issues a token.
+    // In-flight requests must not present a superseded browser token again.
+    if req.path == "/v1/auth/workspace-session/check" {
+        if req.method != "POST" {
+            return err(405, "method-not-allowed");
+        }
+        if req.service || req.session.is_some() || req.device.is_some() || req.passive {
+            return err(403, "service-scope");
+        }
+        let Some(obj) = body.as_object() else {
+            return err(400, "invalid-request");
+        };
+        if obj.len() != 3 {
+            return err(400, "invalid-request");
+        }
+        let (Some(id), Some(user), Some(device)) = (body["id"].as_str(), body["user"].as_str(), body["device"].as_str()) else {
+            return err(400, "invalid-request");
+        };
+        if id.len() > 128 || user.len() > 64 || device.len() > 64 || !device.starts_with("home-") {
+            return err(400, "invalid-request");
+        }
+        let Some(s) = store.registry.sessions().find(|s| s.id == id && s.principal == Principal::user(user) && s.device_id.as_deref() == Some(device)) else {
+            return err(401, "session-invalid");
+        };
+        if !store.users.contains_key(user) || !matches!(s.method, AuthMethod::Password | AuthMethod::Passkey | AuthMethod::Mfa | AuthMethod::TrustedDevice) ||
+            now < s.issued_at || now < s.last_seen || state_of(s, now) != "active" || suspicion(&store, s).is_some() {
+            return err(401, "session-invalid");
+        }
+        match defense(paths.defense, &s.principal) {
+            Defense::Allowed => return respond(200, json!({ "active": true, "mfa": s.mfa })),
+            Defense::Blocked => return err(403, "session-denied"),
+            Defense::Unavailable => return err(503, "defense-unavailable"),
+        }
+    }
     if req.path == crate::chat_delegation::REDEEM_PATH {
         if req.method != "POST" {
             return err(405, "method-not-allowed");
