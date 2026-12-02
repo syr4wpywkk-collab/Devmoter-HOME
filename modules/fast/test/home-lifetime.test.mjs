@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
-import { createHomeLifetimes, scopedStart, attachSocketScope, verifySocketScope } from "../server/home-lifetime.mjs";
+import { createHomeLifetimes, scopedStart, scopedKnownStart, attachSocketScope, verifySocketScope } from "../server/home-lifetime.mjs";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 test("revocation stops only resources of the affected session, after HTTP ends", async () => {
   const active = new Map([["a",true],["b",true]]);
@@ -37,4 +37,17 @@ test("finished resources release capacity without stopping", async () => {
   await scopedStart(scope,"run",async()=>1,()=>stopped++,()=>true);
   await sleep(50); assert.equal(scope.size,0);
   registry.revoke("a"); assert.equal(stopped,0);
+});
+
+test("known execution ID can be stopped before its start response arrives",async()=>{
+  const registry=createHomeLifetimes({verify:async()=>true});
+  const scope=registry.scope({id:"parent"});
+  let resolveStart, running=false, stopped=0;
+  const work=scopedKnownStart(scope,"fleet",()=>{running=true;return new Promise(r=>resolveStart=r);},async()=>{if(running){running=false;stopped++;}},async()=>!running);
+  while(!resolveStart)await sleep(1);
+  registry.revoke("parent");
+  await sleep(10);assert.equal(stopped,1);
+  resolveStart({id:"fleet"});
+  await assert.rejects(work,/HOME authorization ended/);
+  assert.equal(stopped,1);
 });

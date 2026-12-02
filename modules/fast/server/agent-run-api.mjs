@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { HOME_SCOPE, scopedStart } from "./home-lifetime.mjs";
+import { HOME_SCOPE, scopedStart, scopedKnownStart } from "./home-lifetime.mjs";
 function send(res, status, body) {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -118,7 +118,9 @@ export function createAgentRunApi({
           const body = await readBody(req);
           const spec = withBrowserDevice(body?.spec || body,device.id);
           if (scope && (!spec || typeof spec !== "object" || Array.isArray(spec))) throw new Error("Invalid run specification");
-          send(res,201,{run:await scopedStart(scope,"agent-run",()=>service.spawn(scope?{...spec,id:randomUUID()}:spec),run=>service.cancel(run.id),async run=>["completed","failed","cancelled"].includes((await service.getRun(run.id))?.state))});
+          const id = scope ? randomUUID() : null;
+          const active = async () => id && (await service.getRun(id)) && !["completed","failed","cancelled"].includes((await service.getRun(id))?.state);
+          send(res,201,{run:await scopedKnownStart(scope,"agent-run",()=>service.spawn(scope?{...spec,id}:spec),async()=>{if(await active())await service.cancel(id);},async()=>!await active())});
           return true;
         }
 
@@ -126,9 +128,9 @@ export function createAgentRunApi({
           if (!claimOperation(req, res, `agent-fleets:${device.id}:spawn`)) return true;
           const body = await readBody(req);
           const specs = (Array.isArray(body?.specs) ? body.specs : []).map(spec => withBrowserDevice(spec, device.id));
-          send(res, 201, {
-            fleet: await scopedStart(scope,"agent-fleet",()=>service.runFleet(specs,{id:scope?randomUUID():body?.id,concurrency:body?.concurrency}),fleet=>service.cancelFleet(fleet.id),async fleet=>{const current=(await service.list()).fleets.find(f=>f.id===fleet.id);return !!current && current.state!=="running";})
-          });
+          const id=scope?randomUUID():body?.id;
+          const active=async()=>{const current=(await service.list()).fleets.find(f=>f.id===id);return current?.state==="running";};
+          send(res,201,{fleet:await scopedKnownStart(scope,"agent-fleet",()=>service.runFleet(specs,{id,concurrency:body?.concurrency}),async()=>{if(await active())await service.cancelFleet(id);},async()=>!await active())});
           return true;
         }
 

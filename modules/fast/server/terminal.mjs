@@ -730,6 +730,7 @@ export function createTerminalManager(options = {}) {
     if (!session) return;
     try {
       const payload = await readJson(req, 48 * 1024);
+      if (session.homeScope) await session.homeScope.require();
       const data = String(payload?.data || "");
       if (!data) {
         json(res, 200, { ok: true });

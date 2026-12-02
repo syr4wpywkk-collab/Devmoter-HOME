@@ -100,7 +100,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     try { webSocket.close(code, String(reason || "").slice(0, 120)); } catch { terminate(); }
   };
   const send = value => {
-    if (disconnected || webSocket.readyState !== webSocket.OPEN) return;
+    if (disconnected || grant.homeScope?.signal.aborted || webSocket.readyState !== webSocket.OPEN) return;
     try { webSocket.send(value, error => { if (error) terminate(); }); } catch { terminate(); }
   };
   const sink = {
@@ -158,7 +158,7 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
         try {
           actPromise = Promise.resolve(manager.act(grant.sessionId, action, {
             holder: "user", generation: message.generation, deviceId: grant.deviceId,
-            signal: controller.signal
+            signal: grant.homeScope ? AbortSignal.any([controller.signal,grant.homeScope.signal]) : controller.signal
           }));
         } catch (error) {
           actPromise = Promise.reject(error);
