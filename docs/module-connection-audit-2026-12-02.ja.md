@@ -92,3 +92,7 @@ PR #440 / #441 は実装案（未検証項目あり）。本 PR は監査記録�
 - `packages/contracts/INTEGRATION.md`、各モジュールの `devmoter.module.json`
 
 独立 Sentinel / File Manager / Vault の実装、モジュール内部の全コード、実機構成は今回の対象外。
+
+
+## 実装追記
+Agent の公開オリジン検証を既存の共通関数へ移行し、異なる scheme・port・site と Origin なしの書き込みを拒否する回帰試験を追加。実機未検証。FAST 完全版の同一オリジン化は未完了。

@@ -51,10 +51,12 @@ export function ModuleCard({ module, report, connection }: { module: ModuleDefin
             <a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a>
           ) : null}
           {report?.state === "running" && localUrl ? (
-            <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
-              {t("launcher.openLocal")}
-              <Icon name="external" size={16} />
-            </a>
+            <details>
+              <summary className="dm-muted">{t("launcher.openLocal")}</summary>
+              <a className="dm-button" href={localUrl} target="_blank" rel="noopener noreferrer">
+                {t("launcher.openLocal")} <Icon name="external" size={16} />
+              </a>
+            </details>
           ) : null}
           {module.id === "wrapper" && report?.state === "running" ? (
             <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>

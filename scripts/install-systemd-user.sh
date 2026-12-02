@@ -209,6 +209,12 @@ if ! "$NODE" -e 'const [a,b]=process.versions.node.split(".").map(Number); proce
   exit 1
 fi
 
+# Existing BASE listener configuration must agree with generated client URLs.
+# First installation can still generate a config later; never rewrite it here.
+if has_module base && { [ -e "$ENV_DIR/base.config.json" ] || [ -L "$ENV_DIR/base.config.json" ]; }; then
+  "$NODE" "$REPO/runtime/src/base-setup.ts" check-endpoint "$ENV_DIR/base.config.json" "$BASE_PORT" || exit 1
+fi
+
 # One explicit workspace origin is passed to FAST's existing origin checks.
 # Do not create a proxy, trust forwarded headers, or change listener addresses.
 FAST_FULL_URL="$(setting DEVMOTER_HOME_FAST_FULL_URL "")"

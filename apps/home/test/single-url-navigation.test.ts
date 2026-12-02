@@ -49,3 +49,13 @@ test("API-only services never link to their HTTP ports, even with stale reported
   assert.equal(moduleLocalWorkspaceLink("security-agent", "http://127.0.0.1:8795/", "localhost"), null);
   assert.equal(moduleLocalWorkspaceLink("fast", "http://127.0.0.1:8787/", "localhost"), "http://127.0.0.1:8787/");
 });
+
+
+test("Agent and Wrapper primary mounts are internal while host maintenance links stay local", () => {
+  for (const [id, nav, port] of [["devagent", "agent", 8650], ["wrapper", "projects", 8791]] as const) {
+    const hostUrl = "http://127.0.0.1:" + port + "/";
+    assert.equal(moduleWorkspaceHref(id, nav), id === "devagent" ? "/apps/agent/" : "/apps/wrapper/");
+    assert.equal(moduleLocalWorkspaceLink(id, hostUrl, "pc.tailnet.ts.net"), null);
+    assert.equal(moduleLocalWorkspaceLink(id, hostUrl, "localhost"), hostUrl);
+  }
+});

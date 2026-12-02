@@ -5,13 +5,10 @@ import { parseLoopbackUrl } from "./loopback.ts";
 import { readHomeServiceToken } from "./service-token.ts";
 import { readCapped } from "./module-status.ts";
 import { sendJson } from "./http.ts";
+import { matchesHomeBrowserOrigin } from "./public-origin.ts";
 
 function originMatches(req: IncomingMessage): boolean {
-  try {
-    const origin = new URL(req.headers.origin ?? "");
-    return ["http:", "https:"].includes(origin.protocol) && origin.host === req.headers.host &&
-      !origin.username && !origin.password && origin.pathname === "/" && !origin.search && !origin.hash;
-  } catch { return false; }
+  return matchesHomeBrowserOrigin(req);
 }
 
 async function body(req: IncomingMessage, limit = 4096): Promise<unknown> {

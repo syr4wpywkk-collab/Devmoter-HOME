@@ -35,8 +35,18 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
   };
   const auth: Pick<HomeAuth, "mode" | "check"> = {
     mode: "required",
-    check: async (req: IncomingMessage) => req.headers.cookie?.includes("devmoter_home_session=")
-      ? {} as Exclude<Awaited<ReturnType<HomeAuth["check"]>>, string> : "none",
+    check: async (req: IncomingMessage) => {
+      const cookie = req.headers.cookie ?? "";
+      if (!cookie.includes("devmoter_home_session=")) return "none";
+      const kind = /(?:^|; )test_session=([^;]+)/.exec(cookie)?.[1];
+      if (kind === "unavailable") return "unavailable";
+      return {
+        id: "session", user: "owner", method: "password", mfa: false,
+        thisDevice: kind !== "wrong-device", issuedAt: "", expiresAt: "", lastSeen: "",
+        state: kind === "revoked" ? "revoked" : kind === "expired" ? "expired" : "active",
+        current: kind !== "not-current", suspicious: kind === "suspicious"
+      };
+    },
   };
   const gateway = createAgentWorkspaceGateway({ DEVMOTER_HOME_AGENT_URL: "http://127.0.0.1:8650" }, auth, fetcher);
   const server = createServer((req, res) => { void gateway(req, res, new URL(req.url ?? "/", origin)); });
@@ -54,6 +64,33 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
     const wrongOrigin = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, origin: "https://other.example", "content-type": "application/json" } });
     assert.equal(wrongOrigin.status, 403);
     assert.equal(calls, 0);
+    for (const headers of [
+      { origin: "http://pc.example.ts.net" },
+      { origin: "https://pc.example.ts.net:8443" },
+      { origin, "sec-fetch-site": "same-site" },
+      { origin, "sec-fetch-site": "cross-site" }
+    ]) {
+      const denied = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, "content-type": "application/json", ...headers } });
+      assert.equal(denied.status, 403);
+      await denied.text();
+    }
+    const missingOrigin = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, "content-type": "application/json" } });
+    assert.equal(missingOrigin.status, 403);
+    await missingOrigin.text();
+    assert.equal(calls, 0);
+    for (const kind of ["wrong-device", "revoked", "expired", "not-current", "suspicious", "unavailable"]) {
+      const cookie = home + "; test_session=" + kind;
+      const expected = kind === "unavailable" ? 503 : 403;
+      for (const suffix of ["/sessions", "/runs/run1/events"]) {
+        const denied = await call(suffix, { headers: { cookie } });
+        assert.equal(denied.status, expected, kind + suffix);
+        await denied.text();
+      }
+      const deniedWrite = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie, origin, "content-type": "application/json" } });
+      assert.equal(deniedWrite.status, expected, kind + " login");
+      await deniedWrite.text();
+      assert.equal(calls, 0, "denied sessions never reach the upstream");
+    }
     const login = await call("/auth/login", { method: "POST", body: '{"token":"test-only"}', headers: { cookie: home + "; dm_agent_session=untrusted", origin, "content-type": "application/json", authorization: "Bearer do-not-forward" } });
     assert.equal(login.status, 200);
     const set = login.headers.get("set-cookie") ?? "";
