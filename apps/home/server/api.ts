@@ -10,6 +10,7 @@ import { FAST_UI_MOUNT, createFastUiStatic, fastBasicAvailability } from "./fast
 import { EventLog } from "./events.ts";
 import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
+import { FAST_SSO_PREFIX, createFastSsoBroker } from "./fast-sso.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson, sendModuleError } from "./http.ts";
 import { isLoopbackHost } from "./loopback.ts";
 import { MetricsCollector } from "./metrics.ts";
@@ -58,6 +59,7 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
 
   const auth = createHomeAuth(options.env, options.authFetch);
+  const fastSso = createFastSsoBroker(options.env, auth);
   const wrapperWorkspace = createWrapperWorkspaceGateway(options.env, auth);
   const wrapperStatic = createWrapperWorkspaceStatic(options.root, options.allowedHosts);
   const agentWorkspace = createAgentWorkspaceGateway(options.env, auth);
@@ -152,6 +154,10 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname.startsWith(FAST_SSO_PREFIX + "/")) {
+      await fastSso(req, res, new URL(req.url ?? "/", "http://localhost"));
+      return true;
+    }
     if (pathname.startsWith(AGENT_WORKSPACE_PREFIX + "/")) {
       await agentWorkspace(req, res, new URL(req.url ?? "/", "http://localhost"));
       return true;

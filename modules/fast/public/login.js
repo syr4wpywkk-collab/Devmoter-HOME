@@ -387,6 +387,8 @@
       mobileQr.hidden = !mobile;
       recovery.hidden = HOME_MOUNTED || stepUp || mobile;
       agentAccount.hidden = stepUp || mobile || !authStatus.securityAgentSignIn;
+      const homeSso = $("#homeSso");
+      if (homeSso) homeSso.hidden = HOME_MOUNTED || stepUp || !authStatus.homeSso;
       recoveryForm.hidden = !local;
       recoveryRemote.hidden = local;
       if (local && authStatus.localRecovery?.username && !usernameApplied) { username.value = authStatus.localRecovery.username; usernameApplied = true; }

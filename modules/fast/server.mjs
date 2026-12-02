@@ -1,4 +1,5 @@
 import { isIP } from "node:net";
+import { createHomeSsoFlow } from "./server/home-sso.mjs";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
 import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
@@ -184,8 +185,8 @@ const externalAuth = new ExternalAuth({
   publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionTtlMs: AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
   pairedDeviceActive: id => systemFeatures.isDeviceActive(id),
-  verifySession: async session => Boolean(await securityAgentGate?.signIn.verify(session.id)),
-  endSession: async session => securityAgentGate?.signIn.logout(session.id),
+  verifySession: async session => session.assurance === "home-mfa" ? homeSso.verify(session.id) : Boolean(await securityAgentGate?.signIn.verify(session.id)),
+  endSession: async session => session.assurance === "home-mfa" ? homeSso.end(session.id) : securityAgentGate?.signIn.logout(session.id),
   pairedDeviceMatches: async (id, req) => (await systemFeatures.authenticate(req, { optional: true }))?.id === id
 });
 const oidcAuth = new OidcAuth({
@@ -256,6 +257,7 @@ const browserAgentLauncher = createBrowserAgentLauncher({
   isDeviceActive: deviceId => systemFeatures.isDeviceActive(deviceId)
 });
 const securityAgentGate = await defenseGateFromEnv(process.env);
+const homeSso = createHomeSsoFlow({ homeOrigin: process.env.DEVMOTER_FAST_HOME_SSO_ORIGIN, fastOrigin: DEVMOTER_PUBLIC_ORIGIN, owner: process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER, request: securityAgentGate?.homeSsoRequest, externalAuth });
 // Child processes (Codex, terminals) inherit process.env; the agent credential stays with FAST.
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN;
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
@@ -1708,6 +1710,7 @@ async function authStatus(req) {
     mode: PASSKEY_REQUIRED ? "passkey-step-up" : "normal",
     localRecovery: localRecoveryStatus(req),
     securityAgentSignIn: Boolean(securityAgentGate?.signIn.enabled),
+    homeSso: homeSso.available(req),
     mobileQrLogin: MOBILE_QR_LOGIN,
     passkeySuggested: ownerAuthenticated && !stepUp && !pk.credentialCount && passkeyRegistrableHere(req, pk) && await externalAuth.signInCount() >= 2,
     providers: {
@@ -1857,7 +1860,7 @@ async function externalAuthRoute(req, res, url) {
     }
     if (req.method === "POST" && url.pathname === "/api/auth/logout") {
       const current = await externalAuth.session(req);
-      if (current?.provider === "devmoter") await securityAgentGate?.signIn.logout(current.id);
+      if (current?.provider === "devmoter") await externalAuth.endSession(current);
       const cookies = [await externalAuth.logout(req), await passkeys.logout(req)];
       jsonWithCookie(res, 200, { ok: true }, cookies); return true;
     }
@@ -3707,6 +3710,10 @@ const server = http.createServer(async (req, res) => {
     }
 
 
+    if (url.pathname.startsWith("/api/auth/home-sso/")) {
+      await homeSso.handle(req, res, url);
+      return;
+    }
     if (await mobileLogin(req, res, url)) return;
 
     if (
