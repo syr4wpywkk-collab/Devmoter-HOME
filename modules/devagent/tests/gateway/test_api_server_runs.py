@@ -1750,6 +1750,34 @@ class TestRunIdempotency:
         assert done_record is None
         store.close()
 
+    def test_capacity_evicts_terminal_rows_but_never_active_reservations(
+        self, tmp_path, monkeypatch
+    ):
+        from gateway.platforms.api_server_run_idempotency import RunIdempotencyStore
+
+        monkeypatch.setattr(RunIdempotencyStore, "MAX_ROWS", 2)
+        store = RunIdempotencyStore(str(tmp_path / "idem.db"))
+        try:
+            assert store.reserve(
+                "tenant", "active-old", "fp-old", "run-active-old", {"status": "running"}
+            )[0] == "created"
+            assert store.reserve(
+                "tenant", "active-new", "fp-new", "run-active-new", {"status": "running"}
+            )[0] == "created"
+            assert store.reserve(
+                "tenant", "third", "fp-third", "run-third", {"status": "queued"}
+            ) == ("capacity", None)
+
+            store.update_status("run-active-old", {"run_id": "run-active-old", "status": "completed"})
+            assert store.reserve(
+                "tenant", "third", "fp-third", "run-third", {"status": "queued"}
+            )[0] == "created"
+            assert store.lookup("tenant", "active-new", "fp-new")[0] == "reused"
+            assert store.lookup("tenant", "active-old", "fp-old") == ("missing", None)
+            assert store.lookup("tenant", "third", "fp-third")[0] == "reused"
+        finally:
+            store.close()
+
     def test_room_terminal_receipt_survives_offline_home_until_grant_horizon(
         self, tmp_path, monkeypatch
     ):

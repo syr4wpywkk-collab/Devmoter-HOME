@@ -88,7 +88,11 @@ export function deviceAuthReason(error) {
 /** Error to throw for a non-ok response; DeviceAuthError when it is a device-token refusal. */
 export function responseError(status, message) {
   const text = String(message || `HTTP ${status}`);
-  return isDeviceAuthError(new Error(text), status) ? new DeviceAuthError(text, status) : new Error(text);
+  // Keep the HTTP status on plain errors too: without it, a later
+  // isDeviceAuthError() check cannot tell a 5xx server failure whose
+  // message happens to mention trusted devices from a real 401/403
+  // device refusal, and would misreport it as a registration problem.
+  return isDeviceAuthError(new Error(text), status) ? new DeviceAuthError(text, status) : Object.assign(new Error(text), { status });
 }
 
 /** Opens Settings → Trusted devices, where this browser is registered or paired. */

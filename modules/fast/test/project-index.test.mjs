@@ -114,25 +114,31 @@ test("project index never follows symlinks outside the canonical project root", 
 test("project index excludes token, credential, and secret-directory content by default", async () => {
   const root = await mkdtemp(join(tmpdir(), "devmoter-index-sensitive-"));
   const projectRoot = join(root, "project");
+  const stateDir = join(root, "state");
   try {
     await mkdir(join(projectRoot, "src"), { recursive: true });
     await mkdir(join(projectRoot, "secrets"), { recursive: true });
+    await mkdir(join(projectRoot, ".ssh"), { recursive: true });
     await writeFile(join(projectRoot, "src", "auth.ts"), "export function authenticate() { return true; }\n");
     await writeFile(join(projectRoot, "tokens.json"), "{\"accessToken\":\"must-not-index-token\"}\n");
     await writeFile(join(projectRoot, ".npmrc"), "//registry.example/:_authToken=must-not-index-npm\n");
     await writeFile(join(projectRoot, "secrets", "config.json"), "{\"password\":\"must-not-index-secret-dir\"}\n");
+    await writeFile(join(projectRoot, ".ssh", "notes.txt"), "must-not-index-ssh\n");
 
     const project = { id: "p-sensitive", name: "Sensitive", path: projectRoot };
-    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
+    const index = createProjectIndex({ stateDir, resolveProject: async () => project });
     const built = await index.rebuild(project.id);
 
     assert.equal(built.files, 1);
-    for (const marker of ["must-not-index-token", "must-not-index-npm", "must-not-index-secret-dir"]) {
+    const stored = await readFile(join(stateDir, "p-sensitive.json"), "utf8");
+    for (const marker of ["must-not-index-token", "must-not-index-npm", "must-not-index-secret-dir", "must-not-index-ssh"]) {
       assert.equal((await index.search(project.id, marker)).results.length, 0);
+      assert.equal(stored.includes(marker), false, "sensitive content must not be persisted in the index file");
     }
     assert.ok(built.skipped.some(item => item.path === "tokens.json" && item.reason === "sensitive-file-default"));
     assert.ok(built.skipped.some(item => item.path === ".npmrc" && item.reason === "sensitive-file-default"));
     assert.ok(built.skipped.some(item => item.path === "secrets" && item.reason === "sensitive-directory-default"));
+    assert.ok(built.skipped.some(item => item.path === ".ssh" && item.reason === "sensitive-directory-default"));
     assert.deepEqual((await index.repoMap(project.id)).files.map(file => file.path), ["src/auth.ts"]);
   } finally {
     await rm(root, { recursive: true, force: true });
@@ -142,6 +148,7 @@ test("project index excludes token, credential, and secret-directory content by 
 test("reindex drops deleted, newly excluded, and newly sensitive files instead of reusing stale entries", async () => {
   const root = await mkdtemp(join(tmpdir(), "devmoter-index-delete-"));
   const projectRoot = join(root, "project");
+  const stateDir = join(root, "state");
   try {
     await mkdir(projectRoot, { recursive: true });
     await writeFile(join(projectRoot, "keep.md"), "keep marker\n");
@@ -150,7 +157,7 @@ test("reindex drops deleted, newly excluded, and newly sensitive files instead o
     await writeFile(join(projectRoot, "becomes-sensitive.md"), "sensitive rename marker\n");
 
     const project = { id: "p-delete", name: "Delete consistency", path: projectRoot };
-    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
+    const index = createProjectIndex({ stateDir, resolveProject: async () => project });
     await index.rebuild(project.id);
     assert.equal((await index.search(project.id, "deleted")).results.length, 1);
 
@@ -163,6 +170,10 @@ test("reindex drops deleted, newly excluded, and newly sensitive files instead o
     assert.equal((await index.search(project.id, "rename")).results.length, 0);
     const paths = (await index.repoMap(project.id)).files.map(file => file.path);
     assert.deepEqual(paths, ["keep.md"]);
+    const stored = await readFile(join(stateDir, "p-delete.json"), "utf8");
+    for (const marker of ["deleted marker", "excluded marker", "sensitive rename marker"]) {
+      assert.equal(stored.includes(marker), false, "stale deleted content must not remain in the index file");
+    }
     assert.ok(second.skipped.some(item => item.path === "private.md" && item.reason === "user-excluded"));
     assert.ok(second.skipped.some(item => item.path === "token.json" && item.reason === "sensitive-file-default"));
   } finally {
@@ -220,22 +231,31 @@ test("overlapping rebuilds finish with the newest project deletion state", async
   }
 });
 
-test("remove is serialized behind queued rebuilds so an index cannot be resurrected", async () => {
+test("remove is serialized behind an in-flight rebuild so an index cannot be resurrected", async () => {
   const root = await mkdtemp(join(tmpdir(), "devmoter-index-remove-race-"));
   const projectRoot = join(root, "project");
   try {
     await mkdir(projectRoot, { recursive: true });
     await writeFile(join(projectRoot, "README.md"), "remove race marker\n");
     const project = { id: "p-remove-race", name: "Remove race", path: projectRoot };
-    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
+    let releaseRebuild;
+    const rebuildGate = new Promise(resolve => { releaseRebuild = resolve; });
+    const index = createProjectIndex({
+      stateDir: join(root, "state"),
+      resolveProject: async () => {
+        await rebuildGate;
+        return project;
+      }
+    });
 
-    const first = index.rebuild(project.id);
-    const second = index.rebuild(project.id);
-    const removed = index.remove(project.id);
-    await Promise.all([first, second, removed]);
+    const rebuilding = index.rebuild(project.id);
+    const removing = index.remove(project.id);
+    await new Promise(resolve => setImmediate(resolve));
+    releaseRebuild();
+    await Promise.all([rebuilding, removing]);
 
     assert.deepEqual(await index.status(project.id), { ready: false, projectId: project.id });
-    await assert.rejects(() => index.search(project.id, "remove race marker"), /has not been built/);
+    await assert.rejects(() => index.search(project.id, "remove race marker"), /has not been built|Project not found/);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -273,4 +293,56 @@ test("removing a registered project removes its saved index before registry muta
   assert.notEqual(removeIndex, -1);
   assert.notEqual(writeRegistry, -1);
   assert.ok(removeIndex < writeRegistry, "the stale index must be removed before the project registration update can succeed");
+});
+
+test("rebuild operations are serialized per project", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-serialized-"));
+  const projectRoot = join(root, "project");
+  try {
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(join(projectRoot, "README.md"), "serialized rebuild marker\n");
+    const project = { id: "p-serialized", name: "Serialized", path: projectRoot };
+    let releaseFirst;
+    let resolveCalls = 0;
+    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    const index = createProjectIndex({
+      stateDir: join(root, "state"),
+      resolveProject: async () => {
+        resolveCalls += 1;
+        if (resolveCalls === 1) await firstGate;
+        return project;
+      }
+    });
+
+    const first = index.rebuild(project.id);
+    const second = index.rebuild(project.id);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(resolveCalls, 1, "the second rebuild must not start while the first is in flight");
+    releaseFirst();
+    await Promise.all([first, second]);
+    assert.equal(resolveCalls, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("remove is serialized behind queued rebuilds so an index cannot be resurrected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-remove-queued-"));
+  const projectRoot = join(root, "project");
+  try {
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(join(projectRoot, "README.md"), "queued remove race marker\n");
+    const project = { id: "p-remove-queued", name: "Remove queued", path: projectRoot };
+    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
+
+    const first = index.rebuild(project.id);
+    const second = index.rebuild(project.id);
+    const removed = index.remove(project.id);
+    await Promise.all([first, second, removed]);
+
+    assert.deepEqual(await index.status(project.id), { ready: false, projectId: project.id });
+    await assert.rejects(() => index.search(project.id, "queued remove race marker"), /has not been built/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

@@ -30,6 +30,6 @@ GitHub Actions: Android APK → successful run → Artifacts → DevMoter-FAST-A
 
 ## Limits and QA
 
-Existing server authentication applies through the mobile-login pairing only. Real-device verification is still needed for: camera QR scanning, IME behaviour in the terminal, notifications/background jobs under battery optimisation, and actual Tailscale access. Use non-sensitive test data. APK signing and package metadata are checked by the build script; this is not an end-to-end test.
+Existing server authentication applies through the mobile-login pairing only. `../test/android-lifecycle.test.mjs` pins the back-navigation, rotation and resume invariants in the manifest and activity lifecycle code. Real-device verification is still needed for: camera QR scanning, IME behaviour in the terminal, notifications/background jobs under battery optimisation, actual rotation/back behaviour, and actual Tailscale access. Use non-sensitive test data. APK signing and package metadata are checked by the build script; this is not an end-to-end test.
 
 QR scanning uses ZXing Core 3.5.4 (Apache-2.0), compiled from pinned upstream commit `f651b0a0375676e47144f73397dddff8868b0e4c`. License and NOTICE are included in the APK. Camera permission is requested only for scanning. A scanned link requires explicit host confirmation and PC-side approval of the 6-digit code; the QR token is never stored.

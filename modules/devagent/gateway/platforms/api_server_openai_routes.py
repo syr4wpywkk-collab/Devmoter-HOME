@@ -1115,7 +1115,9 @@ class OpenAICompatRoutesMixin:
         ``route`` is the logical endpoint (``/v1/...`` and its ``/p/<profile>/v1/...`` alias are the same
         route), folded into the key because the store keeps the fingerprint only as the slot's value.
         """
-        from gateway.platforms.api_server import _error_response, _idem_cache, _make_request_fingerprint
+        from gateway.platforms.api_server import (
+            _error_response, _idem_cache, _IdempotencyCapacityError, _IdempotencyConflictError,
+            _make_request_fingerprint)
         from persistence import AuthorityRefusal
         idempotency_key = request.headers.get("Idempotency-Key")
         try:
@@ -1129,6 +1131,14 @@ class OpenAICompatRoutesMixin:
             else:
                 result, usage = await compute()
             return (result, usage), None
+        except _IdempotencyConflictError:
+            return None, _error_response(
+                "Idempotency-Key was already used with a different request body.",
+                409, code="idempotency_conflict")
+        except _IdempotencyCapacityError:
+            return None, _error_response(
+                "Too many idempotent requests are still in flight or retained; retry later.",
+                429, code="idempotency_capacity")
         except AuthorityRefusal as exc:
             from gateway.platforms.api_server import _openai_error
             from gateway.platforms.api_server_authority_runs import store_error_response
@@ -1238,8 +1248,28 @@ class OpenAICompatRoutesMixin:
             await response.write(_sse_frame(finish_chunk))
             await response.write(b"data: [DONE]\n\n")
         except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, OSError):
-            await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
-            logger.info("SSE client disconnected; interrupted agent task %s", completion_id)
+            if getattr(self.gateway_runner, "session_authority", None) is not None:
+                # An authority-admitted turn outlives its stream: detach this observer only
+                # (cancelling it retires the stream's run registration as "cancelled"), so a
+                # retry with the same Idempotency-Key reattaches to the same live turn.
+                agent_task.cancel()
+                logger.info("SSE client disconnected; detached observer of admitted task %s", completion_id)
+            else:
+                await _abandon_agent_task(agent_ref, agent_task, "SSE client disconnected")
+                logger.info("SSE client disconnected; interrupted agent task %s", completion_id)
+        except asyncio.CancelledError:
+            # aiohttp cancels the handler task when the client goes away mid-stream; that
+            # cancellation is the disconnect signal (keepalive writes may never raise).
+            if getattr(self.gateway_runner, "session_authority", None) is not None:
+                # Admitted turn: detach only, never interrupt the canonical execution.
+                agent_task.cancel()
+                logger.info("SSE task cancelled; detached observer of admitted task %s", completion_id)
+            else:
+                await _abandon_agent_task(
+                    agent_ref, agent_task, "SSE task cancelled",
+                    reap_source="api_server_sse_cancelled", await_cancel=False)
+                logger.info("SSE task cancelled; interrupted agent task %s", completion_id)
+            raise
         except Exception:
             # Agent crashed mid-stream: an error chunk beats a TransferEncodingError.
             import traceback as _tb

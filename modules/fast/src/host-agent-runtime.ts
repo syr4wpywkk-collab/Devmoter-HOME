@@ -24,6 +24,8 @@ function operationId() {
     `op-${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
+const RETRY_DELAY_MS = 1500;
+
 export class HostAgentRuntime {
   private runs = new Map<string, SubagentRun>();
   private fleets = new Map<string, FleetSnapshot>();
@@ -31,11 +33,15 @@ export class HostAgentRuntime {
   private events: EventSource | null = null;
   private reconnectTimer: number | null = null;
   private refreshInFlight: Promise<AgentState> | null = null;
-  // Set when the server refuses this browser (401/403); cleared once it is trusted.
-  private deviceBlocked = false;
+  private deviceBlocked: DeviceAuthError | null = null;
+  private retryAt = 0;
+  private verified = false;
+  private generation = 0;
+  private disposed = false;
+  private lifecycle = new AbortController();
 
   constructor() {
-    this.connectEvents();
+    const signal = this.lifecycle.signal;
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "visible") {
         this.resume();
@@ -46,19 +52,25 @@ export class HostAgentRuntime {
       this.reconnectTimer = null;
       this.events?.close();
       this.events = null;
-    });
-    window.addEventListener("pageshow", () => this.resume());
+    }, { signal });
+    window.addEventListener("pageshow", () => this.resume(), { signal });
     window.addEventListener("devmoter:device-trust-changed", event => {
-      if ((event as CustomEvent<{ trusted?: boolean }>).detail?.trusted !== true) return;
-      this.deviceBlocked = false;
-      this.connectEvents();
-      void this.refresh().catch(() => {});
-    });
+      const detail = (event as CustomEvent<{ trusted?: boolean; revokedCurrent?: boolean }>).detail;
+      if (detail?.revokedCurrent === true) {
+        this.invalidate();
+        this.pauseForDevice(new DeviceAuthError(t("errors.server.trustedDeviceRevoked"), 401));
+      } else if (detail?.trusted === true) {
+        this.invalidate();
+        this.deviceBlocked = null;
+        this.resume();
+      }
+    }, { signal });
     window.addEventListener("online", () => {
-      if (this.deviceBlocked) return;
-      this.connectEvents();
-      void this.refresh().catch(() => {});
-    });
+      if (!this.deviceBlocked) this.resume();
+    }, { signal });
+    window.addEventListener("offline", () => this.disconnectEvents(), { signal });
+    // Confirm the server-side trust gate before consuming a streaming connection.
+    this.resume();
   }
 
   private applyState(state: AgentState) {
@@ -81,11 +93,12 @@ export class HostAgentRuntime {
   }
 
   private connectEvents() {
-    // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
-    if (this.events || this.deviceBlocked || !navigator.onLine || document.visibilityState === "hidden") return;
+    if (document.visibilityState === "hidden") return;
+    if (this.events || this.deviceBlocked || !this.verified || this.disposed || !navigator.onLine) return;
     const source = new EventSource(fastAppPath("/api/agent-runs/events"));
     this.events = source;
     source.addEventListener("state", event => {
+      if (this.events !== source) return;
       try {
         this.applyState(JSON.parse((event as MessageEvent).data));
       } catch {
@@ -93,18 +106,36 @@ export class HostAgentRuntime {
       }
     });
     source.onerror = () => {
+      if (this.events !== source) return;
       source.close();
-      if (this.events === source) this.events = null;
-      if (this.reconnectTimer !== null || !navigator.onLine) return;
-      // EventSource hides the status, so probe with a plain request before reconnecting.
-      this.reconnectTimer = window.setTimeout(() => {
-        this.reconnectTimer = null;
-        void this.refresh().then(
-          () => this.connectEvents(),
-          () => this.connectEvents()
-        );
-      }, 1500);
+      this.events = null;
+      this.verified = false;
+      // EventSource hides the status: probe once after backing off, then stop on 401/403.
+      this.scheduleReconnect();
     };
+  }
+
+  private disconnectEvents() {
+    this.events?.close();
+    this.events = null;
+    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+  }
+
+  private invalidate() {
+    this.generation += 1;
+    this.refreshInFlight = null;
+    this.verified = false;
+    this.disconnectEvents();
+  }
+
+  private scheduleReconnect() {
+    if (this.disposed || this.deviceBlocked || this.reconnectTimer !== null ||
+        !navigator.onLine || document.visibilityState === "hidden") return;
+    this.reconnectTimer = window.setTimeout(() => {
+      this.reconnectTimer = null;
+      this.resume();
+    }, RETRY_DELAY_MS);
   }
 
   private async request<T>(url: string, init: RequestInit = {}) {
@@ -115,39 +146,62 @@ export class HostAgentRuntime {
     }
     const response = await fetch(fastAppPath(url), { ...init, headers, cache: "no-store" });
     const payload = await response.json().catch(() => ({}));
-    if (!response.ok) throw responseError(response.status, translateServerMessage(payload?.error) || t("agentRuntime.requestFailed", { status: response.status }));
+    if (!response.ok) {
+      const message = translateServerMessage(payload?.error) || t("agentRuntime.requestFailed", { status: response.status });
+      if (url === "/api/agent-runs" && (!init.method || init.method === "GET") &&
+          (response.status === 401 || response.status === 403)) {
+        throw new DeviceAuthError(message, response.status);
+      }
+      throw responseError(response.status, message);
+    }
     return payload as T;
   }
 
   async refresh() {
+    return this.refreshSnapshot(false);
+  }
+
+  private async refreshSnapshot(allowBlocked: boolean) {
+    if (this.disposed) throw new Error("Agent runtime disposed");
+    if (this.deviceBlocked && !allowBlocked) throw this.deviceBlocked;
     if (this.refreshInFlight) return this.refreshInFlight;
+    const generation = this.generation;
     this.refreshInFlight = this.request<AgentState>("/api/agent-runs")
-      .then(state => this.applyState(state))
+      .then(state => {
+        if (generation !== this.generation) throw new Error("Agent refresh superseded");
+        this.deviceBlocked = null;
+        this.retryAt = 0;
+        this.verified = true;
+        return this.applyState(state);
+      })
       .catch(error => {
-        if (error instanceof DeviceAuthError) this.pauseForDevice();
+        if (generation === this.generation && error instanceof DeviceAuthError) this.pauseForDevice(error);
         throw error;
       })
-      .finally(() => { this.refreshInFlight = null; });
+      .finally(() => {
+        if (generation === this.generation) this.refreshInFlight = null;
+      });
     return this.refreshInFlight;
   }
 
-  // One request per return to the tab: another tab may have registered this device.
+  // Recheck on a real return to the foreground, not on an automatic retry loop.
+  // Another tab may have registered this browser since the previous refusal.
   private resume() {
-    const wasBlocked = this.deviceBlocked;
-    if (!wasBlocked) this.connectEvents();
-    void this.refresh().then(() => {
-      if (!wasBlocked) return;
-      this.deviceBlocked = false;
-      this.connectEvents();
-    }).catch(() => {});
+    if (this.disposed || !navigator.onLine || document.visibilityState === "hidden") return;
+    if (this.deviceBlocked && Date.now() < this.retryAt) return;
+    const generation = this.generation;
+    void this.refreshSnapshot(true).then(() => {
+      if (generation === this.generation) this.connectEvents();
+    }).catch(() => {
+      if (generation === this.generation) this.scheduleReconnect();
+    });
   }
 
-  private pauseForDevice() {
-    this.deviceBlocked = true;
-    this.events?.close();
-    this.events = null;
-    if (this.reconnectTimer !== null) window.clearTimeout(this.reconnectTimer);
-    this.reconnectTimer = null;
+  private pauseForDevice(error: DeviceAuthError) {
+    this.deviceBlocked = error;
+    this.retryAt = Date.now() + RETRY_DELAY_MS;
+    this.verified = false;
+    this.disconnectEvents();
   }
 
   subscribe(listener: (run: SubagentRun) => void) {
@@ -235,12 +289,9 @@ export class HostAgentRuntime {
   }
 
   dispose() {
-    this.events?.close();
-    this.events = null;
-    if (this.reconnectTimer !== null) {
-      window.clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
+    this.disposed = true;
+    this.lifecycle.abort();
+    this.invalidate();
     this.listeners.clear();
   }
 }

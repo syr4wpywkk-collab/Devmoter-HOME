@@ -297,7 +297,8 @@ def _idempotency_capabilities(self, *, store_type) -> dict[str, Any]:
     return {
         "supported": True,
         "durable": self._run_idempotency_store.durable,
-        "retention_seconds": store_type.RETENTION_SECONDS}
+        "retention_seconds": store_type.RETENTION_SECONDS,
+        "max_reservations": store_type.MAX_ROWS}
 
 
 def _close_run_state(self) -> None:
@@ -864,6 +865,11 @@ async def _handle_runs(self, request: web.Request, *, _api_server) -> web.Respon
             _forget_run(
                 self, run_id, self._run_streams, self._run_streams_created, self._run_approval_sessions,
                 self._run_statuses, self._run_owners)
+            if outcome == "capacity":
+                return _json_error(
+                    _openai_error,
+                    "Too many active idempotency reservations; retry after existing runs settle.",
+                    status=429, code="idempotency_capacity")
             return _replay_or_conflict(self, request, outcome, record, gateway_session_key, _openai_error)
         self._run_idempotency_ids.add(run_id)
     launch = _RunLaunch(

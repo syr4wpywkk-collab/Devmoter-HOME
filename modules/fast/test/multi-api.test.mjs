@@ -486,3 +486,58 @@ test("Secret Broker providers keep only a lease id and send through the Security
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+test("#97: runMultiApiChat recovers cleanly after empty, failed, and timed-out responses without automatic retries", async () => {
+  const providers = loadMultiApiProviders({
+    DEVMOTER_LLM_PROVIDERS_JSON: config,
+    DEMO_KEY: "super-secret"
+  });
+  const payload = {
+    providerId: providers[0].id,
+    model: providers[0].models[0],
+    messages: [{ role: "user", content: "hello" }]
+  };
+
+  let calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      return new Response("", { status: 200, headers: { "content-type": "application/json" } });
+    }),
+    /unsupported OpenAI-compatible response shape/i
+  );
+  assert.equal(calls, 1, "empty response must not trigger automatic retries");
+
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ error: { message: "bad gateway" } }), { status: 502, headers: { "content-type": "application/json" } });
+    }),
+    /bad gateway/i
+  );
+  assert.equal(calls, 1, "provider error must not trigger automatic retries");
+
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }),
+    /timed out/i
+  );
+  assert.equal(calls, 1, "timeout must not trigger automatic retries");
+
+  const recovered = await runMultiApiChat(providers, {
+    ...payload,
+    messages: [{ role: "user", content: "retry manually" }]
+  }, async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "recovered" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  });
+  assert.equal(calls, 2);
+  assert.equal(recovered.message.content, "recovered");
+});

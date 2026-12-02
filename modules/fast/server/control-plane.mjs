@@ -589,7 +589,13 @@ export class ControlPlane {
         sourceId: trigger.id,
         definition: {
           ...safeTrigger,
-          approvalPolicy: "normal",
+          approvalPolicy: "untrusted",
+          untrustedInput: true,
+          eventContext: {
+            source: trigger.source,
+            event: trigger.event,
+            payload: payloadText
+          },
           task: triggerTask(trigger, payloadText)
         },
         onSettled: () => {
@@ -799,9 +805,10 @@ export class ControlPlane {
   }
 
   async #recordAndExecuteRun({ id, kind, sourceId, definition, retryOf, settle }) {
+    const approvalPolicy = definition?.approvalPolicy === "untrusted" ? "untrusted" : "normal";
     const normalizedDefinition = {
       ...definition,
-      approvalPolicy: "normal"
+      approvalPolicy
     };
     const run = {
       id, kind, sourceId,
@@ -811,7 +818,7 @@ export class ControlPlane {
       backend: normalizedDefinition.backend,
       agent: normalizedDefinition.agent,
       model: normalizedDefinition.model,
-      approvalPolicy: "normal",
+      approvalPolicy,
       task: normalizedDefinition.task,
       createdAt: Date.now(),
       startedAt: Date.now(),

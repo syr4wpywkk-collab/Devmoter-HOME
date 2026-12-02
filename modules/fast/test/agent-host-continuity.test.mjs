@@ -18,7 +18,10 @@ test("host agent client reconstructs state on load and mobile lifecycle resume",
   const client = await source("src/host-agent-runtime.ts");
   assert.match(client, /\/api\/agent-runs/);
   assert.match(client, /\/api\/agent-fleets/);
-  assert.match(client, /new EventSource\("\/api\/agent-runs\/events"\)/);
+  assert.match(
+    client,
+    /new EventSource\(fastAppPath\("\/api\/agent-runs\/events"\)\)/
+  );
   assert.match(client, /visibilitychange/);
   assert.match(client, /pageshow/);
   assert.match(client, /window\.addEventListener\("online"/);

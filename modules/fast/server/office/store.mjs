@@ -50,6 +50,7 @@ export const OFFICE_LIMITS = Object.freeze({
   edits: 100,
   textBytes: 16000,
   revisions: 50,
+  parseTimeoutMs: 10_000,
 });
 // Document format is classified at ingest from the extension plus a content
 // sniff (the wire equivalent of the declared MIME): OOXML formats are ZIP

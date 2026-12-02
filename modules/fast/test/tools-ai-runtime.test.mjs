@@ -122,6 +122,56 @@ test("Stop suppresses late planning and future calls, preserves completed bounde
   }
 });
 
+test("a stopped run stays stopped and cancellation stays durable after a host restart", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tools-ai-stop-restart-"));
+  try {
+    const filePath = join(root, "runs.json");
+    const store = createRunStore({ filePath });
+    const gate = deferred();
+    const context = { project: null, deviceId: null, permissions, planner: { providerId: "p", model: "m" } };
+    const service = createToolsAiService({ store, authorize: async () => {}, prepareChat: async () => ({ context, secrets: [], chat: async () => { await gate.promise; return '{"operationId":"diagnostics.read","input":{}}'; } }),
+      dispatch: () => assert.fail("must not execute") });
+    const run = await service.start({ goal: "x", requestId: "stopped-restart-request" }, identity);
+    await waitFor(() => store.get(run.runId).status === "planning");
+    await service.stop(run.runId, identity);
+    gate.release();
+    await waitFor(() => store.get(run.runId).status === "stopped");
+
+    const restarted = createRunStore({ filePath });
+    await restarted.ready();
+    const restored = restarted.get(run.runId);
+    assert.equal(restored.status, "stopped");
+    assert.equal(restored.cancellation.requested, true);
+    assert.equal(restored.cancellation.stage, "broker-stopped");
+    assert.equal(restored.cancellation.providerMayContinue, true);
+    assert.equal(restored.explanation, null);
+    assert.equal(restored.steps.length, 0);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
+test("a host restart after a persisted stop request keeps cancellation visible without inventing an outcome", async () => {
+  const root = await mkdtemp(join(tmpdir(), "tools-ai-stop-request-restart-"));
+  try {
+    const filePath = join(root, "runs.json");
+    const store = createRunStore({ filePath });
+    const context = { project: null, deviceId: null, permissions, planner: { providerId: "p", model: "m" } };
+    const run = await store.create({ requestId: "stop-request-restart", ownerId: "owner", goal: "x", context, catalogVersion: "v1" });
+    await store.update(run.runId, {
+      status: "stop_requested",
+      cancellation: { requested: true, stage: "aborting-model-request", providerMayContinue: true }
+    });
+
+    const restarted = createRunStore({ filePath });
+    await restarted.ready();
+    const restored = restarted.get(run.runId);
+    assert.equal(restored.status, "unknown");
+    assert.equal(restored.cancellation.requested, true);
+    assert.equal(restored.cancellation.stage, "unknown");
+    assert.equal(restored.cancellation.providerMayContinue, true);
+    assert.match(restored.failure, /Host再起動/);
+  } finally { await rm(root, { recursive: true, force: true }); }
+});
+
 test("Stop during git status suppresses later file/diff helper calls", async () => {
   const controller = new AbortController(); let files = 0;
   const project = { id: "p", path: "/fixture" };
