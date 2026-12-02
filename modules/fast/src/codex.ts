@@ -1,4 +1,4 @@
-import { fastAppPath } from "./home-mount-paths.mjs";
+import { fastAppPath, isFastHomeMounted } from "./home-mount-paths.mjs";
 import { formatCodexResetTime as formatResetTime, codexFeedbackKey as feedbackKey } from "./codex/presentation";
 import { getAppDefinition } from "./app-registry";
 import { cxIcons } from "./codex/icons";
@@ -2078,6 +2078,10 @@ export function mountCodexRemote(
     }
     const text = promptInput.value.trim();
     if (!text && pendingAttachments.length === 0) return;
+    if (isFastHomeMounted() && (pendingAttachments.length || selectedContextRefs.length || activeSkillInputs(activeThreadId || "").length)) {
+      addMessage("system", "遠隔基本版はテキスト送信のみ対応しています。添付・参照・スキル付き操作はホスト上で行ってください。");
+      return;
+    }
 
     if (text) {
       try {
@@ -2523,6 +2527,10 @@ export function mountCodexRemote(
         return;
       }
 
+      if (isFastHomeMounted()) {
+        renderApprovalRequest(request, "承認はホスト上のFASTで行ってください。遠隔版では拒否のみ可能です。");
+        return;
+      }
       const command = String(request.params?.command || "");
       const scope = codexPermissionScope(request);
       let loopState: LoopResult | null = null;
@@ -2612,6 +2620,7 @@ export function mountCodexRemote(
     decision: "accept" | "acceptForSession" | "decline"
   ) {
     if (!pendingApproval) return;
+    if (isFastHomeMounted() && decision !== "decline") return;
 
     const request = pendingApproval;
     denyApproval.disabled = true;

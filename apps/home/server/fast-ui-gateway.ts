@@ -1,5 +1,7 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import type { IncomingMessage, ServerResponse } from "node:http";
+import { request, type IncomingMessage, type ServerResponse } from "node:http";
+import { Readable } from "node:stream";
+import { once } from "node:events";
 import { HOME_API_PREFIX } from "@devmoter/contracts";
 import { type HomeAuth, parseCookies, DEVICE_COOKIE } from "./home-auth.ts";
 import { sendJson } from "./http.ts";
@@ -9,6 +11,9 @@ import { readCapped } from "./module-status.ts";
 // Keep the HOME auth cookie's existing path; do not broaden it to /apps/*.
 export const FAST_UI_API = HOME_API_PREFIX + "/workspaces/fast-ui";
 const READS = new Set(["auth/status", "auth/passkey/status", "health", "codex/health", "devin/health", "projects", "office/documents"]);
+const BASIC_RPC = new Set(["thread/list", "thread/read", "thread/resume", "thread/start", "turn/start", "turn/interrupt", "model/list", "account/rateLimits/read"]);
+const MUTATING_RPC = new Set(["thread/resume", "thread/start", "turn/start", "turn/interrupt"]);
+const ID = /^[A-Za-z0-9_-]{1,128}$/;
 const AUTH_WRITES = new Set(["auth/agent/login", "auth/passkey/login/options", "auth/passkey/login/verify", "auth/logout", "auth/passkey/logout"]);
 const SESSION_NAMES = ["devmoter_session", "devmoter_passkey"] as const;
 const COOKIE_PREFIX = "__Secure-dm_home_fast_";
@@ -19,12 +24,14 @@ const MAX_RESPONSE = 4 * 1024 * 1024;
 export function fastUiRoute(method: string, raw: string): string | null {
   if (!raw.startsWith(FAST_UI_API + "/")) return null;
   const suffix = raw.slice(FAST_UI_API.length + 1);
-  // Exact raw target match; no URL normalization, arbitrary upstream path or query.
-  if (method === "GET" && READS.has(suffix) || method === "POST" && AUTH_WRITES.has(suffix)) return "/api/" + suffix;
+  // Exact raw target match; no arbitrary upstream path or query.
+  if (method === "GET" && (READS.has(suffix) || suffix === "codex/events") ||
+      method === "POST" && (AUTH_WRITES.has(suffix) || ["codex/rpc", "codex/approval", "safety/guard"].includes(suffix))) return "/api/" + suffix;
+  if (method === "GET" && /^dev\/session-context\?projectId=[A-Za-z0-9_-]{1,128}$/.test(suffix)) return "/api/" + suffix;
   return null;
 }
 
-function configuredOrigin(value: string | undefined): URL | null {
+export function configuredOrigin(value: string | undefined): URL | null {
   if (!value) return null;
   try {
     const url = new URL(value);
@@ -37,7 +44,60 @@ function fail(res: ServerResponse, status: number, error: string) {
   sendJson(res, status, { error });
 }
 
-export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check">, fetcher: typeof fetch = fetch) {
+// Node fetch may overwrite Host with the loopback destination. Use an explicit
+// HTTP request to preserve the configured real public authority. No redirects.
+export const fastLoopbackFetch: typeof fetch = async (input, init = {}) => {
+  const url = new URL(String(input));
+  if (url.protocol !== "http:" || !isLoopbackHost(url.hostname) || url.username || url.password) throw new Error("Invalid FAST endpoint");
+  const headers = Object.fromEntries(new Headers(init.headers).entries());
+  return new Promise<Response>((resolve, reject) => {
+    const req = request(url, { method: init.method, headers, signal: init.signal ?? undefined, setHost: false }, upstream => {
+      const h = new Headers();
+      for (let i = 0; i < upstream.rawHeaders.length; i += 2) h.append(upstream.rawHeaders[i], upstream.rawHeaders[i + 1]);
+      const status = upstream.statusCode ?? 502;
+      if ([204, 205, 304].includes(status)) { upstream.resume(); resolve(new Response(null, { status, headers: h })); return; }
+      resolve(new Response(Readable.toWeb(upstream) as ReadableStream<Uint8Array>, { status, headers: h }));
+    });
+    req.on("error", reject);
+    req.end(typeof init.body === "string" ? init.body : undefined);
+  });
+};
+
+function record(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === "object" && !Array.isArray(value);
+}
+export function basicCodexRequest(value: unknown): { method: string; text?: string; mutation: boolean } | null {
+  if (!record(value) || Object.keys(value).some(k => k !== "method" && k !== "params") ||
+      typeof value.method !== "string" || !BASIC_RPC.has(value.method) || !record(value.params)) return null;
+  const method = value.method, p = value.params;
+  const only = (...keys: string[]) => Object.keys(p).every(k => keys.includes(k));
+  const validId = (v: unknown) => typeof v === "string" && ID.test(v);
+  const str = (v: unknown, max: number) => v === undefined || typeof v === "string" && v.length <= max;
+  if (method === "thread/start" && (!only("model", "projectId", "developerInstructions") || !str(p.model, 200) ||
+      p.projectId !== undefined && !validId(p.projectId) || !str(p.developerInstructions, 64000))) return null;
+  if (method === "thread/read" && (!only("threadId", "includeTurns") || !validId(p.threadId) ||
+      p.includeTurns !== undefined && typeof p.includeTurns !== "boolean")) return null;
+  if (method === "thread/resume" && (!only("threadId") || !validId(p.threadId))) return null;
+  if (method === "turn/interrupt" && (!only("threadId", "turnId") || !validId(p.threadId) || !validId(p.turnId))) return null;
+  if (method === "thread/list" && (!only("limit", "cursor") || !str(p.cursor, 1024) ||
+      p.limit !== undefined && (typeof p.limit !== "number" || !Number.isInteger(p.limit) || p.limit < 1 || p.limit > 100))) return null;
+  if (method === "model/list" && (!only("limit", "cursor", "includeHidden") || !str(p.cursor, 1024) ||
+      p.limit !== undefined && (typeof p.limit !== "number" || !Number.isInteger(p.limit) || p.limit < 1 || p.limit > 100) ||
+      p.includeHidden !== undefined && typeof p.includeHidden !== "boolean")) return null;
+  if (method === "account/rateLimits/read" && !only()) return null;
+  if (method === "turn/start") {
+    if (!only("threadId", "input", "clientUserMessageId", "model", "effort") || !validId(p.threadId) ||
+        !validId(p.clientUserMessageId) || !str(p.model, 200) || !str(p.effort, 40) ||
+        !Array.isArray(p.input) || p.input.length !== 1) return null;
+    const item: unknown = p.input[0];
+    if (!record(item) || Object.keys(item).some(k => k !== "type" && k !== "text") ||
+        item.type !== "text" || typeof item.text !== "string" || !item.text.trim() || item.text.length > 64000) return null;
+    return { method, text: item.text, mutation: true };
+  }
+  return { method, mutation: MUTATING_RPC.has(method) };
+}
+
+export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check">, fetcher: typeof fetch = fastLoopbackFetch) {
   const key = randomBytes(32);
   const sign = (name: string, token: string, binding: string) =>
     createHmac("sha256", key).update(JSON.stringify([name, token, binding])).digest("base64url");
@@ -96,10 +156,11 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
     // Never send HOME cookies, service credentials, browser Authorization,
     // device headers or arbitrary forwarded headers. Keep the actual external
     // authority (never impersonate a local bootstrap request).
-    const headers: Record<string, string> = { accept: "application/json", host: origin.host };
-    if (req.headers.origin === origin.origin) headers.origin = origin.origin;
+    const stream = route === "/api/codex/events";
+    const headers: Record<string, string> = { accept: stream ? "text/event-stream" : "application/json", host: origin.host, origin: origin.origin };
     if (upstreamCookies.length) headers.cookie = upstreamCookies.join("; ");
     let body: string | undefined;
+    let guardedText: string | undefined;
     if (method === "POST") {
       if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers["content-type"] ?? ""))) return fail(res, 415, "JSON required");
       if (Number(req.headers["content-length"] ?? 0) > MAX_BODY) return fail(res, 413, "Request too large");
@@ -114,16 +175,67 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
         }
         body = Buffer.concat(chunks).toString("utf8");
         const data: unknown = JSON.parse(body);
-        if (!data || typeof data !== "object" || Array.isArray(data)) return fail(res, 400, "JSON object required");
+        if (!record(data)) return fail(res, 400, "JSON object required");
+        if (route === "/api/codex/rpc") {
+          const rpc = basicCodexRequest(data);
+          if (!rpc) return fail(res, 403, "Only basic Codex operations are available");
+          guardedText = rpc.text;
+          if (rpc.mutation) {
+            const op = req.headers["x-pocket-operation-id"];
+            if (typeof op !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(op)) return fail(res, 400, "Operation ID required");
+            if (rpc.method === "turn/start" && (data.params as Record<string, unknown>).clientUserMessageId !== op) return fail(res, 400, "Operation ID mismatch");
+            headers["x-pocket-operation-id"] = op;
+          }
+        }
+        if (route === "/api/codex/approval") {
+          if (data.decision !== "decline" || Object.keys(data).some(k => k !== "id" && k !== "decision") ||
+              !(typeof data.id === "number" && Number.isSafeInteger(data.id) || typeof data.id === "string" && data.id.length <= 128)) {
+            return fail(res, 403, "Approval acceptance is host-only in basic mode");
+          }
+          const op = req.headers["x-pocket-operation-id"];
+          if (typeof op !== "string" || !/^[A-Za-z0-9_.:-]{1,160}$/.test(op)) return fail(res, 400, "Operation ID required");
+          headers["x-pocket-operation-id"] = op;
+        }
       } catch { return fail(res, 400, "Invalid JSON"); }
       headers["content-type"] = "application/json";
     }
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 20_000);
+    const timer = setTimeout(() => controller.abort(), stream ? 45_000 : 20_000);
     const close = () => controller.abort();
     res.once("close", close);
     try {
+      // Recheck text on the server. Basic mode refuses warnings as well as
+      // blocks; the host UI remains the path for reviewed overrides.
+      if (guardedText !== undefined) {
+        const guardHeaders: Record<string, string> = { ...headers, accept: "application/json" };
+        delete guardHeaders["x-pocket-operation-id"];
+        const guard = await fetcher(new URL("/api/safety/guard", base), {
+          method: "POST", headers: guardHeaders, body: JSON.stringify({ task: guardedText }), signal: controller.signal, redirect: "manual"
+        });
+        const rawGuard = await readCapped(guard, 128 * 1024);
+        if (!guard.ok || rawGuard === null || JSON.parse(rawGuard)?.decision !== "allow") return fail(res, 403, "FAST safety review requires host attention");
+      }
       const upstream = await fetcher(new URL(route, base), { method, headers, body, signal: controller.signal, redirect: "manual" });
+      if (stream && upstream.ok) {
+        if (!upstream.body || !/^text\/event-stream(?:\s*;|$)/i.test(upstream.headers.get("content-type") ?? "")) {
+          await upstream.body?.cancel(); return fail(res, 502, "Invalid FAST event stream");
+        }
+        res.statusCode = 200;
+        res.setHeader("Content-Type", "text/event-stream; charset=utf-8");
+        res.setHeader("Cache-Control", "no-store, no-transform");
+        res.setHeader("X-Accel-Buffering", "no");
+        res.flushHeaders();
+        const reader = upstream.body.getReader();
+        try {
+          for (;;) {
+            const next = await reader.read();
+            if (next.done) break;
+            if (!res.write(next.value)) await once(res, "drain", { signal: controller.signal });
+          }
+        } finally { await reader.cancel().catch(() => {}); }
+        res.end();
+        return;
+      }
       if (upstream.status >= 300 && upstream.status < 400 ||
           !/^application\/json(?:\s*;|$)/i.test(upstream.headers.get("content-type") ?? "")) {
         await upstream.body?.cancel();
@@ -139,6 +251,7 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
       sendJson(res, upstream.status, data);
     } catch {
       if (!res.headersSent) fail(res, 502, "FAST unavailable");
+      else if (!res.writableEnded) res.end();
     } finally {
       clearTimeout(timer);
       res.removeListener("close", close);

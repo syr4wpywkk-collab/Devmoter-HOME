@@ -61,7 +61,9 @@ if (requestedProject) {
   );
 }
 
-if (startupParams.get("workspace") === "1") {
+if (isFastHomeMounted()) {
+  void import("./home-basic-codex").then(({ mountHomeBasicCodex }) => mountHomeBasicCodex(app));
+} else if (startupParams.get("workspace") === "1") {
   void import("./noa-workspace").then(({ mountNoaWorkspace }) => mountNoaWorkspace(app));
 } else if (startupParams.get("demo") === "1") {
   void import("./demo").then(({ mountDemo }) => mountDemo(app));
