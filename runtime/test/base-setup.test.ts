@@ -6,7 +6,7 @@ import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
-import { ensureBaseConfig, provisionFastBaseHistory } from "../src/base-setup.ts";
+import { assertManagedBaseEndpoint, checkManagedBaseEndpoint, ensureBaseConfig, provisionFastBaseHistory } from "../src/base-setup.ts";
 
 const repoRoot = path.resolve(fileURLToPath(new URL("../..", import.meta.url)));
 
@@ -136,6 +136,31 @@ test("provisionFastBaseHistory uses the first writable SQLite database when app 
     const result = await provisionFastBaseHistory({ repoRoot, configFile, envFile, basePort: 8796 });
     assert.equal(result.database, "fastdb");
     assert.match(await readFile(envFile, "utf8"), /DEVMOTER_BASE_DATABASE=fastdb/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+
+test("managed BASE refuses mismatched listeners instead of rewriting existing configuration", async () => {
+  const dir = await tempdir();
+  try {
+    const configFile = path.join(dir, "base.config.json");
+    const dataDir = path.join(dir, "data");
+    const envFile = path.join(dir, "fast-base.env");
+    const existing = JSON.stringify({ server: { host: "127.0.0.1", port: 8901 }, auth: { keysFile: path.join(dir, "keys.json") } });
+    await writeFile(configFile, existing);
+    await assert.rejects(checkManagedBaseEndpoint(configFile, 8796), /does not match/);
+    await assert.rejects(provisionFastBaseHistory({ repoRoot, configFile, envFile, basePort: 8796 }), /does not match/);
+    assert.equal(await readFile(configFile, "utf8"), existing);
+    await assert.rejects(stat(envFile), { code: "ENOENT" });
+    await checkManagedBaseEndpoint(configFile, 8901);
+    assert.doesNotThrow(() => assertManagedBaseEndpoint({ server: { host: "localhost", port: 8796 } }, 8796));
+    assert.doesNotThrow(() => assertManagedBaseEndpoint({}, 8787));
+    for (const host of ["::1", "127.0.0.2", "0.0.0.0"]) {
+      assert.throws(() => assertManagedBaseEndpoint({ server: { host, port: 8796 } }, 8796), /does not match/);
+    }
+    assert.throws(() => assertManagedBaseEndpoint({}, 8796), /does not match/);
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

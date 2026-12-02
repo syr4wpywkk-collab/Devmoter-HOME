@@ -64,6 +64,30 @@ function checkedPath(value: string, label: string): string {
   return path.resolve(value);
 }
 
+/** Managed HOME and FAST clients use the fixed IPv4 loopback endpoint.
+ * Preserve existing configuration; require explicit operator reconciliation. */
+export function assertManagedBaseEndpoint(config: unknown, expectedPort: number): void {
+  const port = checkedPort(expectedPort);
+  if (!isRecord(config)) throw new SetupError("BASE configuration must be a JSON object");
+  const server = config.server ?? {};
+  if (!isRecord(server)) throw new SetupError("BASE server setting must be an object");
+  const host = server.host ?? "127.0.0.1";
+  const actualPort = server.port ?? 8787; // BASE's standalone default
+  if ((host !== "127.0.0.1" && host !== "localhost") || actualPort !== port) {
+    throw new SetupError("BASE listener does not match the managed IPv4 loopback endpoint. Reconcile server.host/server.port and DEVMOTER_BASE_PORT explicitly; configuration was not rewritten.");
+  }
+}
+
+export async function checkManagedBaseEndpoint(configFile: string, expectedPort: number): Promise<void> {
+  const file = checkedPath(configFile, "the BASE configuration file");
+  const info = await lstat(file);
+  if (info.isSymbolicLink() || !info.isFile()) throw new SetupError("BASE configuration must be a regular file");
+  let value: unknown;
+  try { value = JSON.parse(await readFile(file, "utf8")); }
+  catch { throw new SetupError("BASE configuration cannot be read as JSON"); }
+  assertManagedBaseEndpoint(value, expectedPort);
+}
+
 async function privateDirectory(directory: string): Promise<void> {
   await mkdir(directory, { recursive: true, mode: 0o700 });
   await chmod(directory, 0o700);
@@ -190,6 +214,7 @@ export async function provisionFastBaseHistory(options: ProvisionFastBaseHistory
   if (!isRecord(config) || !isRecord(config.auth) || typeof config.auth.keysFile !== "string" || config.auth.keysFile === "") {
     throw new SetupError('BASE API-key authentication is not configured; FAST history was not wired');
   }
+  assertManagedBaseEndpoint(config, basePort);
   const databases = writableSqliteDatabases(config);
   if (databases.length === 0) throw new SetupError("BASE has no writable SQLite database for FAST sign-in history");
 
@@ -236,13 +261,17 @@ async function main(): Promise<void> {
       process.stdout.write(`BASE configuration ${result.created ? "created" : result.migrated ? "migrated" : "already complete"}; shared data store: ${result.dataFile}\n`);
       return;
     }
+    if (command === "check-endpoint" && args.length === 2) {
+      await checkManagedBaseEndpoint(args[0]!, Number(args[1]));
+      return;
+    }
     if (command === "provision-fast-history" && args.length === 4) {
       const [repoRoot, configFile, envFile, rawPort] = args as [string, string, string, string];
       const result = await provisionFastBaseHistory({ repoRoot, configFile, envFile, basePort: Number(rawPort) });
       process.stdout.write(`FAST BASE history credential ${result.keyCreated ? "created" : "reused"} for database ${result.database}\n`);
       return;
     }
-    process.stderr.write("usage: node runtime/src/base-setup.ts ensure-config <config-file> <data-dir> <port> | provision-fast-history <repo-root> <config-file> <env-file> <port>\n");
+    process.stderr.write("usage: node runtime/src/base-setup.ts ensure-config <config-file> <data-dir> <port> | check-endpoint <config-file> <port> | provision-fast-history <repo-root> <config-file> <env-file> <port>\n");
     process.exitCode = 2;
   } catch (error) {
     process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`);
