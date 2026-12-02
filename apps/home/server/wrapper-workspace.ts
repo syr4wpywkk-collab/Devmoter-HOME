@@ -51,6 +51,11 @@ function error(res: ServerResponse, status: number, message: string) {
 }
 
 export function createWrapperWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check">, fetcher: typeof fetch = fetch) {
+  // The installer documents this explicit identity as the FAST owner sign-in account.
+  // Preserve the legacy owner default; never authorize arbitrary authenticated users.
+  const owner = env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER === undefined
+    ? "owner" : env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER.trim();
+  const ownerConfigured = /^[A-Za-z0-9._-]{1,64}$/.test(owner);
   return async function handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const method = req.method ?? "GET";
     const route = wrapperWorkspaceRoute(method, url);
@@ -68,7 +73,7 @@ export function createWrapperWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick
     const session = await auth.check(req);
     if (session === "none") return error(res, 401, "Sign in to HOME first");
     if (session === "unavailable") return error(res, 503, "HOME authentication is unavailable");
-    if (session.user !== "owner" || session.state !== "active" || !session.current || !session.thisDevice || session.suspicious) {
+    if (!ownerConfigured || session.user !== owner || session.state !== "active" || !session.current || !session.thisDevice || session.suspicious) {
       return error(res, 403, "A current owner session on this device is required");
     }
     const base = parseLoopbackUrl(env.DEVMOTER_HOME_WRAPPER_URL);
