@@ -52,9 +52,12 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
         ) : nativeUrl ? (
           <a className="dm-button dm-button--primary" href={nativeUrl} target="_blank" rel="noopener noreferrer">{locale === "ja" ? "FAST 完全版を開く" : "Open full FAST"} <Icon name="external" size={16} /></a>
         ) : report?.state === "running" && localUrl ? (
-          <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
-            {t("launcher.openLocal")} <Icon name="external" size={16} />
-          </a>
+          <details>
+            <summary className="dm-muted">{t("launcher.openLocal")}</summary>
+            <a className="dm-button" href={localUrl} target="_blank" rel="noopener noreferrer">
+              {t("launcher.openLocal")} <Icon name="external" size={16} />
+            </a>
+          </details>
         ) : report?.state === "running" && report.openUrl && module.id !== "devagent" ? (
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
