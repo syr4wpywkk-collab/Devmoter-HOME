@@ -69,7 +69,7 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
       { origin: "https://pc.example.ts.net:8443" },
       { origin, "sec-fetch-site": "same-site" },
       { origin, "sec-fetch-site": "cross-site" }
-    ]) {
+    ] as Record<string, string>[]) {
       const denied = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, "content-type": "application/json", ...headers } });
       assert.equal(denied.status, 403);
       await denied.text();
