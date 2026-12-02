@@ -26,7 +26,8 @@ vi.mock("@/lib/api", async (importOriginal) => {
 
 import { HERMES_BASE_PATH } from "@/lib/api";
 import { MANIFEST_CACHE_KEY, usePlugins } from "./usePlugins";
-import { exposePluginSDK, getPluginComponent } from "./registry";
+import { getPluginComponent } from "./registry";
+import { exposePluginSDK } from "./sdk";
 import { getSlotEntries } from "./slots";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT =
@@ -78,7 +79,12 @@ async function show(profile: string) {
 async function answer(profile: string, list: PluginManifest[]) {
   const resolvers = pending.get(profile) ?? [];
   expect(resolvers.length, `no plugin list request for ${profile}`).toBeGreaterThan(0);
-  await act(async () => resolvers.shift()!(list));
+  await act(async () => {
+    resolvers.shift()!(list);
+    // Asset injection now waits for the lazily loaded plugin SDK chunk.
+    await Promise.resolve();
+    await Promise.resolve();
+  });
 }
 
 /** Run a registration as a plugin bundle loaded for ``profile`` does: from its own script. */

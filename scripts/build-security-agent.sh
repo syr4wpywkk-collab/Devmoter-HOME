@@ -101,7 +101,13 @@ command -v cc >/dev/null 2>&1 || command -v gcc >/dev/null 2>&1 ||
   fail "ビルドの空き容量が足りません (必要: 約 $MIN_FREE_MB MB, $TARGET_DIR)。"
 
 echo "cargo: $cargo ($("$cargo" --version 2>/dev/null || echo '?'))"
+[ ! -L "$TARGET_DIR" ] || fail "ビルドディレクトリが symlink です: $TARGET_DIR"
+managed_target=0
+if [ ! -e "$TARGET_DIR" ] || { [ -d "$TARGET_DIR" ] && [ -z "$(find "$TARGET_DIR" -mindepth 1 -maxdepth 1 -print -quit 2>/dev/null)" ]; }; then
+  managed_target=1
+fi
 mkdir -p "$TARGET_DIR" "$BIN_DIR"
+if [ "$managed_target" = 1 ]; then : > "$TARGET_DIR/.devmoter-managed"; fi
 chmod 700 "$BIN_DIR"
 jobs=()
 if [ -n "${DEVMOTER_CARGO_JOBS:-}" ]; then jobs=(-j "$DEVMOTER_CARGO_JOBS"); fi
@@ -110,11 +116,17 @@ if [ -n "${DEVMOTER_CARGO_JOBS:-}" ]; then jobs=(-j "$DEVMOTER_CARGO_JOBS"); fi
 for b in "${BINS[@]}"; do
   [ -x "$TARGET_DIR/release/$b" ] || fail "ビルドは終わりましたが $b がありません。"
   install -m 755 "$TARGET_DIR/release/$b" "$BIN_DIR/.$b.new"
+done
+for b in "${BINS[@]}"; do
   mv -f "$BIN_DIR/.$b.new" "$BIN_DIR/$b"
 done
 fingerprint > "$STAMP"
 if [ "${DEVMOTER_SECURITY_KEEP_TARGET:-0}" != "1" ]; then
-  rm -rf "$TARGET_DIR"
-  echo "ビルド用の一時ファイルを削除しました ($TARGET_DIR)"
+  if [ -f "$TARGET_DIR/.devmoter-managed" ] && [ "$TARGET_DIR" != "/" ]; then
+    rm -rf -- "$TARGET_DIR"
+    echo "ビルド用の一時ファイルを削除しました ($TARGET_DIR)"
+  else
+    echo "ビルドディレクトリは DevMoter 管理と確認できないため削除しません: $TARGET_DIR" >&2
+  fi
 fi
 echo "installed: $BIN_DIR/devmoter-security, $BIN_DIR/devmoter-recovery"

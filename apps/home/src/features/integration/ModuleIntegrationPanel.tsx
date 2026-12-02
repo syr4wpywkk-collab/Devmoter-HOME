@@ -4,7 +4,7 @@ import { StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
-import { capabilityRows, dependencyRows, readModuleIntegration, type DependencyRow } from "./model.ts";
+import { capabilityRows, dependencyRows, libraryConsumerVerification, libraryLoadState, readModuleIntegration, type DependencyRow, type IntegrationEndpointKey, type ModuleIntegrationReports } from "./model.ts";
 import { declaredCapabilityTone, dependencyTone, healthTone, operationalStateTone, readinessTone, runtimeCapabilityTone } from "./presentation.ts";
 import { ModuleOperationsView } from "./operations.tsx";
 
@@ -16,7 +16,35 @@ function dependencyTargetState(row: DependencyRow, t: Translate): string {
   return t(`state.${row.targetState}` as MessageKey);
 }
 
-function IntegrationStatus({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
+function endpointDetail(integration: ModuleIntegrationReports, key: IntegrationEndpointKey, t: Translate): string | null {
+  const endpoint = integration.endpointStates?.[key];
+  if (!endpoint) return null;
+  if (endpoint.state === "not_declared") return t("integration.endpoint.notDeclared");
+  if (endpoint.state === "unsupported") return t("integration.endpoint.unsupported");
+  if (endpoint.state === "invalid") return t("integration.endpoint.invalid");
+  if (endpoint.state === "unauthorized") {
+    return t(endpoint.errorCode === "forbidden" ? "integration.endpoint.forbidden" : "integration.endpoint.unauthorized", { status: endpoint.status ?? (endpoint.errorCode === "forbidden" ? 403 : 401) });
+  }
+  if (endpoint.state === "unavailable" || endpoint.state === "error") {
+    if (endpoint.errorCode === "auth_unavailable") return t("integration.endpoint.authUnavailable");
+    if (endpoint.errorCode === "dependency_unavailable") return t("integration.endpoint.dependencyUnavailable");
+    return t("integration.endpoint.fetchFailed");
+  }
+  return null;
+}
+
+function endpointBadgeKey(integration: ModuleIntegrationReports, key: IntegrationEndpointKey, fallback: MessageKey): MessageKey {
+  if (key === "summary" && integration.summary) return `integration.state.${integration.summary.state}` as MessageKey;
+  const endpoint = integration.endpointStates?.[key];
+  if (!endpoint || endpoint.state === "available") return fallback;
+  if (endpoint.state === "not_declared") return "integration.endpointBadge.notDeclared";
+  if (endpoint.state === "unauthorized") return "integration.endpointBadge.authFailed";
+  if (endpoint.state === "unavailable" || endpoint.state === "error") return "integration.endpointBadge.fetchFailed";
+  if (endpoint.state === "invalid") return "integration.endpointBadge.invalid";
+  return "integration.endpointBadge.unsupported";
+}
+
+function IntegrationStatus({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
   const { t, formatTime } = useI18n();
   const integration = readModuleIntegration(report);
   const summaryState = integration.summary?.state ?? null;
@@ -47,19 +75,30 @@ function IntegrationStatus({ module, report, connection }: { module: ModuleDefin
       <dl className="dm-facts">
         <dt>{t("integration.health")}</dt>
         <dd>
-          <StatusBadge tone={healthTone(integration.health?.status)} label={t(`integration.health.${integration.health?.status ?? "unknown"}` as MessageKey)} />
+          <StatusBadge tone={healthTone(integration.health?.status)} label={t(endpointBadgeKey(integration, "health", `integration.health.${integration.health?.status ?? "unknown"}` as MessageKey))} />
           {integration.health ? <span className="dm-muted"> {formatTime(integration.health.checkedAt)}</span> : null}
+          {!integration.health && endpointDetail(integration, "health", t) ? <span className="dm-muted"> {endpointDetail(integration, "health", t)}</span> : null}
         </dd>
         <dt>{t("integration.readiness")}</dt>
         <dd>
-          <StatusBadge tone={readinessTone(integration.readiness?.status)} label={t(`integration.readiness.${integration.readiness?.status ?? "unknown"}` as MessageKey)} />
+          <StatusBadge tone={readinessTone(integration.readiness?.status)} label={t(endpointBadgeKey(integration, "readiness", `integration.readiness.${integration.readiness?.status ?? "unknown"}` as MessageKey))} />
           {integration.readiness ? <span className="dm-muted"> {formatTime(integration.readiness.checkedAt)}</span> : null}
+          {!integration.readiness && endpointDetail(integration, "readiness", t) ? <span className="dm-muted"> {endpointDetail(integration, "readiness", t)}</span> : null}
         </dd>
         <dt>{t("integration.summary")}</dt>
         <dd>
-          <StatusBadge tone={operationalStateTone(summaryState)} label={t(`integration.state.${summaryState ?? "unreported"}` as MessageKey)} />
+          <StatusBadge tone={operationalStateTone(summaryState)} label={t(endpointBadgeKey(integration, "summary", `integration.state.${summaryState ?? "unreported"}` as MessageKey))} />
           {integration.summary ? <span className="dm-muted"> {formatTime(integration.summary.generatedAt)}</span> : null}
+          {!integration.summary && endpointDetail(integration, "summary", t) ? <span className="dm-muted"> {endpointDetail(integration, "summary", t)}</span> : null}
         </dd>
+        {module.kind === "library" ? (
+          <>
+            <dt>{t("integration.libraryLoad")}</dt>
+            <dd>{t(`integration.libraryLoad.${libraryLoadState(report)}` as MessageKey)}</dd>
+            <dt>{t("integration.consumerVerification")}</dt>
+            <dd>{t(`integration.consumerVerification.${libraryConsumerVerification(module, modules, reports)}` as MessageKey)}</dd>
+          </>
+        ) : null}
       </dl>
       {integration.health?.error ? (
         <p className="dm-inline-warning"><code>{integration.health.error.code}</code> {integration.health.error.message}</p>
@@ -93,14 +132,15 @@ function ReadinessChecks({ report }: { report: ModuleStatusReport | undefined })
 
 function Capabilities({ module, report }: { module: ModuleDefinition; report: ModuleStatusReport | undefined }) {
   const { t, text } = useI18n();
-  const rows = capabilityRows(module, readModuleIntegration(report));
+  const integration = readModuleIntegration(report);
+  const rows = capabilityRows(module, integration);
   return (
     <div className="dm-card">
       <div className="dm-card-title-row">
         <h2>{t("integration.capabilities")}</h2>
         {module.kind === "library" ? <span className="dm-pill">{t("integration.libraryRuntime")}</span> : null}
       </div>
-      <p className="dm-muted">{t(module.kind === "library" ? "integration.libraryCapabilitiesNote" : "integration.capabilitiesNote")}</p>
+      {module.kind !== "library" && !integration.capabilities && endpointDetail(integration, "capabilities", t) ? <p className="dm-muted">{endpointDetail(integration, "capabilities", t)}</p> : null}
       <ul className="dm-capability-list">
         {rows.map((row) => (
           <li key={row.id}>
@@ -164,7 +204,7 @@ function OperationalSummary({ module, report }: { module: ModuleDefinition; repo
     return (
       <div className="dm-card">
         <h2>{t("integration.operations")}</h2>
-        <p className="dm-muted">{module.kind === "library" ? t("integration.libraryNoSummary") : t("integration.summaryMissing")}</p>
+        <p className="dm-muted">{module.kind === "library" ? t("integration.libraryNoSummary") : endpointDetail(integration, "summary", t) ?? t("integration.summaryMissing")}</p>
       </div>
     );
   }
@@ -190,20 +230,20 @@ function OperationalSummary({ module, report }: { module: ModuleDefinition; repo
   );
 }
 
-export function ModuleIntegrationPanel({ module, report, modules, reports, connection }: {
+export function ModuleIntegrationPanel({ module, report, modules, reports, connection, includeOperations = true }: {
   module: ModuleDefinition;
   report: ModuleStatusReport | undefined;
   modules: readonly ModuleDefinition[];
   reports: readonly ModuleStatusReport[] | undefined;
   connection: Connection;
+  includeOperations?: boolean;
 }) {
   return (
     <>
-      <IntegrationStatus module={module} report={report} connection={connection} />
-      <OperationalSummary module={module} report={report} />
+      <IntegrationStatus module={module} report={report} modules={modules} reports={reports} connection={connection} />
+      {includeOperations ? <OperationalSummary module={module} report={report} /> : null}
       <Capabilities module={module} report={report} />
       <ReadinessChecks report={report} />
-      <Dependencies module={module} modules={modules} reports={reports} />
     </>
   );
 }

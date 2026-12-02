@@ -1,0 +1,79 @@
+/* Phase 2 Responsive Foundation (#184) */
+
+.dm-container {
+  width: 100%;
+  margin-inline: auto;
+  padding-inline: var(--dm-space-4, 1rem);
+  max-width: 100%;
+}
+
+.dm-shell {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: var(--dm-space-4, 1rem);
+  min-height: 100dvh;
+  background-color: var(--dm-bg-canvas, #f8fafc);
+  color: var(--dm-text-primary, #0f172a);
+}
+
+.dm-shell-sidebar {
+  display: none;
+}
+
+.dm-shell-main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--dm-space-4, 1rem);
+}
+
+/* Tablet (>= 768px) */
+@media (min-width: 768px) {
+  .dm-container {
+    padding-inline: var(--dm-space-6, 1.5rem);
+    max-width: 768px;
+  }
+
+  .dm-shell {
+    grid-template-columns: 240px 1fr;
+    gap: var(--dm-space-6, 1.5rem);
+  }
+
+  .dm-shell-sidebar {
+    display: block;
+    border-right: 1px solid var(--dm-border-default, #e2e8f0);
+    background-color: var(--dm-bg-surface, #ffffff);
+  }
+}
+
+/* Desktop (>= 1024px) */
+@media (min-width: 1024px) {
+  .dm-container {
+    max-width: 1024px;
+  }
+
+  .dm-shell {
+    grid-template-columns: 280px 1fr;
+  }
+}
+
+/* Wide Desktop (>= 1280px) */
+@media (min-width: 1280px) {
+  .dm-container {
+    max-width: 1280px;
+  }
+}
+
+.dm-hide-mobile {
+  display: none;
+}
+
+@media (min-width: 768px) {
+  .dm-hide-mobile {
+    display: initial;
+  }
+
+  .dm-hide-desktop {
+    display: none;
+  }
+}

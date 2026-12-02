@@ -3,6 +3,7 @@ import { Icon } from '../App';
 import { Markdown } from '../components/Markdown';
 import { api, ApiError, subscribeRun, type AgentEvent, type ChatMessage, type Mode, type ModeId, type ModelInventory, type SessionSummary, type Status } from '../lib/api';
 import { useI18n, type TKey } from '../lib/i18n';
+import { createTranscriptFollower } from './chat-scroll';
 
 interface ToolItem { kind: 'tool'; id: string; tool: string; preview?: string; state: 'running' | 'ok' | 'failed'; durationMs?: number; progress?: string }
 interface SubagentItem { kind: 'subagent'; id: string; goal: string; state: 'running' | 'ok' | 'failed'; summary?: string }
@@ -100,7 +101,9 @@ export function ChatView({ status }: { status: Status | null }) {
   const unsub = useRef<(() => void) | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
   const inputRef = useRef<HTMLTextAreaElement>(null);
-  const endRef = useRef<HTMLDivElement>(null);
+  const messagesRef = useRef<HTMLDivElement>(null);
+  const followerRef = useRef<ReturnType<typeof createTranscriptFollower> | null>(null);
+  if (!followerRef.current) followerRef.current = createTranscriptFollower();
   const activeRef = useRef(activeId);
   activeRef.current = activeId;
 
@@ -123,6 +126,7 @@ export function ChatView({ status }: { status: Status | null }) {
   const openSession = useCallback(async (id: string | null) => {
     const generation = ++openGeneration.current;
     unsub.current?.();
+    followerRef.current?.pin();
     setLive(null);
     setActiveId(id);
     setListOpen(false);
@@ -146,7 +150,16 @@ export function ChatView({ status }: { status: Status | null }) {
   }, []);
   useEffect(() => () => unsub.current?.(), []);
   useEffect(() => {
-    endRef.current?.scrollIntoView({ block: 'end' });
+    const box = messagesRef.current;
+    const follower = followerRef.current;
+    if (!box || !follower) return;
+    const onScroll = () => follower.noteScroll(box);
+    box.addEventListener('scroll', onScroll, { passive: true });
+    return () => box.removeEventListener('scroll', onScroll);
+  }, []);
+  useEffect(() => {
+    const box = messagesRef.current;
+    if (box) followerRef.current?.reconcile(box);
   }, [messages, live?.text, live?.items.length]);
 
   const attach = (runId: string, sessionId: string) => {
@@ -186,6 +199,7 @@ export function ChatView({ status }: { status: Status | null }) {
         setActiveId(s.id);
         history.replaceState(null, '', `#/chat/${encodeURIComponent(s.id)}`);
       }
+      followerRef.current?.pin();
       setMessages((m) => [...m, { id: localId, role: 'user', content: input, createdAt: Date.now() }]);
       setDraft('');
       const run = await api.startRun({
@@ -211,6 +225,7 @@ export function ChatView({ status }: { status: Status | null }) {
     setSteering(true);
     setError(null);
     try {
+      followerRef.current?.pin();
       await api.steer(live.runId, input);
       setDraft('');
     } catch (e) {
@@ -309,7 +324,7 @@ export function ChatView({ status }: { status: Status | null }) {
           {active && <button className="btn ghost sm" onClick={() => void rename()}>{t('chat.rename')}</button>}
           {active && <button className="btn ghost sm danger" onClick={() => void remove()}>{t('chat.delete')}</button>}
         </div>
-        <div className="messages" aria-live="polite">
+        <div className="messages" aria-live="polite" ref={messagesRef}>
           {messages.length === 0 && !live && <p className="empty">{t('chat.empty')}</p>}
           {messages.filter((m) => m.role === 'user' || m.role === 'assistant').map((m) => (
             <article key={m.id} className={`msg ${m.role}`}>
@@ -328,7 +343,6 @@ export function ChatView({ status }: { status: Status | null }) {
               {busy && !live.text && <span className="typing" aria-label={t('run.running')}><i /><i /><i /></span>}
             </article>
           )}
-          <div ref={endRef} />
         </div>
         {error && <div className="banner error" role="alert">{error}<button className="link" onClick={() => setError(null)}>{t('common.close')}</button></div>}
         {externalBlocked && <div className="banner warn" role="status">{t('chat.externalBlocked')}</div>}

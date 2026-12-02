@@ -5,6 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import { routeHref } from "../../hooks/route.ts";
 import { SandboxPanel } from "./SandboxPanel.tsx";
+import { recoverySteps } from "../auth/recovery-methods.ts";
 
 const AREA_ICONS: Record<string, IconName> = {
   permissions: "users",
@@ -15,7 +16,7 @@ const AREA_ICONS: Record<string, IconName> = {
   countermeasures: "radar"
 };
 
-export function SecurityCenter({ data, module, compact = false }: { data: HomeOverview | null; module: ModuleDefinition | undefined; compact?: boolean }) {
+export function SecurityCenter({ data, module, compact = false, user }: { data: HomeOverview | null; module: ModuleDefinition | undefined; compact?: boolean; user?: string }) {
   const { t, text } = useI18n();
   const security = data?.security;
   const report = security?.agent === "connected" ? security.report : undefined;
@@ -74,6 +75,19 @@ export function SecurityCenter({ data, module, compact = false }: { data: HomeOv
             {t("securityCenter.recovery")}
           </a>
           <p className="dm-muted">{t("securityCenter.recoveryNote")}</p>
+          <h3>{t("auth.recovery.title")}</h3>
+          <p className="dm-muted">{t("auth.recovery.note")}</p>
+          <ul className="dm-auth__list">
+            {recoverySteps(security?.agent === "connected" ? (security.report?.recovery ?? null) : null, user ?? "").map((s) => (
+              <li key={s.label}>
+                <span>
+                  {t(s.label)}
+                  <code className="dm-muted">{s.command}</code>
+                </span>
+                {s.due ? <StatusBadge tone="warning" label={t("auth.recovery.due")} /> : null}
+              </li>
+            ))}
+          </ul>
         </div>
       </div>
     </section>
@@ -152,6 +166,20 @@ function AgentReportView({ report }: { report: SecurityAgentReport }) {
   );
 }
 
+function formatBytes(bytes: number | null): string | null {
+  if (bytes === null || !Number.isFinite(bytes)) return null;
+  if (bytes < 1024) return `${bytes} B`;
+  for (const [unit, scale] of [["GiB", 1024 ** 3], ["MiB", 1024 ** 2], ["KiB", 1024]] as const) {
+    if (bytes >= scale) return `${(bytes / scale).toFixed(1)} ${unit}`;
+  }
+  return `${bytes} B`;
+}
+
+function sourceSummary(sources: string[]): string {
+  if (sources.length <= 3) return sources.join(", ");
+  return `${sources.slice(0, 3).join(", ")} +${sources.length - 3}`;
+}
+
 function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
   const { t, locale } = useI18n();
   const date = new Intl.DateTimeFormat(locale, {
@@ -172,7 +200,7 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
       </li>
       {recovery.keysActive === 0 ? (
         <li>
-          <code>devmoter-recovery key init</code>
+          <code>devmoter recovery key init</code>
         </li>
       ) : null}
       {recovery.keys
@@ -180,13 +208,44 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
         .map((k) => (
           <li key={k.id}>
             <span>{t(k.rotationDue ? "securityCenter.keyRotateHint" : "securityCenter.keyTestHint", { id: k.id })}</span>
-            <code>{k.rotationDue ? "devmoter-recovery key rotate" : "devmoter-recovery key test"}</code>
+            <code>{k.rotationDue ? "devmoter recovery key rotate" : "devmoter recovery key test"}</code>
           </li>
         ))}
       <li>
         <span>{t("securityCenter.backupEngine")}</span>
         <StatusBadge tone={recovery.backupEngine ? "success" : "muted"} label={recovery.backupEngine ? t("common.present") : t("common.absent")} />
       </li>
+      {recovery.backupProtection ? (
+        <>
+          <li>
+            <span>{t("securityCenter.backupTargets")}</span>
+            <span className="dm-muted">
+              {recovery.backupProtection.sources.length ? sourceSummary(recovery.backupProtection.sources) : t("securityCenter.backupNoSources")}
+              {recovery.backupProtection.databases > 0 ? ` · ${t("securityCenter.backupDatabases", { count: recovery.backupProtection.databases })}` : ""}
+            </span>
+          </li>
+          <li>
+            <span>{t("securityCenter.backupCapacity")}</span>
+            <span className="dm-muted">
+              {formatBytes(recovery.backupProtection.bytes) ?? t("securityCenter.backupCapacityUnknown")}
+              {recovery.backupProtection.files !== null ? ` · ${t("securityCenter.backupFiles", { count: recovery.backupProtection.files })}` : ""}
+              {!recovery.backupProtection.complete ? ` · ${t("securityCenter.backupIncomplete")}` : ""}
+              {recovery.backupProtection.measuredAt ? ` · ${t("securityCenter.backupMeasuredAt", { time: date.format(new Date(recovery.backupProtection.measuredAt)) })}` : ""}
+            </span>
+          </li>
+          {recovery.backupProtection.repo ? (
+            <li>
+              <span>{t("securityCenter.backupRepo")}</span>
+              <code>{recovery.backupProtection.repo}</code>
+            </li>
+          ) : null}
+        </>
+      ) : (
+        <li>
+          <span>{t("securityCenter.backupTargets")}</span>
+          <StatusBadge tone="warning" label={t("securityCenter.backupNotConfigured")} />
+        </li>
+      )}
       <li>
         <span>{t("securityCenter.backupSchedule")}</span>
         <StatusBadge tone={recovery.schedule ? "success" : "warning"} label={recovery.schedule ? t(`securityCenter.schedule.${recovery.schedule}` as MessageKey) : t("securityCenter.scheduleOff")} />
@@ -198,13 +257,18 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
       </li>
       {!recovery.schedule ? (
         <li>
-          <code>devmoter-recovery backup schedule --repo PATH --every daily</code>
+          <code>devmoter recovery backup schedule --repo PATH --every daily</code>
         </li>
       ) : null}
       <li>
         <span>{t("securityCenter.lastRestoreTest")}</span>
         {run(recovery.lastRestoreTest, "securityCenter.restoreTestFailed")}
       </li>
+      {!recovery.lastRestoreTest ? (
+        <li>
+          <code>devmoter-recovery restore test --repo {recovery.backupProtection?.repo ?? "PATH"}</code>
+        </li>
+      ) : null}
       {recovery.incidentsUnresolved > 0 ? (
         <li>
           <span>
@@ -212,12 +276,12 @@ function RecoveryRows({ recovery }: { recovery: SecurityRecoveryStatus }) {
               count: recovery.incidentsUnresolved
             })}
           </span>
-          <code>devmoter-security incident list --unresolved</code>
+          <code>devmoter security incident list --unresolved</code>
         </li>
       ) : null}
       {recovery.incidentsUnresolved > 0 ? (
         <li>
-          <code>devmoter-security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
+          <code>devmoter security incident resolve --id ID --root-cause TEXT --impact TEXT --actions TEXT --prevention TEXT</code>
         </li>
       ) : null}
     </>

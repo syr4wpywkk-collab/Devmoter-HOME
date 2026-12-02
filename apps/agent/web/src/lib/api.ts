@@ -56,8 +56,13 @@ export class ApiError extends Error {
 /** Fired when the control plane no longer knows this browser (e.g. after a restart). */
 export const UNAUTHORIZED_EVENT = 'devmoter:unauthorized';
 
+export function isHomeMounted(): boolean { return location.pathname.startsWith('/apps/agent/'); }
+function apiPath(path: string): string {
+  return isHomeMounted() ? '/api/home/v1/workspaces/agent' + path.slice('/api'.length) : path;
+}
+
 async function call<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const res = await fetch(path, {
+  const res = await fetch(apiPath(path), {
     ...init,
     credentials: 'same-origin',
     headers: init.body ? { 'Content-Type': 'application/json' } : undefined,
@@ -102,7 +107,7 @@ export const api = {
 
 /** Subscribe to a run's events; EventSource reconnects and resumes from the last id by itself. */
 export function subscribeRun(runId: string, onEvent: (e: AgentEvent) => void, onEnd: () => void): () => void {
-  const es = new EventSource(`/api/runs/${encodeURIComponent(runId)}/events`, { withCredentials: true });
+  const es = new EventSource(apiPath(`/api/runs/${encodeURIComponent(runId)}/events`), { withCredentials: true });
   let finished = false;
   es.onmessage = (msg) => {
     const event = JSON.parse(msg.data) as AgentEvent;

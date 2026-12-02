@@ -109,7 +109,7 @@ test("task-first navigator has no fake execution, server state or permission han
   // while overlay panels/drawers clear the floating top-left menu button.
   assert.ok(!moduleCode.includes("<header"), "no header markup rendered in unified workspace nav");
   assert.ok(!moduleCode.includes("dm-task-first-header"), "header class removed from unified workspace nav");
-  assert.ok(css.includes(":is(.cx-app, .ocx-app, .api-app, .ix-app, .qx-app)"));
+  assert.ok(css.includes(":is(.cx-app, .ocx-app, .api-app, .ix-app, .qx-app, .dv-app)"));
   assert.ok(css.includes("top: var(--dm-viewport-offset-top, 0px);"));
   assert.ok(css.includes("height: var(--dm-viewport-height, 100dvh);"));
   assert.ok(!css.includes("--dw-bottom-height"), "no bottom tab bar reserves space");
@@ -465,7 +465,7 @@ test("A-4/A-2: Home and Terminal are ☰ destinations; every destination closes 
   }
 });
 
-test("unified AI backend selector hides Qwen Code and normalizes stale qwen states to opencode", async () => {
+test("unified AI backend selector hides Qwen and DeepSeek while keeping Devin enabled to opencode", async () => {
   const dom = new JSDOM("<!doctype html><div id='app'></div>", { url: "https://localhost/?unifiedUI=1" });
   const prior = { window: globalThis.window, document: globalThis.document, localStorage: globalThis.localStorage };
   globalThis.window = dom.window;
@@ -473,31 +473,34 @@ test("unified AI backend selector hides Qwen Code and normalizes stale qwen stat
   globalThis.localStorage = dom.window.localStorage;
   try {
     const mount = await loadNavigator();
+    for (const hiddenBackend of ["qwen", "deepseek"]) {
     const switched = [];
     const nav = mount({
       initialSurface: "home",
-      initialBackend: "qwen",
+      initialBackend: hiddenBackend,
       switchBackend: backend => switched.push(backend),
       openHome() {}, openTasks() {}, openReview() {}, openTools() {}, openTerminal() {}
     });
     const select = dom.window.document.querySelector("[data-workspace-backend]");
     const values = [...select.querySelectorAll("option")].map(option => option.value).filter(Boolean);
-    assert.deepEqual(values, ["codex", "opencode", "api"]);
+    assert.deepEqual(values, ["codex", "opencode", "api", "devin"]);
     assert.equal(select.value, "opencode");
 
-    dom.window.dispatchEvent(new dom.window.CustomEvent("devmoter:backend-changed", { detail: { backend: "qwen" } }));
+    dom.window.dispatchEvent(new dom.window.CustomEvent("devmoter:backend-changed", { detail: { backend: hiddenBackend } }));
     assert.equal(select.value, "opencode");
 
     dom.window.document.querySelector('[data-workspace-action="chat"]').click();
     assert.deepEqual(switched, ["opencode"]);
 
-    dom.window.dispatchEvent(new dom.window.CustomEvent("devmoter:surface-changed", { detail: { surface: "qwen" } }));
+    dom.window.dispatchEvent(new dom.window.CustomEvent("devmoter:surface-changed", { detail: { surface: hiddenBackend } }));
     assert.equal(select.value, "opencode");
 
-    select.value = "qwen";
+    select.value = hiddenBackend;
     select.dispatchEvent(new dom.window.Event("change", { bubbles: true }));
-    assert.deepEqual(switched, ["opencode"], "spurious qwen change must not switch backend");
+    assert.deepEqual(switched, ["opencode"], "spurious hidden backend change must not switch backend");
     nav.destroy();
+    dom.window.history.replaceState(null, "", "/?unifiedUI=1");
+    }
   } finally {
     Object.assign(globalThis, prior);
     dom.window.close();

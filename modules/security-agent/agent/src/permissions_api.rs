@@ -30,7 +30,7 @@ pub fn path_for(store: &Path) -> PathBuf {
     store.with_file_name("permissions.json")
 }
 
-fn load(p: &Path) -> Result<PermissionEngine, ()> {
+pub(crate) fn load(p: &Path) -> Result<PermissionEngine, ()> {
     match std::fs::read(p) {
         Ok(b) => serde_json::from_slice(&b).map_err(|_| ()),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(PermissionEngine::new()),

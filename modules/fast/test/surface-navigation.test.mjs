@@ -146,27 +146,29 @@ test("same-surface Home navigation dismisses an active Review route without stal
   nav.destroy();
 });
 
-test("hidden Qwen routes and persisted qwen selection fall back to a visible backend", () => {
-  assert.equal(isMainSurface("qwen"), false);
-  assert.equal(initialMainSurface("?surface=qwen"), "opencode");
-  assert.equal(initialMainSurface("?backend=qwen"), "opencode");
-  assert.equal(initialMainSurface("?backend=qwen&session=s1"), "opencode");
-  assert.equal(initialMainSurface("?session=s1", { savedBackend: "qwen" }), "opencode");
-  assert.equal(initialMainSurface("", { hasProjectDeepLink: true, savedBackend: "qwen" }), "opencode");
-  assert.equal(initialMainSurface("", { savedBackend: "qwen" }), "home");
+test("hidden AI routes and persisted hidden selections fall back to a visible backend", () => {
+  for (const hiddenBackend of ["qwen", "deepseek"]) {
+    assert.equal(isMainSurface(hiddenBackend), false);
+    assert.equal(initialMainSurface(`?surface=${hiddenBackend}`), "opencode");
+    assert.equal(initialMainSurface(`?backend=${hiddenBackend}`), "opencode");
+    assert.equal(initialMainSurface(`?backend=${hiddenBackend}&session=s1`), "opencode");
+    assert.equal(initialMainSurface("?session=s1", { savedBackend: hiddenBackend }), "opencode");
+    assert.equal(initialMainSurface("", { hasProjectDeepLink: true, savedBackend: hiddenBackend }), "opencode");
+    assert.equal(initialMainSurface("", { savedBackend: hiddenBackend }), "home");
 
-  const staleWin = fakeWindow("/?surface=qwen");
-  const staleNav = createSurfaceNavigation({ window: staleWin });
-  assert.equal(staleNav.current(), "opencode");
-  assert.equal(new URL(staleWin.location.href).searchParams.get("surface"), "opencode");
-  staleNav.destroy();
+    const staleWin = fakeWindow(`/?surface=${hiddenBackend}`);
+    const staleNav = createSurfaceNavigation({ window: staleWin });
+    assert.equal(staleNav.current(), "opencode");
+    assert.equal(new URL(staleWin.location.href).searchParams.get("surface"), "opencode");
+    staleNav.destroy();
 
-  const homeWin = fakeWindow("/");
-  const events = [];
-  const homeNav = createSurfaceNavigation({ window: homeWin, onSurface: surface => events.push(surface) });
-  assert.equal(homeNav.navigate("qwen"), true);
-  assert.equal(homeNav.current(), "opencode");
-  assert.equal(new URL(homeWin.location.href).searchParams.get("surface"), "opencode");
-  assert.deepEqual(events, ["opencode"]);
-  homeNav.destroy();
+    const homeWin = fakeWindow("/");
+    const events = [];
+    const homeNav = createSurfaceNavigation({ window: homeWin, onSurface: surface => events.push(surface) });
+    assert.equal(homeNav.navigate(hiddenBackend), true);
+    assert.equal(homeNav.current(), "opencode");
+    assert.equal(new URL(homeWin.location.href).searchParams.get("surface"), "opencode");
+    assert.deepEqual(events, ["opencode"]);
+    homeNav.destroy();
+  }
 });

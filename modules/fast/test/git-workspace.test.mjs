@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
-import { mkdtemp, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, rename, rm, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
@@ -121,6 +121,112 @@ test("untracked diffs preserve exact hunk lengths and missing-newline markers", 
 
     const empty = await getFileDiff(dir, "empty.txt");
     assert.doesNotMatch(empty.diff, /@@ -0,0 \+1,/);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("changed files preserve renames, deletions, binary files and special filenames", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-git-special-"));
+  const specialName = "café \"quoted\" file.txt";
+  const wildcardName = "literal *.txt";
+  const newlineName = "line\nbreak.txt";
+  const tabName = "tab\tname.txt";
+  const backslashName = "back\\slash.txt";
+  try {
+    await git(dir, "init");
+    await git(dir, "config", "user.email", "test@example.com");
+    await git(dir, "config", "user.name", "DevMoter Test");
+    await writeFile(join(dir, "old name.txt"), "same\n");
+    await writeFile(join(dir, "deleted.txt"), "gone\n");
+    await writeFile(join(dir, "image.bin"), Buffer.from([0, 1, 2, 3]));
+    await writeFile(join(dir, specialName), "before\n");
+    await writeFile(join(dir, wildcardName), "wildcard-before\n");
+    await writeFile(join(dir, "literal other.txt"), "other-before\n");
+    await writeFile(join(dir, newlineName), "newline-before\n");
+    await writeFile(join(dir, tabName), "tab-before\n");
+    await writeFile(join(dir, backslashName), "backslash-before\n");
+    await git(dir, "add", ".");
+    await git(dir, "commit", "-m", "init");
+
+    await rename(join(dir, "old name.txt"), join(dir, "new name.txt"));
+    await rm(join(dir, "deleted.txt"));
+    await writeFile(join(dir, "image.bin"), Buffer.from([0, 1, 2, 3, 0, 4]));
+    await writeFile(join(dir, specialName), "after\n");
+    await writeFile(join(dir, wildcardName), "wildcard-after\n");
+    await writeFile(join(dir, "literal other.txt"), "other-after\n");
+    await writeFile(join(dir, newlineName), "newline-after\n");
+    await writeFile(join(dir, tabName), "tab-after\n");
+    await writeFile(join(dir, backslashName), "backslash-after\n");
+    await git(dir, "add", "-A");
+
+    const changed = await listChangedFiles(dir, { limit: 20, offset: 0 });
+    const byPath = new Map(changed.files.map(file => [file.path, file]));
+
+    const renamed = byPath.get("new name.txt");
+    assert.equal(renamed?.originalPath, "old name.txt");
+    assert.ok(renamed?.status.includes("renamed"));
+    assert.equal(byPath.has("old name.txt"), false);
+
+    assert.ok(byPath.get("deleted.txt")?.status.includes("deleted"));
+    assert.equal(byPath.get("image.bin")?.binary, true);
+    assert.equal(byPath.get(specialName)?.path, specialName);
+    assert.equal(byPath.get(specialName)?.additions, 1);
+    assert.equal(byPath.get(specialName)?.deletions, 1);
+    assert.equal(byPath.get(wildcardName)?.additions, 1);
+    assert.equal(byPath.get(newlineName)?.path, newlineName);
+    assert.equal(byPath.get(newlineName)?.additions, 1);
+    assert.equal(byPath.get(tabName)?.path, tabName);
+    assert.equal(byPath.get(tabName)?.deletions, 1);
+    assert.equal(byPath.get(backslashName)?.path, backslashName);
+    assert.equal(byPath.get(backslashName)?.additions, 1);
+
+    const renameDiff = await getFileDiff(dir, "new name.txt");
+    assert.match(renameDiff.diff, /rename from old name\.txt/);
+    assert.match(renameDiff.diff, /rename to new name\.txt/);
+    assert.ok(renameDiff.status.includes("renamed"));
+
+    const deletedDiff = await getFileDiff(dir, "deleted.txt");
+    assert.match(deletedDiff.diff, /deleted file mode/);
+    assert.ok(deletedDiff.status.includes("deleted"));
+
+    const specialDiff = await getFileDiff(dir, specialName);
+    assert.match(specialDiff.diff, /-before\n\+after/);
+
+    const wildcardDiff = await getFileDiff(dir, wildcardName);
+    assert.match(wildcardDiff.diff, /\+wildcard-after/);
+    assert.doesNotMatch(wildcardDiff.diff, /\+other-after/);
+
+    const newlineDiff = await getFileDiff(dir, newlineName);
+    assert.match(newlineDiff.diff, /\+newline-after/);
+    const tabDiff = await getFileDiff(dir, tabName);
+    assert.match(tabDiff.diff, /\+tab-after/);
+    const backslashDiff = await getFileDiff(dir, backslashName);
+    assert.match(backslashDiff.diff, /\+backslash-after/);
+
+    const binaryDiff = await getFileDiff(dir, "image.bin");
+    assert.match(binaryDiff.diff, /Binary files/);
+    assert.equal(binaryDiff.binary, true);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("untracked binary special filenames are labelled and their synthetic headers stay escaped", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-git-untracked-special-"));
+  const path = "binary\tfile.bin";
+  try {
+    await git(dir, "init");
+    await writeFile(join(dir, path), Buffer.from([0, 1, 2, 3]));
+
+    const diff = await getFileDiff(dir, path);
+    assert.equal(diff.binary, true);
+    assert.ok(diff.diff.includes('diff --git "a/binary\\tfile.bin" "b/binary\\tfile.bin"'));
+    assert.equal(diff.diff.split("\n")[0].includes("\t"), false);
+
+    const changed = await listChangedFiles(dir, { limit: 10, offset: 0 });
+    assert.equal(changed.files[0]?.path, path);
+    assert.ok(changed.files[0]?.status.includes("untracked"));
   } finally {
     await rm(dir, { recursive: true, force: true });
   }

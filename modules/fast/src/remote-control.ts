@@ -3,6 +3,7 @@ import { RUN_RESULT_FILTERS, filterRunsByResult, formatLocalRunTime, scheduleNex
 import { formatNumber, getLanguage, localeTag, t, translateServerMessage } from "./i18n";
 import { fetchReadWithTimeout } from "./fetch-with-timeout.mjs";
 import { createSheetHeader } from "./sheet-header.mjs";
+import { markChatDraftsLoggedOut } from "./chat-draft.mjs";
 
 const esc = (value: string) =>
   value.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
@@ -174,7 +175,7 @@ export function mountRemoteControlCenter() {
         <div class="dm-control-tabs" role="tablist" aria-label="${remoteLabel}">
           <button type="button" role="tab" data-tab="hosts" data-title="${hostsTitle}" aria-selected="true">${hostsTitle}</button>
           <button type="button" role="tab" data-tab="automation" data-title="${automationTitle}" aria-selected="false">${automationTitle}</button>
-          <button type="button" role="tab" data-tab="passkeys" data-title="${passkeysTitle}" aria-selected="false">${passkeysTitle}</button>
+          <button type="button" class="hidden" hidden style="display:none" data-tab="passkeys" data-title="${passkeysTitle}">${passkeysTitle}</button>
         </div>
         <div class="dm-control-body" tabindex="-1"></div>
         <div class="dm-control-toast hidden" role="status" aria-live="polite"></div>
@@ -191,6 +192,7 @@ export function mountRemoteControlCenter() {
   const close = head.closeButton;
   const body = shell.querySelector<HTMLElement>(".dm-control-body")!;
   const toast = shell.querySelector<HTMLElement>(".dm-control-toast")!;
+  const tabList = shell.querySelector<HTMLElement>(".dm-control-tabs")!;
   const tabs = Array.from(shell.querySelectorAll<HTMLButtonElement>("[data-tab]"));
   let activeTab = "hosts";
   let renderGeneration = 0;
@@ -204,13 +206,25 @@ export function mountRemoteControlCenter() {
 
   async function open() {
     lastFocus = document.activeElement as HTMLElement | null;
+
+    // Passkeys is a security destination, not a persistent remote-control tab.
+    // Keep the legacy hidden launcher for Settings, which selects it explicitly.
+    if (activeTab === "passkeys") {
+      activeTab = "hosts";
+      body.replaceChildren();
+    }
+
     trigger.setAttribute("aria-expanded", "true");
     modal.classList.remove("hidden");
     await render();
-    body.focus();
+
+    if (!modal.classList.contains("hidden")) {
+      body.focus();
+    }
   }
 
   function closeModal(restoreFocus = true) {
+    renderGeneration += 1;
     trigger.setAttribute("aria-expanded", "false");
     modal.classList.add("hidden");
     if (restoreFocus) lastFocus?.focus?.();
@@ -232,7 +246,7 @@ export function mountRemoteControlCenter() {
       modal.querySelectorAll<HTMLElement>(
         'button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
       )
-    ).filter(item => !item.closest(".hidden"));
+    ).filter(item => !item.closest(".hidden, [hidden]"));
     if (!focusable.length) return;
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
@@ -247,8 +261,15 @@ export function mountRemoteControlCenter() {
 
   for (const tab of tabs) {
     tab.addEventListener("click", () => {
-      activeTab = tab.dataset.tab || "hosts";
-      for (const item of tabs) item.setAttribute("aria-selected", String(item === tab));
+      if (modal.classList.contains("hidden")) return;
+
+      const nextTab = tab.dataset.tab || "hosts";
+      if (activeTab !== nextTab) {
+        body.replaceChildren();
+        toast.classList.add("hidden");
+      }
+
+      activeTab = nextTab;
       void render();
     });
   }
@@ -259,9 +280,24 @@ export function mountRemoteControlCenter() {
   let automationRunsOpen: boolean | null = null;
 
   async function render() {
+    if (modal.classList.contains("hidden")) return;
+
     const generation = ++renderGeneration;
     const tab = tabs.find(item => item.dataset.tab === activeTab);
     head.setTitle(tab?.dataset.title || t("remote.tabs.hosts"));
+
+    // The hidden Passkeys launcher remains addressable by Settings.
+    // Neither the launcher nor remote tabs are exposed in the security view.
+    const securityView = activeTab === "passkeys";
+    tabList.hidden = securityView;
+    tabList.style.display = securityView ? "none" : "";
+
+    for (const item of tabs) {
+      if (item.getAttribute("role") === "tab") {
+        item.setAttribute("aria-selected", String(item === tab));
+      }
+    }
+
     // Build off-DOM and swap in only if no newer render started meanwhile:
     // Settings opens the sheet and selects a tab back to back, and two renders
     // appending into the same body duplicated every row ("This host" twice).
@@ -281,7 +317,9 @@ export function mountRemoteControlCenter() {
         view.appendChild(p);
       }
     }
-    if (generation === renderGeneration) body.replaceChildren(view);
+    if (generation === renderGeneration && !modal.classList.contains("hidden")) {
+      body.replaceChildren(view);
+    }
   }
 
   async function renderHosts(body: DocumentFragment) {
@@ -685,7 +723,7 @@ export function mountRemoteControlCenter() {
       runFilterBar.appendChild(item);
     }
     drawRuns();
-    detailsAutopilot.open = automationRunsOpen ?? !(runs.runs || []).length;
+    detailsAutopilot.open = automationRunsOpen ?? !(runs.runs || []).some(run => run.kind === "autopilot");
     detailsAutopilot.addEventListener("toggle", () => { automationRunsOpen = detailsAutopilot.open; });
     detailsAutopilot.appendChild(runFilterBar);
     detailsAutopilot.appendChild(runList);
@@ -769,6 +807,7 @@ export function mountRemoteControlCenter() {
     if (status.authenticated) {
       const logout = button(t("remote.passkeys.signOut"), "dm-mini");
       logout.addEventListener("click", async () => {
+        markChatDraftsLoggedOut(window.sessionStorage, window.localStorage);
         await api("/api/auth/passkey/logout", { method: "POST" });
         location.replace("/login.html");
       });

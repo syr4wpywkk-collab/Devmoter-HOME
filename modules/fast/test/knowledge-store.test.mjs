@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, mkdir, readFile, readdir, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { createKnowledgeStore, MAX_NOTE_BYTES } from "../server/knowledge-store.mjs";
@@ -13,6 +13,14 @@ async function fixture(t, options = {}) {
   const store = createKnowledgeStore({ rootDir, getProjectById: async id => id === project.id ? project : null, ...options });
   t.after(async () => { store.close(); await rm(base, { recursive: true, force: true }); });
   return { base, rootDir, store, project };
+}
+
+async function expectOwnerOnlyIndex(rootDir) {
+  if (process.platform === "win32") return;
+  for (const suffix of ["", "-wal", "-shm"]) {
+    const info = await stat(join(rootDir, `index.sqlite${suffix}`));
+    assert.equal(info.mode & 0o777, 0o600, `index.sqlite${suffix} must not be world-readable`);
+  }
 }
 
 test("Knowledge notes keep stable opaque identity, support duplicate Unicode titles and CRUD", async t => {
@@ -57,6 +65,50 @@ test("Knowledge rejects symlink escapes and rebuilds a deleted index from Markdo
   t.after(() => rebuilt.close());
   const recovered = await rebuilt.rebuild();
   assert.equal(recovered.notes, 0);
+});
+
+test("Knowledge rejects symlinked SQLite sidecars at the storage boundary", async t => {
+  const { base, rootDir, store } = await fixture(t);
+  await store.create({ title: "Sidecar boundary", content: "canonical" });
+  store.close();
+
+  const outside = join(base, "outside-wal");
+  await writeFile(outside, "secret", "utf8");
+  await rm(join(rootDir, "index.sqlite-wal"), { force: true });
+  await symlink(outside, join(rootDir, "index.sqlite-wal"));
+
+  const reopened = createKnowledgeStore({ rootDir });
+  t.after(() => reopened.close());
+  await assert.rejects(reopened.list(), { status: 403 });
+  assert.equal(await readFile(outside, "utf8"), "secret");
+});
+
+test("Knowledge persists across restart, deletion removes canonical Markdown, and storage remains private", async t => {
+  const { rootDir, store } = await fixture(t);
+  const note = await store.create({ title: "Restart durable", content: "private body" });
+  const notePath = join(rootDir, note.canonicalPath);
+
+  if (process.platform !== "win32") {
+    assert.equal((await stat(rootDir)).mode & 0o777, 0o700);
+    assert.equal((await stat(join(rootDir, "notes"))).mode & 0o777, 0o700);
+    assert.equal((await stat(notePath)).mode & 0o777, 0o600);
+  }
+  await expectOwnerOnlyIndex(rootDir);
+
+  store.close();
+  const reopened = createKnowledgeStore({ rootDir });
+  t.after(() => reopened.close());
+  assert.equal((await reopened.read(note.id)).content, "private body");
+  await expectOwnerOnlyIndex(rootDir);
+  assert.deepEqual(await reopened.remove(note.id), { ok: true, id: note.id, semantics: "permanent" });
+  await assert.rejects(stat(notePath), { code: "ENOENT" });
+  assert.deepEqual(await reopened.list(), []);
+
+  reopened.close();
+  const afterDelete = createKnowledgeStore({ rootDir });
+  t.after(() => afterDelete.close());
+  assert.equal((await afterDelete.rebuild()).notes, 0);
+  await assert.rejects(afterDelete.read(note.id), { status: 404 });
 });
 
 test("Knowledge index rebuild recovers valid and malformed metadata without losing Markdown", async t => {

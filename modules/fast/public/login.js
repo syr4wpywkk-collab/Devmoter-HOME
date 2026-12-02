@@ -1,3 +1,17 @@
+    try {
+      const draftPrefix = "devmoter-chat-draft:v1:";
+      const draftKeys = [];
+      for (let index = 0; index < sessionStorage.length; index += 1) {
+        const key = sessionStorage.key(index);
+        if (key && key.startsWith(draftPrefix)) draftKeys.push(key);
+      }
+      for (const key of draftKeys) sessionStorage.removeItem(key);
+    } catch {}
+
+    const HOME_MOUNTED = location.pathname.startsWith("/apps/fast/");
+    const HOME_API = "/api/home/v1/workspaces/fast-ui/";
+    const FAST_ENTRY = HOME_MOUNTED ? "/apps/fast/" : "/";
+    const MOUNTED_AUTH = new Set(["/api/auth/status", "/api/auth/agent/login", "/api/auth/passkey/login/options", "/api/auth/passkey/login/verify"]);
     const STORAGE_KEY = "devmoter-language";
     const I18N = {
       en: {
@@ -337,7 +351,9 @@
     }
     async function json(path, init = {}) {
       const headers = new Headers(init.headers || {}); if (init.body && !headers.has("content-type")) headers.set("content-type", "application/json");
-      const response = await fetch(path, { ...init, headers, cache: "no-store" }); const payload = await response.json().catch(() => ({}));
+      if (HOME_MOUNTED && !MOUNTED_AUTH.has(path)) throw new Error("This sign-in method is unavailable in HOME");
+      const target = HOME_MOUNTED ? HOME_API + path.slice("/api/".length) : path;
+      const response = await fetch(target, { ...init, headers, cache: "no-store", credentials: "same-origin" }); const payload = await response.json().catch(() => ({}));
       if (!response.ok) { const error = new Error(payload?.error || "Request failed"); error.status = response.status; error.retryAfter = response.headers?.get?.("retry-after"); throw error; } return payload;
     }
     function providerInfo(name) {
@@ -369,14 +385,14 @@
       providerRoot.replaceChildren(...methods.map(item => makeButton(...item)));
       providerRoot.hidden = methods.length === 0;
       mobileQr.hidden = !mobile;
-      recovery.hidden = stepUp || mobile;
+      recovery.hidden = HOME_MOUNTED || stepUp || mobile;
       agentAccount.hidden = stepUp || mobile || !authStatus.securityAgentSignIn;
       recoveryForm.hidden = !local;
       recoveryRemote.hidden = local;
       if (local && authStatus.localRecovery?.username && !usernameApplied) { username.value = authStatus.localRecovery.username; usernameApplied = true; }
       if (otherOptionsDivider) otherOptionsDivider.hidden = methods.length === 0 || recovery.hidden;
       needsSetupRecoverySummary = !stepUp && !mobile && !methods.length && local;
-      if (!stepUp && !mobile && !methods.length) recovery.open = true;
+      if (!HOME_MOUNTED && !stepUp && !mobile && !methods.length) recovery.open = true;
     }
     function applyTranslations() {
       document.documentElement.lang = currentLang;
@@ -412,9 +428,14 @@
 
     async function loadStatus() {
       authStatus = await json("/api/auth/status");
+      if (HOME_MOUNTED) {
+        // This gateway does not support external OAuth flows, host recovery, QR login or passkey enrollment.
+        authStatus = { ...authStatus, localRecovery: { available: false }, mobileQrLogin: false, passkeySuggested: false,
+          providers: { ...authStatus.providers, github: { configured: false, linked: false }, microsoft: { configured: false, linked: false } } };
+      }
       if (authStatus.authenticated && !authStatus.stepUpRequired) {
         if (authStatus.passkeySuggested && window.PublicKeyCredential && !passkeyOfferSkipped()) { showPasskeyOffer(); return; }
-        location.replace("/"); return;
+        location.replace(FAST_ENTRY); return;
       }
       renderProviders();
       if (authStatus.stepUpRequired) setMessageKey("stepUpRequired");
@@ -474,7 +495,7 @@
         const err = new Error("Sign-in cancelled"); err.i18nKey = "errCancelled"; throw err;
       }
       await json("/api/auth/passkey/login/verify", { method: "POST", body: JSON.stringify({ challengeId: options.challengeId, response: credentialJSON(credential) }) });
-      setMessageKey("signedInRedirecting", {}, "ok"); location.replace("/");
+      setMessageKey("signedInRedirecting", {}, "ok"); location.replace(FAST_ENTRY);
     }
     async function startOAuth(provider) {
       if (!providerInfo(provider).linked) { recovery.open = true; setMessageKey("linkAfterRecovery"); return; }
@@ -540,11 +561,11 @@
         const credential = await navigator.credentials.create({ publicKey });
         if (!credential) { const err = new Error("Sign-in cancelled"); err.i18nKey = "errCancelled"; throw err; }
         await json("/api/auth/passkey/register/verify", { method: "POST", body: JSON.stringify({ challengeId: options.challengeId, response: registrationJSON(credential) }) });
-        setMessageKey("signedInRedirecting", {}, "ok"); location.replace("/");
+        setMessageKey("signedInRedirecting", {}, "ok"); location.replace(FAST_ENTRY);
       } catch (error) {
         if (error?.name === "NotAllowedError") setMessageKey("cancelledOrTimedOut", {}, "error");
         else { const desc = humanErrorDesc(error); setMessageKey(desc.key, desc.params, "error"); }
       } finally { registerPasskey.disabled = false; }
     });
-    skipPasskey.addEventListener("click", () => { try { localStorage.setItem(PASSKEY_OFFER_KEY, "1"); } catch {} location.replace("/"); });
+    skipPasskey.addEventListener("click", () => { try { localStorage.setItem(PASSKEY_OFFER_KEY, "1"); } catch {} location.replace(FAST_ENTRY); });
     loadStatus().catch(() => setMessageKey("loadFailed", {}, "error"));

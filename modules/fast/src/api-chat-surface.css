@@ -13,7 +13,7 @@ body.api-mode, body.deepseek-mode { padding: 0; overflow: hidden; background: va
   --api-content-width: 760px;
   --api-header-height: calc(64px + env(safe-area-inset-top));
   position: fixed;
-  inset: 0;
+  inset: var(--dm-viewport-offset-top, 0px) 0 0 0;
   z-index: 20;
   display: block;
   grid-template-columns: none;
@@ -194,6 +194,7 @@ body.api-mode, body.deepseek-mode { padding: 0; overflow: hidden; background: va
 .api-app .api-form-message[data-state="success"] { color: var(--status-success, #188038); }
 .api-app .api-form-message[data-state="error"],
 .api-app .api-provider-danger button { color: var(--status-error, #b3261e); }
+.api-app .api-provider-form [aria-invalid="true"] { border-color: var(--status-error, #b3261e); }
 
 @media (max-width: 899px) {
   body.api-mode .api-app .api-topbar, body.deepseek-mode .api-app .api-topbar { padding-left: max(12px, env(safe-area-inset-left)); }

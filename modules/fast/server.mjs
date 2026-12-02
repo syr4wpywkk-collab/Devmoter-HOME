@@ -1,9 +1,10 @@
 import { isIP } from "node:net";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
+import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
 import http from "node:http";
 import { accessSync, constants as fsConstants } from "node:fs";
-import { lstat, mkdir, open, readFile, readdir, realpath, rename, stat, writeFile } from "node:fs/promises";
+import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
 import { basename, delimiter, dirname, extname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash, randomUUID } from "node:crypto";
@@ -32,13 +33,15 @@ import { assertExternalBackendExecutionAllowed, externalBackendSandboxPolicy } f
 import { createTerminalManager } from "./server/terminal.mjs";
 import { installTerminalWebSocketEndpoint } from "./server/terminal-websocket.mjs";
 import { createProjectIndex } from "./server/project-index.mjs";
+import { resolveBootstrapProjectPaths, prioritizeDefaultProject } from "./server/project-bootstrap.mjs";
 import { createSafetyService } from "./server/safety.mjs";
 import { createSystemFeatures, deviceSessionCookie } from "./server/system-features.mjs";
 import { createMobileLoginHandler, configuredMobileOrigin } from "./server/mobile-login.mjs";
 import { createAuthAudit } from "./server/auth-audit.mjs";
 import { createHostAdapter } from "./server/host/adapters.mjs";
 import { createAutomationApi, AUTOMATION_API_VERSION } from "./server/automation-api.mjs";
-import { createUploadRegistry } from "./server/upload-registry.mjs";
+import { createUploadRegistry, UPLOAD_REGISTRY_MAX_ENTRIES, UPLOAD_REGISTRY_TTL_MS } from "./server/upload-registry.mjs";
+import { BACKEND_UPLOAD_MAX_TOTAL_BYTES, sweepBackendUploadDirectory } from "./server/upload-lifecycle.mjs";
 import { ControlPlane } from "./server/control-plane.mjs";
 import { createWorkspaceControl, handleWorkspaceControlRequest } from "./server/workspace-control.mjs";
 import { createHomeIntegrationAuth, createHomeSummaryService } from "./server/home-integration.mjs";
@@ -91,6 +94,10 @@ import { createKnowledgeApi } from "./server/knowledge-api.mjs";
 import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
+import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
+import { HOME_CHAT_SEND_PATH, claimSend, prepareDelegatedSend } from "./server/home-chat-send.mjs";
+import { HOME_CHAT_INTERRUPT_PATH, interruptDelegatedTurn } from "./server/home-chat-interrupt.mjs";
+import { HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH, projectPendingApprovals, declineDelegatedApproval, acceptDelegatedApproval } from "./server/home-chat-approval.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -201,6 +208,28 @@ const operationRegistry = createOperationRegistry({
 });
 const multiApiVaultMigrations = new Set();
 const uploadRegistry = createUploadRegistry();
+const BACKEND_UPLOAD_SWEEP_INTERVAL_MS = 5 * 60 * 1000;
+let backendUploadSweepChain = Promise.resolve();
+async function sweepBackendUploadsQuietly() {
+  try {
+    await sweepBackendUploadDirectory(UPLOAD_DIR, {
+      ttlMs: UPLOAD_REGISTRY_TTL_MS,
+      maxEntries: UPLOAD_REGISTRY_MAX_ENTRIES,
+      maxTotalBytes: BACKEND_UPLOAD_MAX_TOTAL_BYTES
+    });
+  } catch (error) {
+    console.warn("backend upload cleanup failed", redactLog(errorMessage(error)));
+  }
+}
+function queueBackendUploadSweep() {
+  backendUploadSweepChain = backendUploadSweepChain.then(sweepBackendUploadsQuietly);
+  return backendUploadSweepChain;
+}
+void queueBackendUploadSweep();
+const backendUploadSweepTimer = setInterval(() => {
+  void queueBackendUploadSweep();
+}, BACKEND_UPLOAD_SWEEP_INTERVAL_MS);
+backendUploadSweepTimer.unref?.();
 const openCodeSessionModes = createSessionModeMap();
 const codex = new CodexBridge({
   bin: process.env.CODEX_BIN || "codex",
@@ -246,9 +275,17 @@ const multiApiStore = createMultiApiStore({ filePath: MULTI_API_FILE, env: proce
 const qwenRuns = createQwenRunRegistry();
 const secretStore = createSecretStore({ filePath: SECRET_VAULT_FILE });
 const multiApiAttachments = createMultiApiAttachmentStore({ directory: MULTI_API_IMAGE_DIR });
-void multiApiAttachments.cleanup().catch(error => {
-  console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
-});
+const MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS = 15 * 60 * 1000;
+function cleanupMultiApiAttachmentsQuietly() {
+  return multiApiAttachments.cleanup().catch(error => {
+    console.warn("multi-api attachment cleanup failed", redactLog(errorMessage(error)));
+  });
+}
+void cleanupMultiApiAttachmentsQuietly();
+const multiApiAttachmentSweepTimer = setInterval(() => {
+  void cleanupMultiApiAttachmentsQuietly();
+}, MULTI_API_ATTACHMENT_SWEEP_INTERVAL_MS);
+multiApiAttachmentSweepTimer.unref?.();
 const passkeys = new PasskeyAuth({
   configDir: PROJECT_CONFIG_DIR, publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionResolver: req => externalAuth.session(req),
@@ -806,28 +843,20 @@ async function readProjectRegistry() {
     // Bootstrap the registry below.
   }
 
-  // Seed from the configured workspace; DevMoter's own install dir only when none is set.
-  const configured = [process.env.CODEX_CWD, process.env.OPENCODE_DIRECTORY].filter(Boolean);
-  const candidates = (configured.length ? configured : [process.cwd()])
-    .filter(Boolean)
-    .map(value => resolve(String(value)))
-    .filter(value => value !== resolve(HOME_DIR));
-
-  const projects = [];
-  for (const candidate of [...new Set(candidates)]) {
-    try {
-      const actual = await normalizeExistingProjectPath(candidate);
-      if (projects.some(project => project.path === actual)) continue;
-      projects.push({
-        id: randomUUID(),
-        name: basename(actual) || actual,
-        path: actual,
-        addedAt: Date.now()
-      });
-    } catch {
-      // Skip paths a project could not be registered at.
-    }
-  }
+  // Only configured workspaces are eligible for bootstrap. Prefer the same
+  // directory OpenCode uses; never auto-register DevMoter's installation.
+  const candidates = await resolveBootstrapProjectPaths({
+    openCodeDirectory: process.env.OPENCODE_DIRECTORY,
+    codexDirectory: process.env.CODEX_CWD,
+    installDirectory: fileURLToPath(new URL(".", import.meta.url)),
+    normalizeProjectPath: normalizeExistingProjectPath
+  });
+  const projects = candidates.map(actual => ({
+    id: randomUUID(),
+    name: basename(actual) || actual,
+    path: actual,
+    addedAt: Date.now()
+  }));
 
   await writeProjectRegistry(projects);
   return projects;
@@ -1010,7 +1039,7 @@ async function projectsList(res) {
       }
     }
 
-    json(res, 200, { projects: sanitized });
+    json(res, 200, { projects: await prioritizeDefaultProject(sanitized, OPENCODE_DIRECTORY) });
   } catch (error) {
     json(res, 500, { error: errorMessage(error) });
   }
@@ -1061,6 +1090,7 @@ async function projectRemove(id, res) {
       json(res, 404, { error: "Project not found" });
       return;
     }
+    await projectIndex.remove(id);
     await writeProjectRegistry(next);
     json(res, 200, { ok: true });
   } catch (error) {
@@ -1793,6 +1823,11 @@ async function externalAuthRoute(req, res, url) {
       if (cookies) jsonWithCookie(res, 200, payload, cookies); else json(res, 200, payload);
       return true;
     }
+    if (req.method === "POST" && url.pathname === "/api/auth/github/cancel") {
+      const result = externalAuth.cancelGithub(req, (await readJson(req, 64 * 1024))?.flowId);
+      jsonWithCookie(res, 200, { ok: true }, result.clearCookie);
+      return true;
+    }
     const disconnect = url.pathname.match(/^\/api\/auth\/providers\/(github|google|microsoft)\/disconnect$/);
     if (req.method === "POST" && disconnect) {
       const session = await requireOwner(req);
@@ -1833,7 +1868,9 @@ async function externalAuthRoute(req, res, url) {
       res.writeHead(302, { location: `/login.html?auth_error=${callback[1]}`, "cache-control": "no-store" }); res.end();
     } else {
       const status = Number(error.status || 400);
-      json(res, status, { error: status >= 500 ? "Sign-in is temporarily unavailable on this host" : safeText(error.message, REDACTED_SECRETS, 500) });
+      const body = { error: status >= 500 ? "Sign-in is temporarily unavailable on this host" : safeText(error.message, REDACTED_SECRETS, 500) };
+      if (error.clearCookie) jsonWithCookie(res, status, body, error.clearCookie);
+      else json(res, status, body);
     }
   }
   return true;
@@ -2777,9 +2814,9 @@ async function proxy(req, res, { upstreamUrl, policyPath }) {
   }
 }
 
-async function codexRpc(req, res) {
+async function codexRpc(req, res, delegatedPayload = null) {
   try {
-    const payload = await readJson(req, 2 * 1024 * 1024);
+    const payload = delegatedPayload ?? await readJson(req, 2 * 1024 * 1024);
     const method = payload?.method;
     let params = payload?.params ?? {};
 
@@ -2850,8 +2887,17 @@ async function codexRpc(req, res) {
       params,
       inventoryMethod ? { timeoutMs: 8000 } : {}
     );
+    if (delegatedPayload) {
+      const turnId = result?.turn?.id;
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) {
+        json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return;
+      }
+      json(res, 200, { version: 1, backend: "codex", accepted: true, turnId });
+      return;
+    }
     json(res, 200, { result });
   } catch (error) {
+    if (delegatedPayload) { json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return; }
     const message = errorMessage(error);
     const status = Number(error?.status || (message === "Request body too large" ? 413 : 502));
     const code = launchCode(error);
@@ -2863,6 +2909,8 @@ async function codexRpc(req, res) {
 }
 
 async function codexUpload(req, res) {
+  let uploadPath = "";
+  let uploadId = "";
   try {
     const payload = await readJson(req, 24 * 1024 * 1024);
     const name = String(payload?.name || "attachment");
@@ -2872,15 +2920,27 @@ async function codexUpload(req, res) {
     const { buffer } = decodeUploadDataUrl(data);
 
     await mkdir(UPLOAD_DIR, { recursive: true, mode: 0o700 });
+    await chmod(UPLOAD_DIR, 0o700).catch(() => {});
     const { path } = createUploadPath(UPLOAD_DIR, name);
-    await writeFile(path, buffer, { mode: 0o600 });
+    uploadPath = path;
+    const temporaryPath = join(UPLOAD_DIR, `.devmoter-upload-${randomUUID()}.tmp`);
+    try {
+      await writeFileNoFollow(temporaryPath, buffer, { mode: 0o600 });
+      await rename(temporaryPath, path);
+    } catch (error) {
+      await rm(temporaryPath, { force: true }).catch(() => {});
+      await rm(path, { force: true }).catch(() => {});
+      throw error;
+    }
 
-    const uploadId = uploadRegistry.add({
+    uploadId = uploadRegistry.add({
       path,
       name,
       type: mime,
       size: buffer.length
     });
+
+    await queueBackendUploadSweep();
 
     json(res, 200, {
       ok: true,
@@ -2890,7 +2950,28 @@ async function codexUpload(req, res) {
       size: buffer.length
     });
   } catch (error) {
+    if (uploadId) uploadRegistry.remove(uploadId);
+    if (uploadPath) await rm(uploadPath, { force: true }).catch(() => {});
     json(res, 400, {
+      error: errorMessage(error)
+    });
+  }
+}
+
+async function codexUploadDelete(uploadId, res) {
+  try {
+    const entry = uploadRegistry.get(uploadId);
+    const root = resolve(UPLOAD_DIR);
+    const target = resolve(entry.path);
+    const inside = relative(root, target);
+    if (!inside || inside.startsWith("..") || isAbsolute(inside)) {
+      throw new Error("Registered upload path is invalid");
+    }
+    await rm(target, { force: true });
+    uploadRegistry.remove(uploadId);
+    json(res, 200, { ok: true });
+  } catch (error) {
+    json(res, Number(error?.status || 400), {
       error: errorMessage(error)
     });
   }
@@ -3499,6 +3580,95 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    if ([HOME_CHAT_READ_PATH, HOME_CHAT_SEND_PATH, HOME_CHAT_INTERRUPT_PATH, HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH].includes(url.pathname)) {
+      const sending = url.pathname === HOME_CHAT_SEND_PATH;
+      const interrupting = url.pathname === HOME_CHAT_INTERRUPT_PATH;
+      const declining = url.pathname === HOME_CHAT_DECLINE_PATH;
+      const accepting = url.pathname === HOME_CHAT_ACCEPT_PATH;
+      if (accepting && (process.env.DEVMOTER_HOME_FAST_ACCEPT !== "1" || process.env.DEVMOTER_HOME_FAST_DECLINE !== "1")) { json(res, 404, { error: "not-found" }); return; }
+      if (declining && process.env.DEVMOTER_HOME_FAST_DECLINE !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (interrupting && process.env.DEVMOTER_HOME_FAST_INTERRUPT !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (sending && process.env.DEVMOTER_HOME_FAST_SEND !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (process.env.DEVMOTER_HOME_FAST_CHAT !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (req.method !== "POST") { json(res, 405, { error: "method-not-allowed" }); return; }
+      if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host) || req.headers.origin ||
+          req.headers["x-forwarded-host"] || req.headers["x-forwarded-for"] || req.headers.cookie ||
+          String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase() !== "application/json") {
+        json(res, 403, { error: "local-service-only" }); return;
+      }
+      // Keep the existing FAST passkey step-up intact. Delegation does not yet carry
+      // a verified FAST-compatible passkey assurance, so refuse rather than bypass it.
+      if (await stepUpRequired(req, null)) { json(res, 403, { error: "fast-passkey-required" }); return; }
+      const owner = String(process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim();
+      if (!owner || !securityAgentGate) { json(res, 503, { error: "delegation-unavailable" }); return; }
+      const serviceAuth = await homeIntegrationAuth.authenticate(req);
+      if (!serviceAuth.ok) { json(res, serviceAuth.status || 403, { error: "service-denied" }); return; }
+      let payload;
+      try { payload = await readJson(req, sending ? 128 * 1024 : 4096); }
+      catch { json(res, 400, { error: "invalid-request" }); return; }
+      if (accepting) {
+        const reply = await acceptDelegatedApproval(payload, {
+          authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatAccept(ticket, threadId, turnId, approvalId)) === owner,
+          requests: codex.serverRequests,
+          safety, redact: redactText,
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          accept: (id, decision) => codex.respondApproval(id, decision)
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (declining) {
+        const reply = await declineDelegatedApproval(payload, {
+          authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatDecline(ticket, threadId, turnId, approvalId)) === owner,
+          requests: codex.serverRequests,
+          decline: (id, decision) => codex.respondApproval(id, decision)
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (interrupting) {
+        const reply = await interruptDelegatedTurn(payload, {
+          authorize: async ({ ticket, threadId, turnId }) => (await securityAgentGate.redeemChatInterrupt(ticket, threadId, turnId)) === owner,
+          readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true }, { timeoutMs: 5000 }),
+          interrupt: (threadId, turnId) => codex.request("turn/interrupt", { threadId, turnId }, { timeoutMs: 5000 })
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (sending) {
+        const prepared = await prepareDelegatedSend(payload, {
+          authorize: async ({ ticket, threadId, requestId }, digest) => {
+            const verified = await securityAgentGate.redeemChatSend(ticket, threadId, requestId, digest);
+            return verified === owner ? verified : null;
+          },
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          claim: (actor, threadId, requestId) => claimSend(join(PROJECT_CONFIG_DIR, "home-chat-claims"), actor, threadId, requestId)
+        });
+        if (!prepared.payload) { json(res, prepared.status, prepared.body); return; }
+        await codexRpc(req, res, prepared.payload);
+        return;
+      }
+      const reply = await readDelegatedThread(payload, {
+        authorize: async ({ ticket, threadId }) => (await securityAgentGate.redeemChatRead(ticket, threadId)) === owner,
+        readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true })
+      });
+      res.setHeader("cache-control", "no-store");
+      if (reply.status === 200 && process.env.DEVMOTER_HOME_FAST_DECLINE === "1") {
+        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText, safety, process.env.DEVMOTER_HOME_FAST_ACCEPT === "1");
+      }
+      json(res, reply.status, reply.body);
+      return;
+    }
+
     // Canonical health/readiness metadata is public by contract and contains no
     // user data. Capability/summary routes still require owner or service-token
     // authentication below. Unknown/mutating integration routes fail closed and
@@ -3654,9 +3824,30 @@ const server = http.createServer(async (req, res) => {
         if (restoreMatch && req.method === "POST") { const payload = await readJson(req, 1000); json(res, 200, await officeStore.restore(restoreMatch[1], payload.revision, payload.target)); return; }
         const pdfOpMatch = path.match(/^\/api\/office\/documents\/([a-f0-9-]{36})\/pdf-op$/);
         if (pdfOpMatch && req.method === "POST") { const payload = await readJson(req, 512 * 1024); json(res, 200, await officeStore.pdfOp(pdfOpMatch[1], payload.revision, payload.op)); return; }
-        if (path === "/api/office/ai/runs" && req.method === "POST") { json(res, 202, await officeAi.start(await readJson(req, 8000), identity)); return; }
-        if (path === "/api/office/ai/ask" && req.method === "POST") { json(res, 202, await officeAi.ask(await readJson(req, 8000), identity)); return; }
-        if (path === "/api/office/ai/generate" && req.method === "POST") { json(res, 202, await officeAi.generate(await readJson(req, 8000), identity)); return; }
+        if (path === "/api/office/ai/runs" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.start(payload, identity));
+          return;
+        }
+        if (path === "/api/office/ai/ask" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.ask(payload, identity));
+          return;
+        }
+        if (path === "/api/office/ai/generate" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.generate(payload, identity));
+          return;
+        }
         const aiMatch = path.match(/^\/api\/office\/ai\/runs\/([a-f0-9-]{36})(\/stop)?$/);
         if (aiMatch && req.method === "GET" && !aiMatch[2]) { json(res, 200, officeAi.get(aiMatch[1], identity)); return; }
         if (aiMatch && req.method === "POST" && aiMatch[2]) { json(res, 200, officeAi.stop(aiMatch[1], identity)); return; }
@@ -4549,7 +4740,8 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: "実行IDが不正です" });
           return;
         }
-        json(res, 200, { cancelled: qwenRuns.cancel(runId) });
+        const cancellation = await qwenRuns.cancelAndWait(runId);
+        json(res, 200, cancellation);
       } catch {
         json(res, 400, { error: "停止できませんでした" });
       }
@@ -4667,6 +4859,13 @@ const server = http.createServer(async (req, res) => {
       return;
     }
 
+    const codexUploadMatch = url.pathname.match(/^\/api\/codex\/upload\/([^/]+)$/);
+    if (req.method === "DELETE" && codexUploadMatch) {
+      if (!claimOperation(req, res, `${req.method}:${url.pathname}`)) return;
+      await codexUploadDelete(codexUploadMatch[1], res);
+      return;
+    }
+
     if (req.method === "GET" && url.pathname === "/api/codex/events") {
       await codexEvents(req, res);
       return;
@@ -4739,6 +4938,8 @@ const terminalSockets = installTerminalWebSocketEndpoint(server, terminal, {
 });
 
 server.on("close", () => {
+  clearInterval(multiApiAttachmentSweepTimer);
+  clearInterval(backendUploadSweepTimer);
   controlPlane.stop();
   terminal.shutdown();
   void agentRunService.dispose();

@@ -91,6 +91,9 @@ export function classifyBackendFailure(health) {
   return "unknown";
 }
 
+// The diagnostics payload keeps only the legacy health booleans/statuses. Raw
+// backend health objects can carry directories, project names and upstream error
+// text; those are operational inputs, never diagnostic output.
 function minimizedBackendHealth(health) {
   const out = {};
   if (typeof health?.online === "boolean") out.online = health.online;
