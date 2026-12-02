@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localModuleLink, moduleWorkspaceHref, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
+import { localModuleLink, moduleLocalWorkspaceLink, moduleWorkspaceHref, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
 
 test("same-address history state restores the selected screen", () => {
   assert.equal(routeFromHistory("", { [ROUTE_STATE_KEY]: "development" }), "development");
@@ -42,4 +42,10 @@ test("module switcher uses only known workspace mounts and internal management r
   assert.equal(moduleWorkspaceHref("security-agent", "security"), "#/security");
   assert.equal(moduleWorkspaceHref("https://evil.example", "home"), "#/home");
   assert.equal(routeFromLink(moduleWorkspaceHref("wrapper", "projects")), null);
+});
+
+test("API-only services never link to their HTTP ports, even with stale reported URLs", () => {
+  assert.equal(moduleLocalWorkspaceLink("base", "http://127.0.0.1:8796/", "localhost"), null);
+  assert.equal(moduleLocalWorkspaceLink("security-agent", "http://127.0.0.1:8795/", "localhost"), null);
+  assert.equal(moduleLocalWorkspaceLink("fast", "http://127.0.0.1:8787/", "localhost"), "http://127.0.0.1:8787/");
 });

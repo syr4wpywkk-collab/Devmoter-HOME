@@ -3,6 +3,14 @@ import { api, type AuditEntry, type Mode, type ModelInventory, type RunView, typ
 import { useI18n, type TKey } from '../lib/i18n';
 import { applyTheme, loadTheme, type ThemePref } from '../lib/theme';
 
+function ScrollTable({ label, children }: { label: string; children: ReactNode }) {
+  const { t } = useI18n();
+  return <div className="table-container">
+    <p className="table-scroll-hint">{t('table.scrollHint')}</p>
+    <div className="table-wrap" role="region" aria-label={label} tabIndex={0}>{children}</div>
+  </div>;
+}
+
 function useLoad<T>(load: () => Promise<T>): { data: T | null; error: string | null; reload: () => void } {
   const [data, setData] = useState<T | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -94,7 +102,7 @@ export function TasksView() {
   return (
     <div className="panel">
       {sorted.length === 0 ? <p className="muted pad">{t('tasks.empty')}</p> : (
-        <div className="table-wrap">
+        <ScrollTable label={t('nav.tasks')}>
           <table>
             <thead><tr><th>{t('tasks.run')}</th><th>{t('tasks.mode')}</th><th>{t('tasks.status')}</th><th>{t('tasks.started')}</th><th>{t('tasks.tokens')}</th><th>{t('tasks.pending')}</th><th></th></tr></thead>
             <tbody>
@@ -115,7 +123,7 @@ export function TasksView() {
               })}
             </tbody>
           </table>
-        </div>
+        </ScrollTable>
       )}
     </div>
   );
@@ -199,7 +207,7 @@ function AuditTable({ rows }: { rows: AuditEntry[] }) {
   const { t } = useI18n();
   if (rows.length === 0) return <p className="muted">{t('activity.empty')}</p>;
   return (
-    <div className="table-wrap">
+    <ScrollTable label={t('nav.activity')}>
       <table>
         <thead><tr><th>Time</th><th>Event</th><th>Tool</th><th>Mode</th><th>Decision</th><th>Reason</th></tr></thead>
         <tbody>
@@ -211,7 +219,7 @@ function AuditTable({ rows }: { rows: AuditEntry[] }) {
           ))}
         </tbody>
       </table>
-    </div>
+    </ScrollTable>
   );
 }
 
@@ -235,7 +243,7 @@ export function SecurityView({ status }: { status: Status | null }) {
         <h2>{t('security.modes')}</h2>
         <Loaded state={modes}>
           {(d) => (
-            <div className="table-wrap">
+            <ScrollTable label={t('security.modes')}>
               <table>
                 <thead><tr><th>Mode</th><th>Max risk</th><th>Network</th><th>Write</th><th>Approvals</th><th>Budget</th></tr></thead>
                 <tbody>
@@ -248,7 +256,7 @@ export function SecurityView({ status }: { status: Status | null }) {
                   ))}
                 </tbody>
               </table>
-            </div>
+            </ScrollTable>
           )}
         </Loaded>
       </section>

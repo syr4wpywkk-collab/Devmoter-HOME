@@ -139,3 +139,71 @@ test('completion refresh from first A cannot overwrite second A', async ({ page 
   await expect(transcript(page)).toContainText('fresh-A');
   await expect(transcript(page)).not.toContainText('old-completion-history');
 });
+
+test('mobile drawer closes without changing draft or stopping an active run', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  let stops = 0;
+  let pendingStream: Route | undefined;
+  await mount(page, async (path, route) => {
+    if (path === '/api/runs' && route.request().method() === 'POST') {
+      await route.fulfill({ json: { runId: 'old-run', sessionId: 'A' } }); return true;
+    }
+    if (path === '/api/runs/old-run/events') { pendingStream = route; return true; }
+    if (path.endsWith('/stop')) { stops++; await route.fulfill({ json: {} }); return true; }
+    return false;
+  });
+  const toggle = page.locator('.list-toggle');
+  await toggle.click();
+  await choose(page, 'A');
+  await expect(transcript(page)).toContainText('fresh-A');
+  const input = page.locator('.composer-row textarea');
+  await input.fill('start run');
+  await page.locator('.composer-row button.primary').click();
+  await expect.poll(() => !!pendingStream).toBe(true);
+  await input.fill('preserved draft');
+  await toggle.click();
+  await expect(page.locator('.session-tools input')).toBeFocused();
+  await page.keyboard.press('Escape');
+  await expect(toggle).toBeFocused();
+  await expect(input).toHaveValue('preserved draft');
+  await toggle.click();
+  await page.locator('.session-close').click();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await toggle.click();
+  await page.locator('.session-scrim').click({ position: { x: 380, y: 400 } });
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+  await expect(input).toHaveValue('preserved draft');
+  expect(stops).toBe(0);
+  await pendingStream?.fulfill({ contentType: 'text/event-stream', body: 'data: {"type":"run.completed","output":"done"}\n\n' });
+});
+
+test('empty session drawer remains dismissible and desktop list remains available', async ({ page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await mount(page, async () => false);
+  await page.route('**/api/sessions*', route => route.fulfill({ json: { data: [] } }));
+  await page.locator('.list-toggle').click();
+  await page.locator('.session-tools input').fill('none');
+  await expect(page.locator('.session-list .muted')).toBeVisible();
+  await page.locator('.session-close').click();
+  await expect(page.locator('.session-list')).not.toBeVisible();
+  await page.setViewportSize({ width: 1280, height: 800 });
+  await expect(page.locator('.session-list')).toBeVisible();
+  await expect(page.locator('.session-list')).not.toHaveAttribute('inert', '');
+});
+
+for (const width of [320, 375, 390, 430]) {
+  test(`security tables scroll locally at ${width}px`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 844 });
+    await mount(page, async (path, route) => {
+      if (path === '/api/modes') { await route.fulfill({ json: { data: [{ id: 'chat', maxRisk: 'low', allowNetwork: false, allowWrite: false, approvalChoices: ['deny', 'ask'], maxDurationSec: 60, maxTotalTokens: 1000, available: true }] } }); return true; }
+      if (path === '/api/activity') { await route.fulfill({ json: { data: [{ at: 1, kind: 'policy', decision: 'deny', reason: '拒否理由'.repeat(80) }] } }); return true; }
+      return false;
+    });
+    await page.evaluate(() => { location.hash = '#/security'; });
+    const tables = page.locator('.table-wrap');
+    await expect(tables).toHaveCount(2);
+    await expect.poll(() => tables.evaluateAll(nodes => nodes.every(n => n.scrollWidth > n.clientWidth))).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth && document.querySelector('main')!.scrollWidth <= document.querySelector('main')!.clientWidth)).toBe(true);
+    await expect(tables.last()).toHaveAttribute('tabindex', '0');
+  });
+}

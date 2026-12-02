@@ -17,7 +17,7 @@ const AREA_ICONS: Record<string, IconName> = {
 };
 
 export function SecurityCenter({ data, module, compact = false, user }: { data: HomeOverview | null; module: ModuleDefinition | undefined; compact?: boolean; user?: string }) {
-  const { t, text } = useI18n();
+  const { t, text, locale } = useI18n();
   const security = data?.security;
   const report = security?.agent === "connected" ? security.report : undefined;
   return (
@@ -30,6 +30,7 @@ export function SecurityCenter({ data, module, compact = false, user }: { data: 
           </a>
         ) : null}
       </div>
+      {!compact && <p className="dm-muted">{locale === "ja" ? "Security AgentはAPI専用サービスです。ここで状態を確認し、未起動の場合はホストで devmoter status を確認してください。" : "Security Agent is an API-only service. Check its status here; if stopped, run devmoter status on the host."}</p>}
       <div className="dm-card dm-security">
         <div className="dm-security__status" role="status">
           <Icon name="alert" size={22} className="dm-security__icon" />
