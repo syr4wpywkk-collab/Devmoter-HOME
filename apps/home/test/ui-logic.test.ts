@@ -9,7 +9,7 @@ import { deriveNotices } from "../src/features/notifications/notifications.ts";
 import { messages } from "../src/i18n/messages.ts";
 import { recoverySteps } from "../src/features/auth/recovery-methods.ts";
 import { collapseHistory, depthOf, groupBySubject, splitPrincipal } from "../src/features/permissions/model.ts";
-import { coverageGaps, dayChoices, visibleFindings } from "../src/features/detection/model.ts";
+import { coverageGaps, dayChoices, groupFindingsByPriority, paginateFindings, visibleFindings } from "../src/features/detection/model.ts";
 
 test("preferences keep only known non-sensitive fields", () => {
   const prefs = parsePreferences(JSON.stringify({ theme: "dark", locale: "en", sidebarCollapsed: true, token: "abc" }), "ja");
@@ -162,4 +162,17 @@ test("Detection Center filters by disposition and severity, and caps expiry by d
   assert.deepEqual(dayChoices("false_positive"), [7, 30, 90, 365]);
   const scan = (coverage: "scanned" | "failed", truncated = false) => ({ source: coverage, target: "t", coverage, findingCount: 0, truncated });
   assert.equal(coverageGaps([scan("scanned"), scan("failed"), scan("scanned", true)]).length, 2);
+
+  // Search, grouping, and pagination (#348)
+  assert.deepEqual(visibleFindings(all, "all", "all", "b").map((x) => x.fingerprint), ["b"]);
+  const grouped = groupFindingsByPriority(all);
+  assert.deepEqual(grouped.highPriority.map((x) => x.fingerprint), ["b", "c"]);
+  assert.deepEqual(grouped.lowPriority.map((x) => x.fingerprint), ["a"]);
+  const page1 = paginateFindings(all, 1, 2);
+  assert.equal(page1.page, 1);
+  assert.equal(page1.totalPages, 2);
+  assert.equal(page1.total, 3);
+  assert.deepEqual(page1.items.map((x) => x.fingerprint), ["a", "b"]);
+  const page2 = paginateFindings(all, 2, 2);
+  assert.deepEqual(page2.items.map((x) => x.fingerprint), ["c"]);
 });
