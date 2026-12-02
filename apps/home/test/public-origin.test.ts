@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { homePublicOrigin, isJsonRequest, matchesHomeBrowserOrigin } from "../server/public-origin.ts";
 
 test("public HOME origin follows the supported transport and exact authority", () => {
-  for (const [host, origin] of [["localhost:8788","http://localhost:8788"], ["127.0.0.1:8788","http://127.0.0.1:8788"], ["[::1]:8788","http://[::1]:8788"], ["pc.example.ts.net","https://pc.example.ts.net"], ["pc.example.ts.net:8443","https://pc.example.ts.net:8443"]]) {
+  for (const [host, origin] of [["localhost:8788","http://localhost:8788"], ["127.0.0.1:8788","http://127.0.0.1:8788"], ["[::1]:8788","http://[::1]:8788"], ["pc.example.ts.net","https://pc.example.ts.net"], ["pc.example.ts.net:8443","https://pc.example.ts.net:8443"]] as const) {
     const req = { headers: { host, origin, "sec-fetch-site": "same-origin" } };
     assert.equal(homePublicOrigin(req), origin);
     assert.equal(matchesHomeBrowserOrigin(req), true);
