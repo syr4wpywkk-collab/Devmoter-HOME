@@ -12,7 +12,8 @@ export const NAV_ITEMS: readonly { section: NavSection; icon: IconName; label: M
   { section: "security", icon: "shield", label: "nav.security" },
   { section: "projects", icon: "folder", label: "nav.projects" },
   { section: "activity", icon: "activity", label: "nav.activity" },
-  { section: "settings", icon: "settings", label: "nav.settings" }
+  { section: "settings", icon: "settings", label: "nav.settings" },
+  { section: "help", icon: "info", label: "nav.help" }
 ];
 
 /** Primary destinations for the mobile bottom bar; the rest live in the drawer. */

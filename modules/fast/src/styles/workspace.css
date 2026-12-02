@@ -451,8 +451,8 @@ body.opencode-mode #app {
 
 .ocx-app {
   position: fixed;
-  inset: 0;
-  height: 100dvh;
+  inset: var(--dm-viewport-offset-top, 0px) 0 0 0;
+  height: var(--dm-viewport-height, 100dvh);
   overflow: hidden;
   background: var(--oc-bg, var(--canvas-base));
   color: var(--oc-text, var(--text-primary));
@@ -1779,7 +1779,7 @@ body.integrations-mode {
   --ix-surface: var(--surface-panel);
   --ix-raised: var(--surface-card);
   position: fixed;
-  inset: 0;
+  inset: var(--dm-viewport-offset-top, 0px) 0 0 0;
   height: var(--dm-viewport-height, 100dvh);
   overflow: hidden;
   background: var(--canvas-base);

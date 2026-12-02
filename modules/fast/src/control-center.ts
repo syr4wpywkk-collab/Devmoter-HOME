@@ -1,3 +1,4 @@
+import { fastAppPath, fastWebSocketUrl } from "./home-mount-paths.mjs";
 import "./control-center.css";
 import type { Terminal as XTerm } from "@xterm/xterm";
 import type { FitAddon } from "@xterm/addon-fit";
@@ -5,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { createDeviceGate, deviceAuthReason, isDeviceAuthError, responseError } from "./device-gate.mjs";
 import { createSheetHeader } from "./sheet-header.mjs";
 import { formatNumber, t, translateServerMessage } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 type ProjectSummary = {
   id: string;
@@ -29,6 +31,7 @@ type TerminalSession = {
   exitCode: number | null;
   signal: string | null;
   seq: number;
+  outputEpoch?: string;
 };
 
 type TerminalRecord = {
@@ -108,7 +111,7 @@ async function terminalFetch(
   const auth = terminalAuthorization(false);
   if (auth) headers.set("authorization", auth);
 
-  let response = await fetch(path, {
+  let response = await fetch(fastAppPath(path), {
     ...init,
     headers,
     cache: "no-store",
@@ -120,7 +123,7 @@ async function terminalFetch(
     const next = terminalAuthorization(true);
     if (next) {
       headers.set("authorization", next);
-      response = await fetch(path, {
+      response = await fetch(fastAppPath(path), {
         ...init,
         headers,
         cache: "no-store",
@@ -265,6 +268,7 @@ export function mountControlCenter() {
   let terminalSocket: WebSocket | null = null;
   let socketRetryTimer: number | null = null;
   let socketConnecting = false;
+  let socketReconnectAttempts = 0;
   let socketGeneration = 0;
   let terminalResizeObserver: ResizeObserver | null = null;
   let lastSeq = 0;
@@ -496,7 +500,7 @@ export function mountControlCenter() {
   indexTab.addEventListener("click", () => setTab("index"));
 
   async function loadProjects() {
-    const response = await fetch("/api/projects", { cache: "no-store" });
+    const response = await fetch(fastAppPath("/api/projects"), { cache: "no-store" });
     const payload = await jsonOrError<{ projects?: ProjectSummary[] }>(response);
     projects = (payload.projects || []).filter(project => project.available !== false);
     if (!activeProjectId || !projects.some(project => project.id === activeProjectId)) {
@@ -506,7 +510,7 @@ export function mountControlCenter() {
 
   async function checkTrustedDeviceStatus(): Promise<Error | null> {
     try {
-      const response = await fetch("/api/devices", { cache: "no-store" });
+      const response = await fetch(fastAppPath("/api/devices"), { cache: "no-store" });
       await jsonOrError(response);
       return null;
     } catch (error) {
@@ -811,6 +815,7 @@ export function mountControlCenter() {
     if (socketRetryTimer !== null) window.clearTimeout(socketRetryTimer);
     socketRetryTimer = null;
     socketConnecting = false;
+    socketReconnectAttempts = 0;
     const socket = terminalSocket;
     terminalSocket = null;
     if (terminalView) terminalView.options.disableStdin = true;
@@ -820,10 +825,12 @@ export function mountControlCenter() {
   function scheduleTerminalReconnect(generation: number) {
     if (socketRetryTimer !== null) window.clearTimeout(socketRetryTimer);
     if (!terminalRecord || terminalRecord.session.closed || panel.classList.contains("hidden")) return;
+    const delay = reconnectDelay(socketReconnectAttempts, { baseMs: 700, maxMs: 8000 });
+    socketReconnectAttempts += 1;
     socketRetryTimer = window.setTimeout(() => {
       socketRetryTimer = null;
       if (generation === socketGeneration) void connectTerminalSocket();
-    }, 700);
+    }, delay);
   }
 
   async function connectTerminalSocket() {
@@ -847,8 +854,7 @@ export function mountControlCenter() {
       const ticketPayload = await jsonOrError<{ ticket: string }>(ticketResponse);
       if (generation !== socketGeneration || panel.classList.contains("hidden") || terminalRecord !== record) return;
 
-      const protocol = location.protocol === "https:" ? "wss:" : "ws:";
-      const socketUrl = `${protocol}//${location.host}/api/terminal/sessions/${encodeURIComponent(record.session.id)}/socket?after=${lastSeq}`;
+      const socketUrl = fastWebSocketUrl(`/api/terminal/sessions/${encodeURIComponent(record.session.id)}/socket?after=${lastSeq}`);
       const socket = new WebSocket(socketUrl, ["devmoter-terminal.v1", `devmoter-ticket.${ticketPayload.ticket}`]);
       terminalSocket = socket;
       socket.onopen = () => {
@@ -857,6 +863,7 @@ export function mountControlCenter() {
           return;
         }
         socketConnecting = false;
+        socketReconnectAttempts = 0;
         if (terminalView) terminalView.options.disableStdin = false;
         terminalStatus.textContent = t("terminal.connectedStatus", {
           project: record.session.projectName,
@@ -868,7 +875,17 @@ export function mountControlCenter() {
         if (socket !== terminalSocket || typeof event.data !== "string") return;
         try {
           const chunk = JSON.parse(event.data) as TerminalChunk;
-          if (typeof chunk.seq === "number") lastSeq = Math.max(lastSeq, chunk.seq);
+          if (chunk.type === "resync") {
+            terminalView?.reset();
+            lastSeq = 0;
+          }
+          if (typeof chunk.seq === "number") {
+            if (chunk.seq <= lastSeq) {
+              terminalView?.reset();
+              lastSeq = 0;
+            }
+            lastSeq = Math.max(lastSeq, chunk.seq);
+          }
           if (chunk.data) terminalView?.write(chunk.data);
         } catch {
           socket.close(1008, "Invalid terminal output.");
@@ -991,9 +1008,16 @@ export function mountControlCenter() {
     const payload = await jsonOrError<{ session: TerminalSession }>(response);
     if (expectedRevision !== undefined && expectedRevision !== terminalRevision) return;
     if (!terminalRecord) return;
+    const previousOutputEpoch = terminalRecord.session.outputEpoch;
+    const outputEpochChanged = Boolean(
+      previousOutputEpoch && payload.session.outputEpoch && previousOutputEpoch !== payload.session.outputEpoch
+    );
     terminalRecord.session = payload.session;
     saveTerminalRecord(terminalRecord);
-    lastSeq = Math.min(lastSeq, payload.session.seq);
+    if (outputEpochChanged || payload.session.seq < lastSeq) {
+      terminalView?.reset();
+      lastSeq = 0;
+    }
     terminalStatus.textContent = payload.session.closed
       ? t("terminal.closedWithExit", { code: String(payload.session.exitCode ?? "") })
       : t("terminal.reattachedStatus", {
@@ -1053,7 +1077,7 @@ export function mountControlCenter() {
         scanResult.textContent = t("safety.scanning");
         void (async () => {
           try {
-            const response = await fetch("/api/safety/command-scan", {
+            const response = await fetch(fastAppPath("/api/safety/command-scan"), {
               method: "POST",
               headers: { "content-type": "application/json" },
               body: JSON.stringify({ command: command.value })
@@ -1109,7 +1133,7 @@ export function mountControlCenter() {
     try {
       const [authError, response] = await Promise.all([
         checkTrustedDeviceStatus(),
-        fetch("/api/safety/permissions", { cache: "no-store" })
+        fetch(fastAppPath("/api/safety/permissions"), { cache: "no-store" })
       ]);
       if (revision !== safetyRevision) return;
       if (authError && showSectionGate(safetySection, authError)) return;
@@ -1134,7 +1158,7 @@ export function mountControlCenter() {
           revoke.disabled = true;
           void (async () => {
             try {
-              const response = await fetch(`/api/safety/permissions/${encodeURIComponent(rule.id)}`, {
+              const response = await fetch(fastAppPath(`/api/safety/permissions/${encodeURIComponent(rule.id)}`), {
                 method: "DELETE",
                 headers: { "x-pocket-operation-id": `permission-revoke-${uid()}` }
               });
@@ -1251,7 +1275,7 @@ export function mountControlCenter() {
       try {
         const [authError, response] = await Promise.all([
           trustCheck,
-          fetch(`/api/projects/${encodeURIComponent(projectId)}/index/status`, { cache: "no-store" })
+          fetch(fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/status`), { cache: "no-store" })
         ]);
         if (revision !== projectRevision || statusRevision !== indexStatusRevision || projectId !== currentProject()) return;
         if (authError && showSectionGate(indexSection, authError)) {
@@ -1309,7 +1333,7 @@ export function mountControlCenter() {
       try {
         const exclude = excludes.value.split(",").map(value => value.trim()).filter(Boolean);
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index/rebuild`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/rebuild`),
           {
             method: "POST",
             headers: {
@@ -1345,7 +1369,7 @@ export function mountControlCenter() {
       status.textContent = t("index.deletingStatus");
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index`),
           {
             method: "DELETE",
             headers: { "x-pocket-operation-id": `index-delete-${uid()}` }
@@ -1373,7 +1397,7 @@ export function mountControlCenter() {
       searchButton.disabled = true;
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/index/search?q=${encodeURIComponent(query.value)}`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/index/search?q=${encodeURIComponent(query.value)}`),
           { cache: "no-store" }
         );
         const payload = await jsonOrError<{
@@ -1415,7 +1439,7 @@ export function mountControlCenter() {
       showMap.disabled = true;
       try {
         const response = await fetch(
-          `/api/projects/${encodeURIComponent(projectId)}/map`,
+          fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/map`),
           { cache: "no-store" }
         );
         const payload = await jsonOrError<{

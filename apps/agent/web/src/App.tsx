@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useState, type ReactElement } from "react";
-import { api, UNAUTHORIZED_EVENT, type Status } from './lib/api';
+import { api, isHomeMounted, UNAUTHORIZED_EVENT, type Status } from './lib/api';
 import { DICTS, I18nContext, detectLang, type Lang, type TKey } from './lib/i18n';
 import { ChatView } from './views/ChatView';
 import { Login } from './views/Login';
@@ -133,7 +133,7 @@ export function App() {
             </ul>
           </nav>
           <div className="sidebar-foot">
-            <a className="home-link" href={status?.homeUrl ?? "http://127.0.0.1:5178/"} rel="noopener">← {t('app.home')}</a>
+            <a className="home-link" href={isHomeMounted() ? "/" : status?.homeUrl ?? "http://127.0.0.1:5178/"} rel="noopener">← {t('app.home')}</a>
             <div className={`engine-dot ${engineState}`} role="status">
               <span className="dot" aria-hidden="true" />
               {t(`status.${engineState}` as TKey)}

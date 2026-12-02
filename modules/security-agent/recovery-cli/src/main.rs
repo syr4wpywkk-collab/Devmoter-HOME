@@ -19,24 +19,28 @@ const WORDLIST: &str = include_str!("../assets/eff_large_wordlist.txt");
 
 const GUIDE: &str = "DevMoter recovery guide (works offline, without HOME/FAST/BASE)
 
-  1. Check local state:            devmoter-recovery doctor
-  2. Make a new password locally:  devmoter-recovery password [--length N]
-  3. Prove recovery authority:     keep your offline recovery key at hand;
+  1. Check local state:            devmoter recovery doctor
+  2. Create the first recovery key: devmoter recovery key init
+     (write the shown passphrase down; it is shown only once)
+  3. Make a new password locally:  devmoter recovery password [--length N]
+  4. Prove recovery authority:     keep your offline recovery key at hand;
                                    privileged commands prompt for it.
-  4. Back up DevMoter data:        devmoter-recovery backup create --repo PATH
+  5. Back up DevMoter data:        devmoter recovery backup create --repo PATH
                                      [--source DIR]... [--sqlite DB]... [--postgres DBNAME]...
-     Back up on a schedule:        devmoter-recovery backup schedule --repo PATH --every hourly|daily|weekly
-     Compare two snapshots:        devmoter-recovery backup diff --repo PATH --from ID --to ID
-     Preview retention:            devmoter-recovery backup forget --repo PATH [--keep-daily N ...] [--apply]
-     Verify backups:               devmoter-recovery backup verify --repo PATH
-     Prove a restore works:        devmoter-recovery restore test --repo PATH [--snapshot ID]
-  5. Locked out of sign-in (lost password or authenticator):
-                                   devmoter-recovery account reset --user NAME [--clear-mfa] [--generate]
-  6. Preview a restore:            devmoter-recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR
-                                   devmoter-recovery restore --repo PATH --snapshot ID --target DIR --dry-run
+     Back up on a schedule:        devmoter recovery backup schedule --repo PATH --every hourly|daily|weekly
+     Compare two snapshots:        devmoter recovery backup diff --repo PATH --from ID --to ID
+     Preview retention:            devmoter recovery backup forget --repo PATH [--keep-daily N ...] [--apply]
+     Verify backups:               devmoter recovery backup verify --repo PATH
+     Prove a restore works:        devmoter recovery restore test --repo PATH [--snapshot ID]
+  6. Locked out of sign-in (lost password or authenticator):
+                                   devmoter recovery account reset --user NAME [--clear-mfa] [--generate]
+  7. Preview a restore:            devmoter recovery restore preview --repo PATH --snapshot ID --path LIVE_DIR
+                                   devmoter recovery restore --repo PATH --snapshot ID --target DIR --dry-run
 
 Privileged recovery (key rotation, account reset, backup, retention, restore) needs the recovery key.
 Nothing here deletes data unless you pass --apply to `backup forget`; restores go to a new directory.
+
+In a source checkout without the `devmoter` command, replace `devmoter recovery` with `devmoter-recovery`.
 ";
 
 fn state_dir() -> PathBuf {
@@ -131,7 +135,7 @@ impl Ctx {
     /// then locks and loads the store. Keep the lock until the store is saved.
     fn require_recovery_auth(&self, op: &str) -> Result<(RecoveryKeyStore, String, std::fs::File), String> {
         if self.load_keys()?.active() == 0 {
-            return Err("no recovery key is set up; run `devmoter-recovery key init`".into());
+            return Err("no recovery key is set up; run `devmoter recovery key init`".into());
         }
         let input = read_key_input()?;
         let lock = self.lock()?;
@@ -196,10 +200,10 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
         let tested = r.last_tested_at.map(|t| format!("last tested {t}")).unwrap_or_else(|| "never tested".into());
         let mut due = String::new();
         if r.rotation_due(now) {
-            due.push_str(", ROTATE (older than a year): devmoter-recovery key rotate");
+            due.push_str(", ROTATE (older than a year): devmoter recovery key rotate");
         }
         if r.test_due(now) {
-            due.push_str(", TEST due: devmoter-recovery key test");
+            due.push_str(", TEST due: devmoter recovery key test");
         }
         println!("  {} (issued {}, {tested}{due})", r.id, r.created_at);
     }
@@ -253,6 +257,34 @@ fn doctor(ctx: &Ctx) -> Result<(), String> {
         }
         Some(b) => println!("last backup: FAILED at {} ({})", b["at"], b["error"].as_str().unwrap_or("?")),
         None => println!("last backup: never"),
+    }
+    let backup_record = read_json(&ctx.dir.join("backup-status.json"));
+    let protection = backup_record
+        .as_ref()
+        .and_then(|b| b.get("protection").cloned())
+        .or_else(|| schedule.as_ref().and_then(|s| s.get("protection").cloned()));
+    if let Some(p) = protection {
+        let sources = p["sources"].as_array().into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>();
+        let bytes = p["bytes"].as_u64().map(format_bytes).unwrap_or_else(|| "unknown".into());
+        let files = p["files"].as_u64().map(|n| n.to_string()).unwrap_or_else(|| "unknown".into());
+        let estimate = if p["complete"].as_bool() == Some(false) {
+            " (incomplete estimate)"
+        } else {
+            ""
+        };
+        println!(
+            "backup protection: {} ({} database dump(s)); {} in {} files{estimate}",
+            if sources.is_empty() {
+                "no local sources recorded".into()
+            } else {
+                sources.join(", ")
+            },
+            p["databases"].as_u64().unwrap_or(0),
+            bytes,
+            files
+        );
+    } else {
+        println!("backup protection: not configured yet");
     }
     let rustic = Command::new("rustic").arg("--version").output().ok().filter(|o| o.status.success());
     match rustic {
@@ -355,6 +387,110 @@ fn count_files(p: &Path) -> usize {
     }
 }
 
+#[derive(Debug, Default, Clone, Copy)]
+struct Measure {
+    files: u64,
+    bytes: u64,
+    complete: bool,
+}
+
+const MEASURE_FILE_CAP: u64 = 200_000;
+
+/// Metadata-only size of the protected trees. Symlinks are counted as entries
+/// but never followed, so a link cannot make measurement recurse or leave the tree.
+fn measure_one(p: &Path, m: &mut Measure) {
+    if !m.complete || m.files >= MEASURE_FILE_CAP {
+        m.complete = false;
+        return;
+    }
+    let meta = match std::fs::symlink_metadata(p) {
+        Ok(x) => x,
+        Err(_) => {
+            m.complete = false;
+            return;
+        }
+    };
+    if meta.file_type().is_symlink() {
+        m.files += 1;
+        return;
+    }
+    if meta.is_file() {
+        m.files += 1;
+        m.bytes = m.bytes.saturating_add(meta.len());
+        return;
+    }
+    if !meta.is_dir() {
+        m.complete = false;
+        return;
+    }
+    let entries = match std::fs::read_dir(p) {
+        Ok(e) => e,
+        Err(_) => {
+            m.complete = false;
+            return;
+        }
+    };
+    for entry in entries {
+        match entry {
+            Ok(e) => measure_one(&e.path(), m),
+            Err(_) => m.complete = false,
+        }
+    }
+}
+
+fn measure_paths(paths: &[String]) -> Measure {
+    let mut m = Measure {
+        files: 0,
+        bytes: 0,
+        complete: true,
+    };
+    for p in paths {
+        measure_one(Path::new(p), &mut m);
+    }
+    m
+}
+
+/// Drops exact duplicates and sources already contained in an earlier source,
+/// so the default `~/.devmoter` and `~/.devmoter/security` pair is not counted twice.
+fn dedup_nested(paths: Vec<String>) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for p in paths {
+        let path = Path::new(&p);
+        if out.iter().any(|existing| path.starts_with(Path::new(existing))) {
+            continue;
+        }
+        out.retain(|existing| !Path::new(existing).starts_with(path));
+        out.push(p);
+    }
+    out
+}
+
+fn protection_json(paths: &[String], databases: usize, measured_at: u64) -> serde_json::Value {
+    let m = measure_paths(paths);
+    serde_json::json!({
+        "sources": paths,
+        "databases": databases,
+        "files": m.files,
+        "bytes": m.bytes,
+        "complete": m.complete,
+        "measured_at": measured_at,
+    })
+}
+
+fn format_bytes(n: u64) -> String {
+    const UNIT: u64 = 1024;
+    if n < UNIT {
+        return format!("{n} B");
+    }
+    for (unit, power) in [("GiB", 3), ("MiB", 2), ("KiB", 1)] {
+        let scale = UNIT.pow(power);
+        if n >= scale {
+            return format!("{:.1} {unit}", n as f64 / scale as f64);
+        }
+    }
+    format!("{n} B")
+}
+
 fn read_json(p: &Path) -> Option<serde_json::Value> {
     std::fs::read(p).ok().and_then(|b| serde_json::from_slice(&b).ok())
 }
@@ -452,15 +588,16 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
             .map(|s| std::path::absolute(s).map(|p| p.to_string_lossy().into_owned()).unwrap_or_else(|_| s.clone()))
             .collect()
     };
-    paths.dedup();
+    paths = dedup_nested(paths);
     // A fixed path keeps every snapshot's path set the same, so retention groups them together.
     let stage = ctx.dir.join("staging").join("databases");
+    let stage_s = stage.to_string_lossy().into_owned();
     let _lock = backup_lock(&ctx.dir)?;
     let _ = std::fs::remove_dir_all(&stage);
     let outcome = (|| {
         if !sqlite.is_empty() || !postgres.is_empty() {
             stage_databases(&stage, sqlite, postgres)?;
-            paths.push(stage.to_string_lossy().into_owned());
+            paths.push(stage_s.clone());
         }
         if paths.is_empty() {
             return Err("nothing to back up: no DevMoter data dir and no --source".to_string());
@@ -471,12 +608,17 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
             .filter_map(|d| std::fs::canonicalize(d).ok())
             .flat_map(|d| ["", "-wal", "-shm", "-journal"].map(|s| format!("!{}{s}", glob_literal(&d.to_string_lossy()))))
             .collect();
+        // The staging tree is included once as its own consistent-dump source;
+        // never again through a broader data-directory source.
+        let stage_exclude = format!("!{}", glob_literal(&stage_s));
         let mut a = vec![
             "backup",
             "--tag",
             "devmoter",
             "--glob",
             "!restore-tests",
+            "--glob",
+            stage_exclude.as_str(),
             "--glob",
             "!*.lock",
             "--glob",
@@ -491,6 +633,10 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
         a.extend(paths.iter().map(String::as_str));
         rustic(&a, repo)
     })();
+    let mut protection = protection_json(&dedup_nested(paths.clone()), sqlite.len() + postgres.len(), at);
+    // Staging contributes database-dump bytes, but it is an implementation detail,
+    // not a protected target the user chose.
+    protection["sources"] = serde_json::json!(paths.iter().filter(|p| p.as_str() != stage_s.as_str()).collect::<Vec<_>>());
     // The staged dumps are our own copies; the originals are untouched.
     let _ = std::fs::remove_dir_all(&stage);
     let record = serde_json::json!({
@@ -498,6 +644,7 @@ fn backup_create(ctx: &Ctx, repo: &str, sources: &[String], sqlite: &[String], p
         "repo": repo,
         "sources": paths,
         "databases": sqlite.len() + postgres.len(),
+        "protection": protection,
         "scheduled": scheduled,
         "error": outcome.as_ref().err(),
     });
@@ -553,7 +700,15 @@ fn backup_schedule(ctx: &Ctx, args: &[String]) -> Result<(), String> {
     let every = flag(args, "--every").ok_or("--every hourly|daily|weekly required")?;
     interval_ms(&every).ok_or("--every must be hourly, daily or weekly")?;
     let password_file = flag(args, "--password-file").map(abs);
-    let sources: Vec<String> = flags(args, "--source").into_iter().map(abs).collect();
+    let mut sources: Vec<String> = flags(args, "--source").into_iter().map(abs).collect();
+    if sources.is_empty() {
+        sources = [data_dir(), security_dir()]
+            .into_iter()
+            .filter(|p| p.is_dir())
+            .map(|p| p.to_string_lossy().into_owned())
+            .collect();
+    }
+    sources = dedup_nested(sources);
     let sqlite: Vec<String> = flags(args, "--sqlite").into_iter().map(abs).collect();
     let line_safe = |v: &str| !v.contains(['\n', '\r', '"', '\\', '%']);
     let mut all = vec![repo.clone()];
@@ -564,13 +719,16 @@ fn backup_schedule(ctx: &Ctx, args: &[String]) -> Result<(), String> {
         return Err("paths for a schedule cannot contain newlines, quotes, backslashes or %".into());
     }
     let _auth = ctx.require_recovery_auth("backup.schedule")?;
+    let created_at = now_ms();
+    let protection = protection_json(&sources, sqlite.len() + flags(args, "--postgres").len(), created_at);
     let plan = serde_json::json!({
         "repo": repo,
         "every": every,
         "sources": sources,
         "sqlite": sqlite,
         "postgres": flags(args, "--postgres"),
-        "created_at": now_ms(),
+        "protection": protection,
+        "created_at": created_at,
     });
     write_private(&ctx.dir.join("schedule.json"), &plan)?;
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -701,7 +859,7 @@ fn run(args: Vec<String>) -> Result<(), String> {
             let _lock = ctx.lock()?;
             let mut store = ctx.load_keys()?;
             if store.active() > 0 {
-                return Err("a recovery key already exists; use `key rotate`".into());
+                return Err("a recovery key already exists; use `key add` for a spare or `key rotate` to replace one".into());
             }
             let (id, key) = store.issue(now_ms())?;
             show_key(

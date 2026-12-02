@@ -1,4 +1,4 @@
-import { readFileSync } from "node:fs";
+import { readdirSync, readFileSync, readlinkSync } from "node:fs";
 
 // The socket inode of the process listening on a loopback preview port.
 // A preview stopped and replaced by another process on the same port gets a
@@ -52,9 +52,71 @@ function findListener(host, port, { readFile = path => readFileSync(path, "utf8"
       try { tables[candidate.file] = parseListeningSockets(readFile(procRoot + "/net/" + candidate.file)); } catch { tables[candidate.file] = []; }
     }
     const match = tables[candidate.file].find(entry => entry.port === wanted && entry.address === candidate.address && entry.inode !== "0");
-    if (match) return { identity: "socket:" + match.inode, connect: candidate.connect };
+    if (match) return { identity: "socket:" + match.inode, inode: match.inode, connect: candidate.connect };
   }
   return null;
+}
+
+/**
+ * Resolve the PID and `/proc/<pid>/cmdline` of the process owning a listening
+ * socket inode by scanning `/proc/<pid>/fd/*` for `socket:[<inode>]`.
+ */
+export function findListenerProcess(
+  inode,
+  {
+    procRoot = "/proc",
+    readdir = path => readdirSync(path),
+    readlink = path => readlinkSync(path),
+    readFile = path => readFileSync(path, "utf8")
+  } = {}
+) {
+  if (!inode || inode === "0") return null;
+  const target = `socket:[${inode}]`;
+  let pids;
+  try { pids = readdir(procRoot); } catch { return null; }
+  for (const name of pids) {
+    if (!/^\d+$/.test(name)) continue;
+    let fds;
+    try { fds = readdir(`${procRoot}/${name}/fd`); } catch { continue; }
+    for (const fd of fds) {
+      let link = "";
+      try { link = readlink(`${procRoot}/${name}/fd/${fd}`); } catch { continue; }
+      if (link !== target) continue;
+      let cmdline = "";
+      try { cmdline = readFile(`${procRoot}/${name}/cmdline`).replace(/\0+$/, "").replace(/\0/g, " "); } catch { /* Process may have exited. */ }
+      return { pid: Number(name), cmdline };
+    }
+  }
+  return null;
+}
+
+/** Return socket identity, connect host, PID, and cmdline for a listening port. */
+export function readListenerDetails(host, port, options = {}) {
+  const found = findListener(host, port, options);
+  if (!found) return null;
+  const proc = findListenerProcess(found.inode, options);
+  return {
+    identity: found.identity,
+    inode: found.inode,
+    connect: found.connect,
+    pid: proc?.pid ?? null,
+    cmdline: proc?.cmdline ?? null
+  };
+}
+
+/**
+ * Verify that the current listener on `(host, port)` still matches `expected`
+ * (socket identity, and when recorded, PID and cmdline).
+ */
+export function verifyListenerIdentity(host, port, expected, options = {}) {
+  if (!expected) return false;
+  const details = readListenerDetails(host, port, options);
+  if (!details) return false;
+  if (typeof expected === "string") return details.identity === expected;
+  if (expected.identity && details.identity !== expected.identity) return false;
+  if (expected.pid != null && details.pid !== expected.pid) return false;
+  if (expected.cmdline != null && details.cmdline !== expected.cmdline) return false;
+  return true;
 }
 
 export function readListenerIdentity(host, port, options) {

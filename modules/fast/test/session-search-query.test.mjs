@@ -37,3 +37,17 @@ test("filters match backend, status and project name or path", () => {
   assert.equal(matchesSessionFilters(session, parseSessionQuery("state:done")), false);
   assert.equal(matchesSessionFilters({ backend: "opencode", status: "idle", project: "" }, parseSessionQuery("project:x")), false);
 });
+
+test("round-trips Japanese, spaced, quoted, and incomplete project tokens", () => {
+  const projects = ["日本語プロジェクト", "日本語 プロジェクト", 'My "App"', "My App"];
+  for (const name of projects) {
+    const suggestions = suggestSessionTokens(`project:${name.slice(0, 2)}`, { projects });
+    const match = suggestions.find(s => s.label === `project:${name}`);
+    assert.ok(match, `expected suggestion for ${name}`);
+    const parsed = parseSessionQuery(match.value);
+    assert.equal(parsed.project, name);
+    assert.equal(matchesSessionFilters({ backend: "codex", status: "running", project: `/work/${name}` }, parsed), true);
+  }
+  const incomplete = suggestSessionTokens('project:"My', { projects });
+  assert.ok(incomplete.some(s => s.value === 'project:"My App" '));
+});

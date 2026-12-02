@@ -20,9 +20,9 @@ export const DEEPSEEK_UI_ENABLED = false;
 /**
  * Devin is temporarily hidden from the backend selector by owner decision
  * (2026-11-22). Its ACP bridge, session code, and chat UI remain intact.
- * Set DEVIN_UI_ENABLED to true to restore its navigation and picker option.
+ * Restored on 2026-12-01 by owner decision. Keep the gate for a future rollback.
  */
-export const DEVIN_UI_ENABLED = false;
+export const DEVIN_UI_ENABLED = true;
 
 export const DEFAULT_VISIBLE_BACKEND = "opencode";
 
@@ -55,6 +55,11 @@ export function isHiddenDeepseekTarget(value) {
 
 export function isHiddenDevinTarget(value) {
   return !DEVIN_UI_ENABLED && value === "devin";
+}
+
+export function shouldPreserveHiddenBackendPreference(storedBackend, resolvedBackend) {
+  return resolvedBackend === DEFAULT_VISIBLE_BACKEND &&
+    (isHiddenQwenTarget(storedBackend) || isHiddenDeepseekTarget(storedBackend) || isHiddenDevinTarget(storedBackend));
 }
 
 export function normalizeVisibleSurface(value, fallback = "home") {

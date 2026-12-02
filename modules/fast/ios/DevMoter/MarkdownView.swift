@@ -23,6 +23,7 @@ struct MarkdownView: View, Equatable {
         case .heading(let level):
             Text(inline(block.text))
                 .font(level == 1 ? .title2.bold() : level == 2 ? .title3.bold() : .headline)
+                .accessibilityAddTraits(.isHeader)
                 .padding(.top, level <= 2 ? 4 : 0)
         case .paragraph:
             Text(inline(block.text)).textSelection(.enabled)
@@ -53,6 +54,8 @@ struct MarkdownView: View, Equatable {
                     Button("コピー", systemImage: "doc.on.doc") { UIPasteboard.general.string = block.text; Haptics.tap() }
                         .labelStyle(.iconOnly)
                         .font(.caption)
+                        .frame(minWidth: 44, minHeight: 44)
+                        .accessibilityLabel("コードをコピー")
                 }
                 .padding(.horizontal, 12)
                 .padding(.top, 8)

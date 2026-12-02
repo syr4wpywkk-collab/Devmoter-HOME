@@ -322,12 +322,32 @@ test("every console.error and console.warn call in server.mjs routes dynamic err
   }
 });
 
+test("startup output redacts credentials embedded in configured paths and upstream URLs", async () => {
+  const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
+  for (const pattern of [
+    /OpenCode upstream: \$\{redactLog\(OPENCODE_URL\)\}/,
+    /OpenCode directory: \$\{redactLog\(OPENCODE_DIRECTORY\)\}/,
+    /Codex binary: \$\{redactLog\(process\.env\.CODEX_BIN \|\| "codex"\)\}/,
+    /Codex cwd: \$\{redactLog\(process\.env\.CODEX_CWD \|\| process\.cwd\(\)\)\}/,
+    /Devin binary: \$\{redactLog\(process\.env\.DEVIN_BIN \|\| "devin"\)\}/
+  ]) {
+    assert.match(source, pattern);
+  }
+
+  const password = "upstream-url-password-123";
+  const redacted = redactLogText(`http://devmoter:${password}@127.0.0.1:4096`);
+  assert.equal(redacted.includes(password), false);
+  assert.match(redacted, /\[REDACTED\]@127\.0\.0\.1:4096/);
+});
+
 test("multi-API provider test and chat mask plaintext apiKey values in errors and responses", async t => {
   const home = await mkdtemp(join(tmpdir(), "devmoter-multiapi-redact-"));
   const projectPath = join(home, "workspace");
   await mkdir(projectPath);
 
   const plainKey = "plaintext-provider-api-key-must-be-masked-999";
+  const openAiKey = "sk-proj-abcdefghijklmnopqrstuvwxyz123456";
+  const githubToken = "ghp_abcdefghijklmnopqrstuvwxyz012345";
   let upstreamMode = "error";
 
   const upstream = http.createServer(async (req, res) => {
@@ -335,7 +355,7 @@ test("multi-API provider test and chat mask plaintext apiKey values in errors an
     res.setHeader("content-type", "application/json");
     if (req.url === "/v1/models") {
       if (upstreamMode === "error") {
-        res.writeHead(401).end(JSON.stringify({ error: { message: `Invalid API key: ${plainKey}` } }));
+        res.writeHead(401).end(JSON.stringify({ error: { message: `Invalid API key: ${plainKey}; authorization: Bearer ${openAiKey}; oauth ${githubToken}\nupstream stack frame must stay server-side` } }));
         return;
       }
       res.end(JSON.stringify({ data: [{ id: `model-with-${plainKey}` }] }));
@@ -409,7 +429,11 @@ test("multi-API provider test and chat mask plaintext apiKey values in errors an
   });
   assert.equal(testErr.status, 401);
   assert.equal(JSON.stringify(testErr.payload).includes(plainKey), false);
+  assert.equal(JSON.stringify(testErr.payload).includes(openAiKey), false, "provider-shaped API key leaked in an API error response");
+  assert.equal(JSON.stringify(testErr.payload).includes(githubToken), false, "GitHub-shaped token leaked in an API error response");
+  assert.equal(JSON.stringify(testErr.payload).includes("upstream stack frame"), false, "multiline upstream details leaked in an API error response");
   assert.match(testErr.payload.error, /\[REDACTED\]/);
+  assert.equal(testErr.payload.error.includes("\n"), false);
 
   // /api/llm/test success masks echoed plaintext apiKey in model names.
   upstreamMode = "ok";

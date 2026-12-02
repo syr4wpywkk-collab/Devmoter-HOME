@@ -14,8 +14,17 @@ const NOW = "2026-01-01T00:00:00.000Z";
 function fixtureRoot(): string {
   const root = mkdtempSync(path.join(tmpdir(), "integration-qa-static-"));
   mkdirSync(path.join(root, "modules/fast"), { recursive: true });
-  mkdirSync(path.join(root, "modules"), { recursive: true });
+  mkdirSync(path.join(root, "modules/wrapper/docs"), { recursive: true });
   writeFileSync(path.join(root, "modules/fast/package.json"), JSON.stringify({ version: "0.2.0" }));
+  writeFileSync(path.join(root, "modules/wrapper/PROVENANCE.json"), JSON.stringify({
+    schemaVersion: 1,
+    module: "wrapper",
+    origin: "first-party-in-tree",
+    repository: "https://github.com/syr4wpywkk-collab/Devmoter-HOME.git",
+    path: "modules/wrapper",
+    upstreamSnapshot: null
+  }));
+  writeFileSync(path.join(root, "modules/wrapper/docs/OSS_LICENSES.md"), "# test fixture\n");
   writeFileSync(path.join(root, "modules/SOURCES.tsv"), [
     "module\trepository\tref\tcommit",
     "fast\thttps://example.invalid/fast\tmain\t0123456789abcdef0123456789abcdef01234567",
@@ -73,6 +82,23 @@ test("static audit validates an adopted module manifest without inventing integr
   assert.equal(report.counts.blocker, 0, JSON.stringify(report.issues, null, 2));
   assert.ok(report.counts.warning > 0, "missing adoption by the other modules remains explicitly visible");
   assert.ok(report.issues.some((issue) => issue.code === "manifest-missing" && issue.severity === "warning"));
+});
+
+test("architecture audit distinguishes a prepared integration CI template from an active workflow", async () => {
+  const root = fixtureRoot();
+  const workflow = "matrix:\n  os: [ubuntu-24.04, ubuntu-24.04-arm]\nsteps:\n  - run: npm run check\n";
+  mkdirSync(path.join(root, "docs/qa"), { recursive: true });
+  writeFileSync(path.join(root, "docs/qa/integration-ci-workflow.yml"), workflow);
+  const prepared = await auditIntegrationRepository({ root });
+  assert.equal(prepared.architecture.integrationCiTemplateConfigured, true);
+  assert.equal(prepared.architecture.integrationCiActive, false);
+  assert.ok(prepared.issues.some((item) => item.code === "arm64-integration-ci-inactive"));
+
+  mkdirSync(path.join(root, ".github/workflows"), { recursive: true });
+  writeFileSync(path.join(root, ".github/workflows/integration-qa.yml"), workflow);
+  const active = await auditIntegrationRepository({ root });
+  assert.equal(active.architecture.integrationCiActive, true);
+  assert.equal(active.issues.some((item) => item.code === "arm64-integration-ci-inactive"), false);
 });
 
 test("static audit rejects endpoints advertised for unimplemented capabilities", async () => {

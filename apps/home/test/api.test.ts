@@ -10,7 +10,7 @@ import { createHomeApi } from "../server/api.ts";
 import { createStaticHandler } from "../server/static.ts";
 
 const root = mkdtempSync(path.join(tmpdir(), "home-api-"));
-for (const dir of ["fast", "base", "office", "math-engine", "security-agent"]) mkdirSync(path.join(root, "modules", dir), { recursive: true });
+for (const dir of ["fast", "base", "office", "math-engine", "security-agent", "wrapper"]) mkdirSync(path.join(root, "modules", dir), { recursive: true });
 const dist = path.join(root, "dist");
 mkdirSync(path.join(dist, "assets"), { recursive: true });
 writeFileSync(path.join(dist, "index.html"), "<!doctype html>home");
@@ -60,7 +60,8 @@ test("overview reports honest states and no secrets", async () => {
     base: "unavailable",
     office: "unavailable",
     "math-engine": "unavailable",
-    "security-agent": "unavailable"
+    "security-agent": "unavailable",
+    wrapper: "unavailable"
   });
   assert.equal(overview.security.agent, "not-connected");
   assert.equal(overview.security.assessment, "unknown");
@@ -90,4 +91,12 @@ test("static files: CSP, recovery route and no traversal", async () => {
   assert.equal((await call("GET", "/../secret.txt")).status, 404);
   assert.equal((await call("GET", "/%2e%2e/secret.txt")).status, 404);
   assert.equal((await call("GET", "/server.mjs")).status, 404);
+});
+
+test("FAST workspace is not exposed in auth-off mode or via arbitrary operations", async () => {
+  const route = "/api/home/v1/workspaces/fast/sessions";
+  assert.equal((await call("GET", route)).status, 401);
+  assert.equal((await call("POST", route)).status, 405);
+  assert.equal((await call("GET", route, "attacker.example")).status, 421);
+  assert.equal((await call("GET", "/api/home/v1/workspaces/fast/exec")).status, 404);
 });

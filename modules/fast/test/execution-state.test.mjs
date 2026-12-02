@@ -26,6 +26,11 @@ test("Codex turn statuses map to canonical execution states", () => {
   assert.equal(codexTurnStatusToExecutionState("completed"), "completed");
   assert.equal(codexTurnStatusToExecutionState("failed"), "failed");
   assert.equal(codexTurnStatusToExecutionState("interrupted"), "interrupted");
+  assert.equal(codexTurnStatusToExecutionState("unknown_status"), "idle");
+  assert.equal(codexTurnStatusToExecutionState(undefined), "idle");
+  assert.equal(codexTurnStatusToExecutionState(null), "idle");
+  assert.equal(codexTurnStatusToExecutionState(""), "idle");
+  assert.notEqual(codexTurnStatusToExecutionState("unexpected"), "completed");
 });
 
 test("Codex thread status detects approval/input waits and errors", () => {

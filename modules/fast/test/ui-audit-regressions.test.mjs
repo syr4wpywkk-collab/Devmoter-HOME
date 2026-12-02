@@ -104,3 +104,22 @@ test("Devin mobile history button and global Tools trigger have separate space",
   assert.match(css, /body\.devin-mode:has\(\.dv-sheet:not\(\[hidden\]\)\) \.dm-shell-menu-trigger/);
   assert.match(css, /body\.devin-mode:has\(\.dv-permission-overlay:not\(\[hidden\]\)\) \.dm-shell-menu-trigger/);
 });
+
+test("all chat surfaces track the visual viewport when the software keyboard opens", async () => {
+  const files = [
+    "../src/styles/base.css",
+    "../src/styles/workspace.css",
+    "../src/api-chat-surface.css",
+    "../src/qwen-chat.css",
+    "../src/devin-chat.css"
+  ];
+  for (const file of files) {
+    const css = await readFile(new URL(file, import.meta.url), "utf8");
+    assert.match(css, /inset: var\(--dm-viewport-offset-top, 0px\) 0 0 0;/, file);
+    assert.match(css, /height: var\(--dm-viewport-height, 100dvh\);/, file);
+  }
+
+  const unified = await readFile(new URL("../src/unified-workspace-nav.css", import.meta.url), "utf8");
+  assert.match(unified, /:is\(\.cx-app, \.ocx-app, \.api-app, \.ix-app, \.qx-app, \.dv-app\)/);
+  assert.match(unified, /\.dv-app \.dv-topbar/);
+});
