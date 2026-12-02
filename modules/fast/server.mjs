@@ -4725,7 +4725,8 @@ const server = http.createServer(async (req, res) => {
           json(res, 400, { error: "実行IDが不正です" });
           return;
         }
-        json(res, 200, { cancelled: qwenRuns.cancel(runId) });
+        const cancellation = await qwenRuns.cancelAndWait(runId);
+        json(res, 200, cancellation);
       } catch {
         json(res, 400, { error: "停止できませんでした" });
       }

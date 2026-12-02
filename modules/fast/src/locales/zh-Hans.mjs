@@ -2057,6 +2057,7 @@ export const zhHans = {
   "qwen.chat.otherChatReplying": "另一个对话正在回复",
   "qwen.chat.runningTool": "正在运行工具：{tool}",
   "qwen.chat.replying": "正在回复",
+  "qwen.chat.stopping": "正在停止",
   "qwen.chat.statusWithSeconds": "{what} · {seconds}秒",
   "qwen.chat.searchHistory": "搜索聊天",
   "qwen.chat.noHistoryMatches": "没有与“{query}”匹配的聊天。",
