@@ -1,3 +1,4 @@
+import { attachSocketScope, verifySocketScope } from "./home-lifetime.mjs";
 import { randomBytes } from "node:crypto";
 import { WebSocketServer } from "ws";
 import { expectedRequestOrigin, parseTrustedProxies } from "./auth.mjs";
@@ -23,7 +24,7 @@ export function createBrowserSocketTickets({ now = Date.now, ttlMs = BROWSER_TIC
     const current = now();
     for (const [ticket, grant] of tickets) if (grant.expiresAt <= current) tickets.delete(ticket);
   }
-  function issue({ sessionId, deviceId, origin, generation }) {
+  function issue({ sessionId, deviceId, origin, generation, homeScope }) {
     prune();
     for (const [ticket, grant] of tickets) {
       if (grant.sessionId === sessionId && grant.deviceId === deviceId) tickets.delete(ticket);
@@ -32,7 +33,7 @@ export function createBrowserSocketTickets({ now = Date.now, ttlMs = BROWSER_TIC
       throw Object.assign(new Error("Too many pending browser connections"), { statusCode: 429, code: "ticket_limit" });
     }
     const ticket = randomBytes(32).toString("hex");
-    tickets.set(ticket, { sessionId, deviceId, origin, generation, expiresAt: now() + ttlMs });
+    tickets.set(ticket, { sessionId, deviceId, origin, generation, expiresAt: now() + ttlMs, ...(homeScope ? { homeScope } : {}) });
     return { ticket, expiresInMs: ttlMs };
   }
   function consume(ticket, { sessionId, origin }) {
@@ -242,7 +243,7 @@ export function installBrowserWebSocketEndpoint(
     pendingUpgrades.set(socket, cancel);
     void Promise.resolve().then(() => {
       if (cancelled || closed || socket.destroyed) return false;
-      return isDeviceActive(grant.deviceId);
+      return Promise.all([isDeviceActive(grant.deviceId), verifySocketScope(grant.homeScope)]).then(values => values.every(Boolean));
     }).then(active => {
       if (cancelled || closed || socket.destroyed) return;
       if (!active) { cancel(403, "Forbidden"); return; }
@@ -254,7 +255,7 @@ export function installBrowserWebSocketEndpoint(
       socket.off("close", onClose);
       try {
         webSockets.handleUpgrade(req, socket, head, webSocket => {
-          bindBrowserViewer(webSocket, manager, grant, { audit });
+          if (attachSocketScope(grant.homeScope, webSocket)) bindBrowserViewer(webSocket, manager, grant, { audit });
         });
       } catch { socket.destroy(); }
     }).catch(() => cancel(403, "Forbidden")).finally(() => {

@@ -1,3 +1,4 @@
+import { HOME_SCOPE, scopedStart } from "./home-lifetime.mjs";
 import { remoteBrowserPolicy } from "./browser-session.mjs";
 import { MAX_MANUAL_TOKEN_TTL_MS, browserActionClass, capabilitiesForAccess } from "./browser-agent.mjs";
 
@@ -46,10 +47,12 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
       sendJson(res, 403, { error: "Trusted device required" });
       return true;
     }
+    const scope = req[HOME_SCOPE];
     const log = entry => audit?.record({ actor: "user", deviceId: device.id, ...entry });
     // A device revoked while its request body was arriving gets nothing done.
     const readPayload = async () => {
       const payload = await readJson(req);
+      if (scope) await scope.require();
       const again = await authenticateDevice(req);
       if (again?.id !== device.id) {
         throw Object.assign(new Error("Trusted device required"), { statusCode: 403, code: "device_revoked" });
@@ -68,6 +71,7 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
         return true;
       }
       if (!tokenId && req.method === "POST") {
+        if (scope) { sendJson(res, 403, { error: "Independent browser agent credentials require independent FAST authentication" }); return true; }
         const payload = await readPayload();
         const project = typeof resolveProject === "function"
           ? await Promise.resolve(resolveProject(String(payload.projectId || ""))).catch(() => null)
@@ -111,7 +115,10 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
 
     if (req.method === "POST" && path === "/api/browser/sessions") {
       const payload = await readPayload();
-      const result = await manager.start(payload.projectId, { viewport: payload.viewport, deviceId: device.id });
+      const result = await scopedStart(scope, "browser",
+        () => manager.start(payload.projectId, { viewport: payload.viewport, deviceId: device.id, ...(scope ? { replaceExisting: false, homeScope: scope } : {}) }),
+        result => manager.stop(result.session.id, "home_authorization_revoked", { deviceId: device.id }),
+        result => !manager.isHomeScoped(result.session.id, scope));
       log({ event: "start", projectId: result.session?.projectId, sessionId: result.session?.id, ok: true });
       sendJson(res, 201, result);
       return true;
@@ -123,6 +130,10 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
       return true;
     }
     const [, sessionId, sub] = match;
+    if (scope && req.method !== "GET" && !manager.isHomeScoped?.(sessionId, scope)) {
+      sendJson(res, 403, { error: "Browser execution belongs to a different authentication session" }); return true;
+    }
+    if (scope) await scope.require();
 
     if (!sub && req.method === "GET") {
       sendJson(res, 200, { session: manager.get(sessionId, { deviceId: device.id }) });
@@ -157,7 +168,7 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
         result = await manager.act(sessionId, payload.action, {
           holder: "user",
           generation: payload.generation,
-          deviceId: device.id
+          deviceId: device.id, ...(scope ? { signal: scope.signal, authorize: () => scope.check() } : {})
         });
       } catch (error) {
         log({ event: "action", sessionId, action, capability: browserActionClass(action.type), ok: false, code: error?.code || "action_failed" });
@@ -175,7 +186,7 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
         return true;
       }
       const session = manager.get(sessionId, { deviceId: device.id });
-      sendJson(res, 201, tickets.issue({ sessionId, deviceId: device.id, origin, generation: session.driver.generation }));
+      sendJson(res, 201, tickets.issue({ sessionId, deviceId: device.id, origin, generation: session.driver.generation, ...(scope ? { homeScope: scope } : {}) }));
       return true;
     }
     if (sub === "screenshot" && req.method === "GET") {
