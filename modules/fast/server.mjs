@@ -1,5 +1,5 @@
 import { isIP } from "node:net";
-import { createHomeSsoFlow } from "./server/home-sso.mjs";
+import { createHomeSsoFlow, isHomeSsoSession, watchHomeSsoResponse } from "./server/home-sso.mjs";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
 import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
@@ -185,8 +185,8 @@ const externalAuth = new ExternalAuth({
   publicOrigin: DEVMOTER_PUBLIC_ORIGIN,
   sessionTtlMs: AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
   pairedDeviceActive: id => systemFeatures.isDeviceActive(id),
-  verifySession: async session => session.assurance === "home-mfa" ? homeSso.verify(session.id) : Boolean(await securityAgentGate?.signIn.verify(session.id)),
-  endSession: async session => session.assurance === "home-mfa" ? homeSso.end(session.id) : securityAgentGate?.signIn.logout(session.id),
+  verifySession: async session => isHomeSsoSession(session) ? homeSso.verify(session.id) : Boolean(await securityAgentGate?.signIn.verify(session.id)),
+  endSession: async session => isHomeSsoSession(session) ? homeSso.end(session.id) : securityAgentGate?.signIn.logout(session.id),
   pairedDeviceMatches: async (id, req) => (await systemFeatures.authenticate(req, { optional: true }))?.id === id
 });
 const oidcAuth = new OidcAuth({
@@ -1677,7 +1677,7 @@ function basicOwner(req) {
   return req.basicAuthStatus === "ok";
 }
 async function stepUpRequired(req, session = null) {
-  if (!PASSKEY_REQUIRED || session?.assurance === "passkey") return false;
+  if (!PASSKEY_REQUIRED || ["passkey", "home-passkey"].includes(session?.assurance)) return false;
   return (await passkeys.load()).credentials.length > 0;
 }
 async function requireOwner(req, { requireSession = false } = {}) {
@@ -1913,7 +1913,7 @@ async function passkeyRoute(req, res, url) {
     }
     if (req.method === "POST" && url.pathname === "/api/auth/passkey/logout") {
       const current = await externalAuth.session(req);
-      if (current?.provider === "devmoter") await securityAgentGate?.signIn.logout(current.id);
+      if (current?.provider === "devmoter") await externalAuth.endSession(current);
       res.setHeader("set-cookie", [await externalAuth.logout(req), await passkeys.logout(req)]);
       json(res, 200, { ok: true });
       return true;
@@ -3796,6 +3796,13 @@ const server = http.createServer(async (req, res) => {
         json(res, 401, { error: "Passkey authentication required" });
         return;
       }
+    }
+
+    if (!basicAuthenticated && isHomeSsoSession(ownerSession)) {
+      // A protected native FAST response (including SSE/proxy streams) must not
+      // outlive the local session or its HOME parent. Existing close handlers
+      // abort supported upstream transports; this does not undo completed work.
+      watchHomeSsoResponse(res, async () => Boolean(await externalAuth.sessionById(ownerSession.ownerId, ownerSession.id, ownerSession.host)));
     }
 
     if (url.pathname.startsWith("/api/office/")) {

@@ -104,7 +104,7 @@ async function main(): Promise<void> {
   const defense = await defenseGateFromEnv(process.env);
   if (defense) logger.info('queries and commands are checked against DevMoter Security Agent countermeasures');
   const data = dataStore ? new DataService(dataStore) : undefined;
-  const server = createApiServer({ databases, logger, ...(auth ? { auth } : {}), ...(audit ? { audit } : {}), ...(defense ? { defense } : {}), ...(data ? { data } : {}) });
+  const server = createApiServer({ databases, logger, strictSecurity: process.env.DEVMOTER_BASE_REQUIRE_SECURITY_READS === "1", ...(auth ? { auth } : {}), ...(audit ? { audit } : {}), ...(defense ? { defense } : {}), ...(data ? { data } : {}) });
 
   const shutdown = (signal: string) => {
     logger.info('shutting down', { signal });

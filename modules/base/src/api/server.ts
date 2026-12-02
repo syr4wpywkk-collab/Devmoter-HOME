@@ -54,6 +54,8 @@ export interface ApiOptions {
    * readOnly can be undone from SQL) as mutations.
    */
   defense?: DefenseGate;
+  /** Strict deployment: protected API requests require a key and live Security Agent. */
+  strictSecurity?: boolean;
 }
 
 /** The principal Base presents to the Security Agent. */
@@ -213,7 +215,7 @@ export function createApiServer(options: ApiOptions): http.Server {
     if (pathname === '/v1/integration/readiness') {
       log.route = 'integration.readiness';
       allow('GET');
-      const readiness = await integrationReadinessReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined, ...(options.defense ? { defense: options.defense } : {}) });
+      const readiness = await integrationReadinessReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined, strictSecurity: options.strictSecurity ?? false, ...(options.defense ? { defense: options.defense } : {}) });
       if (!readiness.ready) reply.status = 503;
       return readiness.report;
     }
@@ -222,7 +224,15 @@ export function createApiServer(options: ApiOptions): http.Server {
       allow('GET');
       return integrationCapabilitiesReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined, ...(options.defense ? { defense: options.defense } : {}) });
     }
+    if (options.strictSecurity && (!options.auth || !options.defense)) throw new HttpError(503, "security_not_configured", "Strict BASE security requires an API key store and Security Agent");
     await authenticate(request, log);
+    if (options.strictSecurity) {
+      const decision = await options.defense!.check(DEFENSE_PRINCIPAL, "read");
+      if (!decision.allowed) {
+        log.defense = "denied";
+        throw new HttpError(403, "blocked_by_security_agent", "the DevMoter Security Agent denied protected BASE access");
+      }
+    }
     if (pathname === '/v1/health/engines') {
       log.route = 'health.engines';
       allow('GET');
