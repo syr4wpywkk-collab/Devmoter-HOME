@@ -2,7 +2,7 @@
 // shape for compatibility, but new or changed cross-module endpoints use the
 // object form validated here.
 
-import { isObject, isSafeText, issue, validateDetails, type ContractIssue, type SafeDetails } from "./common.ts";
+import { containsSecretLikeValue, isObject, isSafeText, issue, validateDetails, type ContractIssue, type SafeDetails } from "./common.ts";
 
 export const COMMON_MODULE_ERROR_CODES = [
   "invalid_request",
@@ -64,6 +64,7 @@ export function validateModuleError(value: unknown, path: string, issues: Contra
     issues.push(issue(`${path}.code`, "invalid_code", "must be lower snake_case, up to 80 characters"));
   }
   if (!isSafeText(value.message, 300)) issues.push(issue(`${path}.message`, "invalid_message", "safe text of 1-300 characters is required"));
+  else if (containsSecretLikeValue(value.message)) issues.push(issue(`${path}.message`, "secret_value", "public error messages must not contain secret-shaped material"));
   if (value.retryable !== undefined && typeof value.retryable !== "boolean") issues.push(issue(`${path}.retryable`, "invalid_type", "must be a boolean"));
   if (value.requestId !== undefined && (typeof value.requestId !== "string" || !/^[A-Za-z0-9._:-]{1,128}$/.test(value.requestId))) {
     issues.push(issue(`${path}.requestId`, "invalid_request_id", "must use only letters, digits, '.', '_', ':' and '-'"));

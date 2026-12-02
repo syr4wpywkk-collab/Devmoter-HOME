@@ -10,7 +10,8 @@ export const NAV_SECTIONS: readonly NavSection[] = [
   "security",
   "projects",
   "activity",
-  "settings"
+  "settings",
+  "help"
 ];
 
 export function parseRoute(hash: string): NavSection {
@@ -19,3 +20,42 @@ export function parseRoute(hash: string): NavSection {
 }
 
 export const routeHref = (section: NavSection) => `#/${section}`;
+
+// History state keeps internal screen switches on the same public URL.
+export const ROUTE_STATE_KEY = "devmoterHomeRoute";
+
+export function routeFromHistory(hash: string, state: unknown): NavSection {
+  if (hash) return parseRoute(hash);
+  const saved = state && typeof state === "object" ? (state as Record<string, unknown>)[ROUTE_STATE_KEY] : null;
+  return typeof saved === "string" && (NAV_SECTIONS as readonly string[]).includes(saved) ? saved as NavSection : "home";
+}
+
+export function routeFromLink(href: string): NavSection | null {
+  return NAV_SECTIONS.find(section => routeHref(section) === href) ?? null;
+}
+
+/** A loopback service URL is only useful from a loopback HOME browser.
+ * Remote clients must use HOME's native screens until the module UI is integrated. */
+export function localModuleLink(openUrl: string | null | undefined, homeHostname: string): string | null {
+  if (!openUrl || !isBrowserLoopback(homeHostname)) return null;
+  try {
+    const url = new URL(openUrl);
+    return (url.protocol === "http:" || url.protocol === "https:") &&
+      !url.username && !url.password && isBrowserLoopback(url.hostname) ? url.href : null;
+  } catch { return null; }
+}
+
+function isBrowserLoopback(host: string): boolean {
+  return host === "localhost" || host === "[::1]" || host === "::1" ||
+    /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host);
+}
+
+/** Only pre-existing, same-origin workspace mounts; never use a reported URL here. */
+export function moduleWorkspaceHref(id: string, nav: NavSection): string {
+  switch (id) {
+    case "fast": return "/apps/fast/";
+    case "devagent": return "/apps/agent/";
+    case "wrapper": return "/apps/wrapper/";
+    default: return routeHref(nav);
+  }
+}

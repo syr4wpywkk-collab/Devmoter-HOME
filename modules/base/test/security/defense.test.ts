@@ -64,6 +64,42 @@ test('an unusable agent denies mutations but not reads', async () => {
   }
 });
 
+test('ping verifies connectivity and service-token authorization without treating a deny answer as agent failure', async () => {
+  let status = 200;
+  let auth: string | undefined;
+  const { url, server } = await agent((request, response) => {
+    auth = request.headers.authorization;
+    response.writeHead(status);
+    response.end(JSON.stringify({ allowed: status === 200, reason: status === 200 ? 'ok' : 'denied' }));
+  });
+  try {
+    const gate = createDefenseGate({ url, token: TOKEN });
+    assert.deepEqual(await gate.ping(), { available: true, detail: 'authenticated service token accepted' });
+    assert.equal(auth, `Bearer ${TOKEN}`);
+    status = 403;
+    assert.deepEqual(await gate.ping(), { available: true, detail: 'authenticated; a countermeasure currently denies reads' });
+    status = 401;
+    assert.equal((await gate.ping()).available, false);
+  } finally {
+    server.close();
+  }
+});
+
+test('ping reports unreachable and malformed agents as unavailable', async () => {
+  const malformed = await agent((_request, response) => {
+    response.writeHead(200);
+    response.end('not json');
+  });
+  try {
+    assert.equal((await createDefenseGate({ url: 'http://127.0.0.1:1', token: TOKEN }).ping()).available, false);
+    assert.equal((await createDefenseGate({ url: malformed.url, token: TOKEN }).ping()).available, false);
+    assert.equal((await createDefenseGate({ url: malformed.url, token: '' }).ping()).detail, 'the service token is missing or unreadable');
+    assert.equal((await createDefenseGate({ url: 'http://example.com', token: TOKEN }).ping()).available, false);
+  } finally {
+    malformed.server.close();
+  }
+});
+
 test('the token can come from a file', async () => {
   const dir = await mkdtemp(path.join(os.tmpdir(), 'dmb-defense-'));
   let auth: string | undefined;

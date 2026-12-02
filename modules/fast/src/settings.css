@@ -21,7 +21,9 @@
 .devmoter-settings-modal {
   position: fixed;
   z-index: 1000;
-  inset: 0;
+  inset: var(--dm-viewport-offset-top, 0px) 0 auto 0;
+  height: var(--dm-viewport-height, 100%);
+  max-height: var(--dm-viewport-height, 100%);
   box-sizing: border-box;
   display: grid;
   /* One row the size of the modal's content box: the sheet sizes to its
@@ -263,6 +265,11 @@
 .devmoter-settings-row:disabled {
   cursor: default;
   opacity: .55;
+}
+
+.devmoter-settings-modal :is(button, a, input, select, textarea, summary):focus-visible {
+  outline: 2px solid var(--border-focus);
+  outline-offset: 2px;
 }
 
 .devmoter-settings-icon {

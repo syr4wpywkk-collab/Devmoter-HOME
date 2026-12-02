@@ -29,9 +29,11 @@ GitHub sign-in uses the OAuth Device Flow, so it needs only a public Client ID (
 
 ### Sign-in history in DevMoter Base
 
-DevMoter can keep a sign-in history in [DevMoter Base](../base/README.md) and show it under **Account > Sign-in history**, with the failed and locked attempts of the last 24 hours. The recovery password stays in the local file, so recovery still works when Base is down; history writes are best effort and never block sign-in.
+DevMoter can keep a sign-in history in [DevMoter Base](../../base/README.md) and show it under **Account > Sign-in history**, with the failed and locked attempts of the last 24 hours. The recovery password stays in the local file, so recovery still works when Base is down; history writes are best effort and never block sign-in.
 
-1. Start DevMoter Base on a loopback port other than DevMoter's (its sample config also uses 8787), with an SQLite database such as `app`, and create an API key (`npm run keys -- create devmoter-fast` in `base/`).
+In DevMoter HOME, `scripts/setup-modules.sh fast base` provisions a dedicated `devmoter-fast-history` BASE key in the owner-only `fast-base.env` file, and the generated FAST user service reads that file automatically. The key identifies this caller but is not scope-limited because BASE API keys do not have permissions yet; this limitation is why the API remains loopback-only. Manual setup remains:
+
+1. Start DevMoter Base on a loopback port other than DevMoter's (its sample config also uses 8787), with an SQLite database such as `app`, and create an API key (`npm run keys -- create devmoter-fast-history` in the canonical BASE tree).
 2. Set `DEVMOTER_BASE_URL=http://127.0.0.1:<base port>`, `DEVMOTER_BASE_API_KEY=<key>` and optionally `DEVMOTER_BASE_DATABASE` (default `app`) in the private environment file, then restart.
 
 DevMoter creates the `devmoter_auth_events` table itself. Each row holds only the time, the method (`local`, `github`, `microsoft`, `passkey`, `paired-device`), the outcome (`success`, `failure`, `locked`) and whether the request came from this PC; no usernames, passwords, tokens or IP addresses. Successful sign-ins are recorded for every method; failures only for local recovery (PC-only) and passkey checks, with remote failures capped at 20 rows per minute, so remote callers cannot flood the history or push out the PC's lockouts. An invalid `DEVMOTER_BASE_URL` turns the history off with one log line instead of stopping the server. Lockout decisions are still made in memory by the server.

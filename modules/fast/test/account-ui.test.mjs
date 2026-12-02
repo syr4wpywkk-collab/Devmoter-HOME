@@ -152,6 +152,7 @@ test("GitHub account link starts the device flow and keeps its code inside the a
     assert.match(root.querySelector(".devmoter-settings-scroll").textContent, /ABCD-EFGH/);
     root.querySelector('[data-action="account:github-cancel"]').click();
     await flush();
+    assert.ok(calls.some(call => call.path === "/api/auth/github/cancel" && call.method === "POST" && call.body.flowId === "flow-1"));
     assert.doesNotMatch(root.querySelector(".devmoter-settings-scroll").textContent, /ABCD-EFGH/);
   } finally {
     dom.window.close();

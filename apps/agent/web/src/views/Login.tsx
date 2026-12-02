@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from 'react';
-import { api } from '../lib/api';
+import { api, isHomeMounted } from '../lib/api';
 import { useI18n } from '../lib/i18n';
 
 export function Login({ onDone }: { onDone: () => void }) {
@@ -26,6 +26,7 @@ export function Login({ onDone }: { onDone: () => void }) {
         <input id="token" type="password" autoComplete="current-password" value={token} onChange={(e) => setToken(e.target.value)} required />
         {error && <p className="error" role="alert">{t('login.error')}</p>}
         <button className="btn primary" type="submit">{t('login.submit')}</button>
+        {isHomeMounted() && <a href="/">← {t('app.home')}</a>}
       </form>
     </div>
   );

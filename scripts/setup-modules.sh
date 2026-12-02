@@ -5,6 +5,7 @@
 #   base   modules/base   (npm ci + SQLite engine; config in ~/.config/devmoter-home/base.config.json)
 #   agent  apps/agent     (npm ci + build) and its Hermes engine in modules/devagent
 #          (setup-hermes.sh --runtime-only, about 2.3 GB; needs 3 GB free)
+#   wrapper modules/wrapper service and apps/wrapper UI (npm ci + build)
 # Usage: bash scripts/setup-modules.sh MODULE...   Prints the modules that are ready
 # on stdout (one per line); progress and failures go to stderr. Exits 0 even when a
 # module fails, so HOME still starts without it.
@@ -28,6 +29,36 @@ if ! [[ "$BASE_PORT" =~ ^[1-9][0-9]{0,4}$ ]] || [ "$BASE_PORT" -gt 65535 ]; then
 fi
 
 log() { printf '%s\n' "$*" >&2; }
+
+private_dir() {
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -d "$1" ]; } || return 1
+  mkdir -p "$1" && chmod 700 "$1"
+}
+
+private_file() {
+  [ ! -L "$1" ] && { [ ! -e "$1" ] || [ -f "$1" ]; } || return 1
+  [ ! -e "$1" ] || chmod 600 "$1"
+}
+
+write_private() {
+  local target="$1" content="$2" tmp rc
+  tmp="$(mktemp "$CONFIG_DIR/.devmoter-private.XXXXXX")" || return 1
+  printf '%s' "$content" > "$tmp" && chmod 600 "$tmp" && mv -f "$tmp" "$target"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$tmp"; fi
+  return "$rc"
+}
+
+write_private_pair() {
+  local target1="$1" content1="$2" target2="$3" content2="$4" tmp1 tmp2 rc
+  tmp1="$(mktemp "$CONFIG_DIR/.devmoter-private.XXXXXX")" || return 1
+  tmp2="$(mktemp "$CONFIG_DIR/.devmoter-private.XXXXXX")" || { rm -f "$tmp1"; return 1; }
+  printf '%s' "$content1" > "$tmp1" && printf '%s' "$content2" > "$tmp2" &&
+    chmod 600 "$tmp1" "$tmp2" && mv -f "$tmp1" "$target1" && mv -f "$tmp2" "$target2"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$tmp1" "$tmp2"; fi
+  return "$rc"
+}
 
 free_mb() {
   df -Pm "$1" | awk 'NR == 2 { print $4 }'
@@ -61,6 +92,20 @@ build() {
   printf '%s\n' "$print" > "$stamp"
 }
 
+build_ui() {
+  local dir="$1" output="$2" stamp="$1/$2/.devmoter-source-fingerprint"
+  shift 2
+  if [ ! -s "$REPO/$dir/$output/index.html" ] || { [ "$output" = dist-home ] && [ ! -s "$REPO/$dir/$output/build.json" ]; }; then
+    rm -f -- "$REPO/$stamp" || return 1
+  fi
+  build "$dir" "$stamp" "$@" || return 1
+  [ -s "$REPO/$dir/$output/index.html" ] || return 1
+  if [ "$output" = dist-home ]; then
+    [ -s "$REPO/$dir/$output/build.json" ] || return 1
+  fi
+  return 0
+}
+
 secret() {
   node -e 'process.stdout.write(require("node:crypto").randomBytes(32).toString("base64url"))'
 }
@@ -78,7 +123,14 @@ setup_fast() {
       return 1
     fi
   done
-  npm_ci modules/fast && build modules/fast modules/fast/dist/.devmoter-source-fingerprint npm run build
+  npm_ci modules/fast || return 1
+  build_ui modules/fast dist npm run build || return 1
+  if [ "$(setting DEVMOTER_HOME_FAST_UI_EXPERIMENTAL 0)" = 1 ]; then
+    if ! build_ui modules/fast dist-home npm run build:home; then
+      log "FAST HOME UI のビルドに失敗しました。通常の FAST は利用可能です。"
+    fi
+  fi
+  return 0
 }
 
 setup_base() {
@@ -86,24 +138,30 @@ setup_base() {
   build modules/base/engines/sqlite "modules/base/build/$(uname -m)/.devmoter-sqlite-fingerprint" \
     npm run build:engines -- sqlite || return 1
   local config="$CONFIG_DIR/base.config.json" data="$DATA_DIR/base"
+  private_dir "$CONFIG_DIR" && private_dir "$data" || return 1
+  if ! private_file "$config"; then
+    log "BASE の設定ファイルが symlink または通常ファイルではありません: $config"
+    return 1
+  fi
   if [ ! -e "$config" ]; then
-    mkdir -p "$CONFIG_DIR" "$data"
-    chmod 700 "$CONFIG_DIR" "$data"
-    (
-      umask 077
-      cat > "$config" <<JSON
-{
-  "server": { "host": "127.0.0.1", "port": $BASE_PORT },
-  "databases": [
-    { "name": "app", "engine": "sqlite", "file": "$data/app.sqlite" }
+    write_private "$config" "{
+  \"server\": { \"host\": \"127.0.0.1\", \"port\": $BASE_PORT },
+  \"databases\": [
+    { \"name\": \"app\", \"engine\": \"sqlite\", \"file\": \"$data/app.sqlite\" }
   ],
-  "auth": { "keysFile": "$data/api-keys.json" },
-  "audit": { "file": "$data/audit.log" }
+  \"auth\": { \"keysFile\": \"$data/api-keys.json\" },
+  \"audit\": { \"file\": \"$data/audit.log\" }
 }
-JSON
-    )
+" || return 1
     log "created: $config"
   fi
+  node "$REPO/runtime/src/base-setup.ts" ensure-config "$config" "$data" "$BASE_PORT" >&2 || return 1
+}
+
+setup_wrapper() {
+  npm_ci modules/wrapper || return 1
+  npm_ci apps/wrapper || return 1
+  build_ui apps/wrapper dist npm run build
 }
 
 setup_agent() {
@@ -120,25 +178,43 @@ setup_agent() {
     printf '%s\n' "$lock_hash" > "$lock_stamp"
   fi
   # One random key shared by the Hermes API server and the Agent control plane.
+  private_dir "$CONFIG_DIR" || return 1
+  if ! private_file "$CONFIG_DIR/hermes.env" || ! private_file "$CONFIG_DIR/agent.env"; then
+    log "Hermes/Agent の env ファイルが symlink または通常ファイルではありません。Agent は起動しません。"
+    return 1
+  fi
   if [ ! -e "$CONFIG_DIR/hermes.env" ] || [ ! -e "$CONFIG_DIR/agent.env" ]; then
     local key
     key="$(secret)"
-    mkdir -p "$CONFIG_DIR"
-    chmod 700 "$CONFIG_DIR"
-    (umask 077; printf 'API_SERVER_KEY=%s\n' "$key" > "$CONFIG_DIR/hermes.env"; printf 'HERMES_API_KEY=%s\n' "$key" > "$CONFIG_DIR/agent.env")
+    write_private_pair "$CONFIG_DIR/hermes.env" "API_SERVER_KEY=$key
+" "$CONFIG_DIR/agent.env" "HERMES_API_KEY=$key
+" || return 1
     log "created: $CONFIG_DIR/hermes.env, $CONFIG_DIR/agent.env"
   fi
 }
 
+fast_requested=0
+base_ready=0
 for module in "$@"; do
   case "$module" in
-    fast|base|agent) ;;
-    *) log "unknown module: $module (fast, base, agent)"; continue ;;
+    fast) fast_requested=1 ;;
+    base|agent|wrapper) ;;
+    *) log "unknown module: $module (fast, base, agent, wrapper)"; continue ;;
   esac
   log "-- $module"
   if "setup_$module"; then
     echo "$module"
+    if [ "$module" = base ]; then base_ready=1; fi
   else
     log "$module の準備に失敗しました。HOME はこのモジュールなしで起動します。"
   fi
 done
+
+# FAST's history credential is deliberately not in the shared non-secret env file.
+# Create it whenever both modules were requested, even if FAST cannot build yet,
+# so installing its missing CLI dependencies later does not require a second key.
+if [ "$fast_requested" = 1 ] && [ "$base_ready" = 1 ]; then
+  if ! node "$REPO/runtime/src/base-setup.ts" provision-fast-history "$REPO" "$CONFIG_DIR/base.config.json" "$CONFIG_DIR/fast-base.env" "$BASE_PORT" >&2; then
+    log "FAST 用の BASE 履歴資格情報を準備できませんでした。BASE は起動できますが、履歴連携は未設定のままです。"
+  fi
+fi

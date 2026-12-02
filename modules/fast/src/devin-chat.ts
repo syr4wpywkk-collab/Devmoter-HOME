@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./devin-chat.css";
 import { formatDateTime, formatNumber, t, translateServerMessage } from "./i18n";
 import { SYSTEM_ICONS } from "./app-registry";
@@ -76,7 +77,7 @@ function requestHeaders() {
 }
 
 async function rpc<T>(method: string, params: Record<string, unknown>): Promise<T> {
-  const res = await fetch("/api/devin/rpc", {
+  const res = await fetch(fastAppPath("/api/devin/rpc"), {
     method: "POST",
     headers: requestHeaders(),
     body: JSON.stringify({ method, params })
@@ -441,7 +442,7 @@ export function mountDevinChat(root: HTMLElement, _options: DevinChatOptions = {
     permissionBusy = true;
     renderPermission();
     try {
-      const res = await fetch("/api/devin/permission", {
+      const res = await fetch(fastAppPath("/api/devin/permission"), {
         method: "POST",
         headers: requestHeaders(),
         body: JSON.stringify({ requestId: item.requestId, sessionId: item.sessionId, decision })
@@ -582,7 +583,7 @@ export function mountDevinChat(root: HTMLElement, _options: DevinChatOptions = {
 
   function connectEvents() {
     if (!shouldOpenEventSource(online, Boolean(events))) return;
-    const source = new EventSource("/api/devin/events");
+    const source = new EventSource(fastAppPath("/api/devin/events"));
     events = source;
     source.addEventListener("ready", () => {
       reconnectAttempts = 0;
@@ -737,7 +738,7 @@ export function mountDevinChat(root: HTMLElement, _options: DevinChatOptions = {
   async function stopRun() {
     if (!sending || !sessionId) return;
     try {
-      await fetch("/api/devin/notify", {
+      await fetch(fastAppPath("/api/devin/notify"), {
         method: "POST",
         headers: requestHeaders(),
         body: JSON.stringify({ method: "session/cancel", params: { sessionId } })
@@ -783,7 +784,7 @@ export function mountDevinChat(root: HTMLElement, _options: DevinChatOptions = {
 
   async function refresh() {
     try {
-      const res = await fetch("/api/devin/health", { cache: "no-store", headers: requestHeaders() });
+      const res = await fetch(fastAppPath("/api/devin/health"), { cache: "no-store", headers: requestHeaders() });
       const payload = (await res.json().catch(() => ({}))) as DevinHealth;
       health = payload;
       if (payload?.online) {
@@ -791,7 +792,7 @@ export function mountDevinChat(root: HTMLElement, _options: DevinChatOptions = {
         availabilityCode = "";
         availabilityNotice = "";
         try {
-          const projectRes = await fetch("/api/projects", { cache: "no-store", headers: requestHeaders() });
+          const projectRes = await fetch(fastAppPath("/api/projects"), { cache: "no-store", headers: requestHeaders() });
           const projectPayload = await projectRes.json().catch(() => ({}));
           if (projectRes.ok && Array.isArray(projectPayload?.projects)) projects = projectPayload.projects;
         } catch { /* keep the last known list */ }

@@ -31,6 +31,8 @@ from gateway.platforms.api_server import (
     ResponseStore,
     _api_request_profile,
     _IdempotencyCache,
+    _IdempotencyCapacityError,
+    _IdempotencyConflictError,
     _derive_chat_session_id,
     _request_agent_overrides,
     _request_relay_metadata,
@@ -107,6 +109,64 @@ class TestIdempotencyCache:
 
         assert first_result == second_result == ("response", {"total_tokens": 1})
 
+    @pytest.mark.asyncio
+    async def test_completed_entries_expire_and_evict_at_capacity(self):
+        expiring = _IdempotencyCache(ttl_seconds=-1)
+        calls = 0
+
+        async def compute():
+            nonlocal calls
+            calls += 1
+            return f"response-{calls}"
+
+        assert await expiring.get_or_set("key", "fp", compute) == "response-1"
+        assert await expiring.get_or_set("key", "fp", compute) == "response-2"
+        assert calls == 2
+
+        bounded = _IdempotencyCache(max_items=1)
+        bounded_calls = []
+
+        async def compute_key(key):
+            bounded_calls.append(key)
+            return key
+
+        assert await bounded.get_or_set("first", "fp", lambda: compute_key("first")) == "first"
+        assert await bounded.get_or_set("second", "fp", lambda: compute_key("second")) == "second"
+        assert await bounded.get_or_set("first", "fp", lambda: compute_key("first")) == "first"
+        assert bounded_calls == ["first", "second", "first"]
+
+    @pytest.mark.asyncio
+    async def test_conflicting_fingerprint_never_runs_under_a_used_key(self):
+        cache = _IdempotencyCache()
+        calls = 0
+
+        async def compute():
+            nonlocal calls
+            calls += 1
+            return "response"
+
+        assert await cache.get_or_set("key", "fp-1", compute) == "response"
+        with pytest.raises(_IdempotencyConflictError):
+            await cache.get_or_set("key", "fp-2", compute)
+        assert calls == 1
+
+    @pytest.mark.asyncio
+    async def test_inflight_keys_count_toward_capacity(self):
+        cache = _IdempotencyCache(max_items=1)
+        started, release = asyncio.Event(), asyncio.Event()
+
+        async def compute():
+            started.set()
+            await release.wait()
+            return "response"
+
+        first = asyncio.create_task(cache.get_or_set("first", "fp", compute))
+        await started.wait()
+        with pytest.raises(_IdempotencyCapacityError):
+            await cache.get_or_set("second", "fp", compute)
+        release.set()
+        assert await first == "response"
+
 
 class TestRunIdempotentProfileScope:
     """``_idem_cache`` is process-global; under multiplex every profile's ``/p/<profile>/v1/...`` mirror
@@ -172,6 +232,32 @@ class TestRunIdempotentProfileScope:
         assert err_1 is None and err_2 is None
         assert len(calls) == 1, "second call with the same key+profile+fingerprint must reuse the cached response"
         assert outcome_1 == outcome_2
+
+    @pytest.mark.asyncio
+    async def test_same_key_changed_body_is_a_conflict_not_a_second_execution(self, adapter, monkeypatch):
+        monkeypatch.setattr("gateway.platforms.api_server._idem_cache", _IdempotencyCache())
+        request = MagicMock()
+        request.headers = {"Idempotency-Key": "client-supplied-key"}
+        calls = []
+
+        async def compute():
+            calls.append(1)
+            return ("response", {"total_tokens": 1})
+
+        first_body = {"model": "gpt-5.5", "messages": [{"role": "user", "content": "hi"}]}
+        changed_body = {"model": "gpt-5.5", "messages": [{"role": "user", "content": "changed"}]}
+        outcome, err = await adapter._run_idempotent(
+            request, first_body, compute, log_label="test", fingerprint_keys=["model", "messages"],
+            route="chat_completions")
+        assert err is None and outcome is not None
+        outcome, err = await adapter._run_idempotent(
+            request, changed_body, compute, log_label="test", fingerprint_keys=["model", "messages"],
+            route="chat_completions")
+
+        assert outcome is None
+        assert err.status == 409
+        assert json.loads(err.body)["error"]["code"] == "idempotency_conflict"
+        assert len(calls) == 1
 
 
 class TestAdapterInit:

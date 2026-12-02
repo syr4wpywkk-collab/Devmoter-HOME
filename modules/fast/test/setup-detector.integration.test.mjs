@@ -101,6 +101,16 @@ test("installed binary with a failed version check is broken with fixed diagnost
   assert.equal(JSON.stringify(codex).includes("ghp_secret"), false);
 });
 
+test("Devin's zero-exit auth status is not mistaken for authentication", async t => {
+  const { root, bin } = await fakePath(t);
+  await fakeExecutable(bin, "devin", { authOutput: "Not logged in.\n", authCode: 0 });
+  const result = await createSetupStatus({ env: detectorEnv(bin, root) });
+  const devin = result.tools.find(tool => tool.id === "devin");
+  assert.equal(devin.state, "installed");
+  assert.equal(devin.authenticated, null);
+  assert.equal(devin.authState, "unknown");
+});
+
 test("documented Codex and GitHub auth probes distinguish auth required from ready", async t => {
   const { root, bin } = await fakePath(t);
   await fakeExecutable(bin, "codex", { authCode: 1, authStderr: "not logged in" });

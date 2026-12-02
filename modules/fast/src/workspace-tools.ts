@@ -396,10 +396,15 @@ export function mountWorkspaceTools() {
       const name = document.createElement("strong");
       name.textContent = displayPath(file);
       const meta = document.createElement("small");
-      const counts = file.additions === null || file.deletions === null || file.additions + file.deletions === 0
-        ? ""
-        : "+" + file.additions + " −" + file.deletions;
-      meta.textContent = counts || t(fileMetaKey(file));
+      const counts = typeof file.additions === "number" && typeof file.deletions === "number" && file.additions + file.deletions > 0
+        ? "+" + file.additions + " −" + file.deletions
+        : "";
+      const fallbackMeta = file.binary
+        ? t("workspaceTools.fileMeta.binary")
+        : file.status.includes("untracked") ? t("workspaceTools.fileMeta.untracked")
+          : file.status.length ? file.status.map(value => t(`workspaceTools.badge.${value}`)).join(" / ")
+            : t("workspaceTools.fileMeta.changed");
+      meta.textContent = counts || fallbackMeta;
       copy.append(name, meta);
       const badges = document.createElement("span");
       badges.className = "pocket-git-file-badges";
