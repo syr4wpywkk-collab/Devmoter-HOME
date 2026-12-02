@@ -87,8 +87,11 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
     handle = null;
     try { current?.detach(); } catch {}
   };
+  let terminated = false;
   const terminate = () => {
     detach();
+    if (terminated) return;
+    terminated = true;
     try { webSocket.terminate?.(); } catch {}
   };
   const close = (code, reason) => {
