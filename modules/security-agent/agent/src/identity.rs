@@ -222,11 +222,12 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
     // Owner API only: recheck an already authenticated HOME request by stable
     // session identity. This is not a bearer authenticator and never issues a token.
     // In-flight requests must not present a superseded browser token again.
-    if req.path == "/v1/auth/workspace-session/check" {
+    if matches!(req.path, "/v1/auth/workspace-session/check" | "/v1/auth/workspace-session/check-agent") {
         if req.method != "POST" {
             return err(405, "method-not-allowed");
         }
-        if req.service || req.session.is_some() || req.device.is_some() || req.passive {
+        let delegated = req.path == "/v1/auth/workspace-session/check-agent";
+        if req.service != delegated || req.session.is_some() || req.device.is_some() || req.passive {
             return err(403, "service-scope");
         }
         let Some(obj) = body.as_object() else {

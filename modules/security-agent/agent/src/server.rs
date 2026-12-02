@@ -219,6 +219,19 @@ pub fn route_auth(
         return json(405, r#"{"error":"method-not-allowed"}"#);
     }
     let path = req.path.split('?').next().unwrap_or("");
+    // Only the dedicated HOME→Agent gateway identity may check a delegated parent.
+    // A successful result is a passive liveness decision, never a session token.
+    if path == "/v1/auth/workspace-session/check-agent" {
+        if req.method != "POST" {
+            return json(405, r#"{"error":"method-not-allowed"}"#);
+        }
+        let bearer = authorization.and_then(|v| v.trim().strip_prefix("Bearer ")).map(str::trim);
+        let caller = bearer.zip(SERVICE_TOKENS.get()).and_then(|(t, p)| crate::service_tokens::resolve_from(p, t));
+        if caller.as_ref() != Some(&dsa_core::Principal::new(dsa_core::PrincipalKind::Service, "home-agent-gateway")) || bearer_ok(authorization, token) {
+            return json(403, r#"{"error":"service-scope"}"#);
+        }
+        return auth(&crate::identity::AuthRequest { path, service: true, ..*req });
+    }
     // The chat redemption route accepts exactly the existing FAST principal.
     // Do not let the owner API token or another sign-in service impersonate FAST.
     if path == crate::chat_delegation::REDEEM_PATH {

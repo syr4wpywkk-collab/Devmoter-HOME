@@ -7,7 +7,7 @@ import { AuditLog } from '../src/audit.ts';
 import { MockEngine } from '../src/engines/mock.ts';
 import { normalizeHermesEvent } from '../src/engines/hermes.ts';
 import { createApp } from '../src/http.ts';
-import { HttpSecurityAgent, UnconfiguredSecurityAgent, createHomeDelegationAuthorizer, type SecurityAuthorizer } from '../src/policy/security.ts';
+import { HttpSecurityAgent, UnconfiguredSecurityAgent, createHomeDelegationAuthorizer, type SecurityAuthorizer, type HomeDelegationAuthorizer } from '../src/policy/security.ts';
 import { redact } from '../src/redact.ts';
 import { RunSupervisor } from '../src/runs.ts';
 import { MODES, checkToolForMode } from '../src/policy/modes.ts';
@@ -24,7 +24,7 @@ let base = '';
 let close = () => {};
 let engine: MockEngine;
 
-async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent(), authorizeHomeDelegation?: (token: string, op: 'read' | 'mutation') => Promise<boolean>) {
+async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent(), authorizeHomeDelegation?: HomeDelegationAuthorizer) {
   engine = new MockEngine(5);
   const audit = new AuditLog(null);
   const dir = mkdtempSync(join(tmpdir(), 'dm-agent-'));
@@ -372,14 +372,18 @@ describe('opt-in HOME delegation', () => {
     const token = 'dsasvc_' + 'a'.repeat(64);
     let allow = true;
     const ops: string[] = [];
-    await boot(allowAll, createHomeDelegationAuthorizer('http://127.0.0.1:8795', async (target, init) => {
+    await boot(allowAll, createHomeDelegationAuthorizer('http://127.0.0.1:8795', 'owner', async (target, init) => {
       const u = new URL(String(target));
+      if (u.pathname === '/v1/auth/workspace-session/check-agent') {
+        expect(JSON.parse(String(init?.body))).toEqual({ id: 'ses_test', user: 'owner', device: 'home-abcdefghijklmnop' });
+        return Response.json({ active: allow });
+      }
       expect(u.searchParams.get('principal')).toBe('service:home-agent-gateway');
       expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + token);
       ops.push(u.searchParams.get('op') ?? '');
       return Response.json({ allowed: allow }, { status: allow ? 200 : 403 });
     }));
-    const headers = { 'x-devmoter-home-delegation': token };
+    const headers = { 'x-devmoter-home-delegation': token, 'x-devmoter-home-session-id': 'ses_test', 'x-devmoter-home-user': 'owner', 'x-devmoter-home-device': 'home-abcdefghijklmnop' };
     expect((await req('/api/auth/status', { auth: false, headers })).body.authenticated).toBe(true);
     expect((await req('/api/sessions', { auth: false, headers, method: 'POST', json: {} })).status).toBe(200);
     expect((await req('/api/status', { headers })).status).toBe(403);
@@ -393,4 +397,20 @@ describe('opt-in HOME delegation', () => {
     await boot();
     expect((await req('/api/status', { auth: false, headers: { 'x-devmoter-home-delegation': 'dsasvc_' + 'a'.repeat(64) } })).status).toBe(403);
   });
+});
+
+
+it('stops a delegated run after parent revocation without an open browser stream', async () => {
+  const engine = new MockEngine(5);
+  const stop = vi.spyOn(engine, 'stopRun');
+  const runs = new RunSupervisor(engine, allowAll, new AuditLog(null));
+  const session = await engine.createSession();
+  let active = true;
+  const run = await runs.start({ sessionId: session.id, input: 'SLOW' }, MODES.chat, async () => active);
+  active = false;
+  try {
+    await vi.waitFor(() => expect(stop).toHaveBeenCalledWith(run.runId), { timeout: 4000 });
+    await vi.waitFor(() => expect(runs.get(run.runId)?.status).toBe('cancelled'), { timeout: 4000 });
+    expect(runs.get(run.runId)?.events.some(e => e.event.type === 'policy.violation')).toBe(true);
+  } finally { await runs.shutdown(); }
 });
