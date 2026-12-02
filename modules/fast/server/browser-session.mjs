@@ -345,6 +345,7 @@ export function createBrowserSessionManager({
     const screencast = session.screencast;
     if (screencast.running || !session.active || !session.cdp) return;
     screencast.running = true;
+    const epoch = ++screencast.epoch;
     try {
       await session.cdp.send("Page.startScreencast", {
         format: "jpeg",
@@ -354,24 +355,27 @@ export function createBrowserSessionManager({
         everyNthFrame: 1
       }, { sessionId: session.cdpSessionId });
     } catch {
-      screencast.running = false;
+      if (screencast.epoch === epoch) screencast.running = false;
     }
   }
 
   function stopScreencast(session) {
     const screencast = session.screencast;
-    if (!screencast.running) return;
+    const wasRunning = screencast.running;
     screencast.running = false;
+    screencast.epoch += 1;
+    screencast.latest = null;
     screencast.pendingAcks = [];
     clearTimeout(screencast.refreshTimer);
-    if (session.cdp && !session.cdp.closed) {
+    screencast.refreshTimer = null;
+    if (wasRunning && session.cdp && !session.cdp.closed) {
       void session.cdp.send("Page.stopScreencast", {}, { sessionId: session.cdpSessionId }).catch(() => {});
     }
   }
 
   function ackChromiumWhenDrained(session) {
     const screencast = session.screencast;
-    if (!screencast.pendingAcks.length) return;
+    if (!session.active || !screencast.running || !screencast.pendingAcks.length) return;
     for (const viewer of session.viewers) if (viewer.inflight !== null) return;
     const ackIds = screencast.pendingAcks;
     screencast.pendingAcks = [];
@@ -389,16 +393,18 @@ export function createBrowserSessionManager({
     const screencast = session.screencast;
     clearTimeout(screencast.refreshTimer);
     const seq = screencast.seq;
+    const epoch = screencast.epoch;
     screencast.refreshTimer = setTimeout(async () => {
       screencast.refreshTimer = null;
-      if (!session.active || !screencast.running || screencast.seq !== seq || !session.cdp || session.cdp.closed) return;
+      if (!session.active || !screencast.running || screencast.epoch !== epoch || screencast.seq !== seq || !session.cdp || session.cdp.closed) return;
       const { data = "" } = await session.cdp.send("Page.captureScreenshot", {
         format: "jpeg",
         quality: limits.screencastQuality,
         captureBeyondViewport: false
       }, { sessionId: session.cdpSessionId }).catch(() => ({}));
+      if (!session.active || !screencast.running || screencast.epoch !== epoch || screencast.seq !== seq) return;
       const bytes = Buffer.from(String(data), "base64");
-      if (!session.active || !screencast.running || screencast.seq !== seq || !bytes.length || bytes.length > limits.maxFrameBytes) return;
+      if (!bytes.length || bytes.length > limits.maxFrameBytes) return;
       screencast.latest = { seq: screencast.seq += 1, data: bytes, width: session.viewport.width, height: session.viewport.height };
       deliverFrame(session);
     }, SCREENCAST_REFRESH_MS);
@@ -500,6 +506,7 @@ export function createBrowserSessionManager({
       const wasActive = session.active;
       session.active = false;
       session.cdp?.drain?.(["Browser.close", "Page.stopScreencast", "Page.screencastFrameAck"]);
+      stopScreencast(session);
       session.stoppedAt = session.stoppedAt || now();
       session.stopReason = session.stopReason || reason;
       if (sessions.get(session.projectId) === session) sessions.delete(session.projectId);
@@ -706,7 +713,7 @@ export function createBrowserSessionManager({
     cdp.on("Page.loadEventFired", (_params, sessionId) => {
       if (!ownSession(sessionId)) return;
       void cdp.send("Runtime.evaluate", { expression: "document.title", returnByValue: true }, { sessionId })
-        .then(result => { session.title = String(result?.result?.value || "").slice(0, 300); })
+        .then(result => { if (session.active) session.title = String(result?.result?.value || "").slice(0, 300); })
         .catch(() => {});
     });
     cdp.onClose(reason => { void stopSession(session, "cdp_" + reason); });
@@ -863,7 +870,7 @@ export function createBrowserSessionManager({
         targetId: null,
         listeners: new Set(),
         viewers: new Set(),
-        screencast: { running: false, latest: null, seq: 0, pendingAcks: [], refreshTimer: null },
+        screencast: { running: false, latest: null, seq: 0, epoch: 0, pendingAcks: [], refreshTimer: null },
         exited: null,
         cleanup: null,
         actionChain: Promise.resolve(),
@@ -995,9 +1002,11 @@ export function createBrowserSessionManager({
   async function runAction(session, action, guard = () => {}) {
     // Re-checked before every CDP command, so a takeover, stop or preview
     // change between two input events stops the rest of the action.
-    const send = (method, params) => {
+    const send = async (method, params) => {
       guard();
-      return session.cdp.send(method, params, { sessionId: session.cdpSessionId });
+      const result = await session.cdp.send(method, params, { sessionId: session.cdpSessionId });
+      guard();
+      return result;
     };
     const { width, height } = session.viewport;
     switch (action.type) {
@@ -1085,7 +1094,7 @@ export function createBrowserSessionManager({
    * Runs one fixed-schema action. Mutating actions require the caller to hold
    * the current driver generation; reads only require an active session.
    */
-  async function act(sessionId, rawAction, { holder = "user", generation, deviceId, agentId, authorize = null } = {}) {
+  async function act(sessionId, rawAction, { holder = "user", generation, deviceId, agentId, authorize = null, signal = null } = {}) {
     const session = requireSession(sessionId, { deviceId, agentId });
     const action = normalizeBrowserAction(rawAction, limits);
     const mutating = BROWSER_ACT_ACTIONS.includes(action.type);
@@ -1096,6 +1105,7 @@ export function createBrowserSessionManager({
     };
     const guard = () => {
       assertAuthorized();
+      if (signal?.aborted) throw httpError("Browser action cancelled", 409, "action_cancelled");
       if (!session.active) throw httpError("Browser session not found", 404, "session_not_found");
       if (mutating) assertDriver(session, { holder, generation, deviceId });
     };
@@ -1114,10 +1124,15 @@ export function createBrowserSessionManager({
     let result;
     try {
       result = await run;
+    } catch (error) {
+      // A helper may translate a failed CDP lookup into a selector error.
+      // Cancellation and lost driver ownership must take precedence.
+      guard();
+      throw error;
     } finally {
       session.queuedActions -= 1;
     }
-    assertAuthorized();
+    guard();
     if (mutating) session.lastActivityAt = now();
     // Viewers show where an agent clicked or scrolled.
     if (holder === "agent" && Number.isFinite(result?.x) && Number.isFinite(result?.y)) {

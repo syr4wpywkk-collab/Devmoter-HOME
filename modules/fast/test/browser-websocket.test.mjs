@@ -203,3 +203,34 @@ test("#704 a viewer whose attach fails cannot crash the server with a later sock
   ok.emit("close");
   assert.ok(detached >= 1);
 });
+
+test("#154 closing the viewer cancels its action and suppresses late responses", async () => {
+  const socket = new EventEmitter();
+  socket.OPEN = 1;
+  socket.readyState = 1;
+  const sent = [];
+  socket.send = data => sent.push(data);
+  socket.close = () => {};
+  let sink, signal, finish;
+  let detached = 0;
+  const manager = {
+    attachViewer(_id, viewer) {
+      sink = viewer;
+      return { ack() {}, detach() { detached += 1; } };
+    },
+    act(_id, _action, options) {
+      signal = options.signal;
+      return new Promise(resolve => { finish = resolve; });
+    }
+  };
+  bindBrowserViewer(socket, manager, { sessionId: "s", deviceId: "d" });
+  socket.emit("message", Buffer.from(JSON.stringify({ t: "act", id: 1, action: { type: "reload" }, generation: 1 })), false);
+  sink.close(4001, "stopped");
+  assert.equal(signal?.aborted, true);
+  finish({ ok: true });
+  await Promise.resolve();
+  socket.emit("message", Buffer.from(JSON.stringify({ t: "ping" })), false);
+  socket.emit("close");
+  assert.equal(detached, 1);
+  assert.deepEqual(sent, []);
+});

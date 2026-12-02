@@ -40,6 +40,7 @@ export function createCdpPipeConnection({
   const pending = new Map();
   const listeners = new Map();
   const closeListeners = new Set();
+  let drainAllowed = null;
 
   function emit(method, params, sessionId) {
     const handlers = listeners.get(method);
@@ -90,7 +91,7 @@ export function createCdpPipeConnection({
       }
       return;
     }
-    if (typeof message.method === "string") emit(message.method, message.params, message.sessionId);
+    if (!drainAllowed && typeof message.method === "string") emit(message.method, message.params, message.sessionId);
   }
 
   function onData(chunk) {
@@ -133,9 +134,16 @@ export function createCdpPipeConnection({
   writable.on?.("error", onError);
 
   // Once a session starts stopping only its shutdown commands may still go out.
-  let drainAllowed = null;
   function drain(allowed = []) {
     drainAllowed = new Set(allowed);
+    for (const [id, entry] of pending) {
+      if (drainAllowed.has(entry.method)) continue;
+      pending.delete(id);
+      clearTimeout(entry.timer);
+      entry.reject(new CdpError("CDP connection is shutting down", {
+        code: "cdp_draining", statusCode: 409, method: entry.method
+      }));
+    }
   }
 
   function send(method, params = {}, { sessionId = null, timeout = timeoutMs } = {}) {

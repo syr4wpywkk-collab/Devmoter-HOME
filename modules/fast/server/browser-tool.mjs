@@ -162,7 +162,8 @@ function watchExit(child) {
   const exited = new Promise(resolve => {
     const finish = () => { done = true; resolve(); };
     child?.once?.("exit", finish);
-    child?.once?.("error", finish);
+    child?.once?.("close", finish);
+    child?.once?.("error", () => { if (child.pid == null) finish(); });
   });
   return { exited, get done() { return done; } };
 }
@@ -197,12 +198,23 @@ function boundedProcess(spawnImpl, command, args, options = {}) {
     let settled = false;
     let truncated = false;
     const watcher = watchExit(child);
-    const timer = setTimeout(async () => {
+    const signal = options.signal;
+    const cleanup = () => {
+      clearTimeout(timer);
+      signal?.removeEventListener("abort", abort);
+    };
+    async function fail(error) {
       if (settled) return;
       settled = true;
-      // The caller deletes the profile after rejection, so wait for exit first.
+      cleanup();
+      stdout = stderr = "";
       const exited = await terminateProcess(child, watcher, options.termination);
-      reject(Object.assign(new Error("Browser inspection timed out"), { exited }));
+      if (!exited) options.retain?.(child, watcher);
+      reject(Object.assign(error, { exited }));
+    }
+    const abort = () => { void fail(signal.reason); };
+    const timer = setTimeout(() => {
+      void fail(new Error("Browser inspection timed out"));
     }, options.timeoutMs || PROCESS_TIMEOUT_MS);
     timer.unref?.();
 
@@ -214,24 +226,21 @@ function boundedProcess(spawnImpl, command, args, options = {}) {
       truncated = true;
       return Buffer.from(next, "utf8").subarray(0, OUTPUT_LIMIT).toString("utf8");
     };
-    child.stdout?.on?.("data", chunk => { stdout = append(stdout, chunk); });
-    child.stderr?.on?.("data", chunk => { stderr = append(stderr, chunk); });
-    child.once?.("error", error => {
-      if (settled) return;
-      settled = true;
-      clearTimeout(timer);
-      reject(error);
-    });
+    child.stdout?.on?.("data", chunk => { if (!settled) stdout = append(stdout, chunk); });
+    child.stderr?.on?.("data", chunk => { if (!settled) stderr = append(stderr, chunk); });
+    child.once?.("error", error => { void fail(error); });
     child.once?.("close", code => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      cleanup();
       if (code !== 0) {
         reject(new Error((stderr || "Browser inspection failed").slice(0, 2000)));
         return;
       }
       resolve({ stdout, stderr, truncated });
     });
+    signal?.addEventListener("abort", abort, { once: true });
+    if (signal?.aborted) abort();
   });
 }
 
@@ -249,6 +258,8 @@ export function createBrowserAutomation({
     throw new Error("Browser automation requires project and preview resolvers");
   }
   const sessions = new Map();
+  const inspections = new Map();
+  const retainedInspections = new Map();
   const profilesDir = join(configDir, "browser-profiles");
 
   function publicSession(session) {
@@ -317,12 +328,28 @@ export function createBrowserAutomation({
     return next;
   }
 
+  function cancelInspection(key) {
+    inspections.get(key)?.abort(Object.assign(new Error("Browser inspection cancelled"), {
+      statusCode: 409, code: "inspection_cancelled"
+    }));
+  }
+
   async function stopUnlocked(key) {
     const session = sessions.get(key);
-    if (!session) return { ok: true, session: null };
-    session.active = false;
-    session.stoppedByUser = true;
-    session.stoppedAt = Date.now();
+    if (session) {
+      session.active = false;
+      session.stoppedByUser = true;
+      session.stoppedAt = Date.now();
+    }
+    const retained = retainedInspections.get(key);
+    const inspectionExited = !retained || await terminateProcess(retained.child, retained.watcher, termination);
+    if (retained && inspectionExited) {
+      if (retainedInspections.get(key) === retained) retainedInspections.delete(key);
+      await rm(retained.profileDir, { recursive: true, force: true }).catch(() => {});
+    }
+    if (!session) return inspectionExited
+      ? { ok: true, session: null }
+      : { ok: false, cleanup: "process_alive", session: null };
     const exited = await terminateProcess(session.child, session.watcher, termination);
     if (!exited) {
       // Chromium is still writing to the profile; keep it and the session so a
@@ -332,17 +359,21 @@ export function createBrowserAutomation({
     }
     if (sessions.get(key) === session) sessions.delete(key);
     await rm(session.profileDir, { recursive: true, force: true }).catch(() => {});
-    return { ok: true, session: publicSession(session) };
+    return inspectionExited
+      ? { ok: true, session: publicSession(session) }
+      : { ok: false, cleanup: "process_alive", session: publicSession(session) };
   }
 
   function stop(projectId) {
     const key = String(projectId || "");
+    cancelInspection(key);
     return serialized(key, () => stopUnlocked(key));
   }
 
-  async function start(projectId) {
-    const ctx = await contextFor(projectId);
-    return serialized(ctx.project.id, () => startUnlocked(ctx));
+  function start(projectId) {
+    const key = String(projectId || "");
+    cancelInspection(key);
+    return serialized(key, async () => startUnlocked(await contextFor(key)));
   }
 
   async function startUnlocked(ctx) {
@@ -387,24 +418,51 @@ export function createBrowserAutomation({
     return { session: publicSession(session), status: ctx.status };
   }
 
-  async function inspect(projectId) {
-    const ctx = await contextFor(projectId);
+  function inspect(projectId) {
+    const key = String(projectId || "");
+    if (inspections.has(key)) {
+      return Promise.reject(Object.assign(new Error("Browser inspection already running"), { statusCode: 409 }));
+    }
+    const controller = new AbortController();
+    inspections.set(key, controller);
+    return serialized(key, () => inspectUnlocked(key, controller.signal)).finally(() => {
+      if (inspections.get(key) === controller) inspections.delete(key);
+    });
+  }
+
+  async function inspectUnlocked(key, signal) {
+    signal.throwIfAborted();
+    const ctx = await contextFor(key);
+    signal.throwIfAborted();
     const active = sessions.get(ctx.project.id);
     if (!active?.active) throw Object.assign(new Error("Start browser automation before inspecting the page"), { statusCode: 409 });
+    if (retainedInspections.has(key)) {
+      throw Object.assign(new Error("The previous inspection process did not exit"), { statusCode: 409, code: "process_alive" });
+    }
     const profileDir = join(profilesDir, "inspect-" + randomUUID());
     const args = browserArgs(profileDir, ctx.target, { dumpDom: true, preview: ctx.preview });
-    const wrapped = await prepare(profileDir, ctx, args);
     let keepProfile = false;
     try {
+      const wrapped = await prepare(profileDir, ctx, args);
+      signal.throwIfAborted();
       const result = await boundedProcess(spawnImpl, wrapped.command, wrapped.args, {
         cwd: ctx.project.path,
         env: browserProcessEnv(process.env, profileDir),
         timeoutMs: inspectTimeoutMs,
-        termination
-      }).catch(error => {
-        if (error.exited === false) keepProfile = true;
-        throw error;
+        termination,
+        signal,
+        retain(child, watcher) {
+          keepProfile = true;
+          const retained = { child, watcher, profileDir };
+          retainedInspections.set(key, retained);
+          void watcher.exited.then(async () => {
+            await rm(profileDir, { recursive: true, force: true }).catch(() => {});
+            if (retainedInspections.get(key) === retained) retainedInspections.delete(key);
+          });
+        }
       });
+      signal.throwIfAborted();
+      if (!active.active) throw Object.assign(new Error("Browser inspection cancelled"), { statusCode: 409, code: "inspection_cancelled" });
       return {
         projectId: ctx.project.id,
         kind: "dom",

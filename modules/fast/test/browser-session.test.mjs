@@ -854,3 +854,68 @@ test("an agent token is not issued to a device revoked while the project resolve
   assert.equal(issued.status, 201);
   assert.equal(agentTokens.list({ deviceId: "dev-a" }).length, 1);
 });
+
+test("#154 stop cancels an in-flight screenshot before the browser close reply", async t => {
+  const shot = gateOn(message => message.method === "Page.captureScreenshot");
+  const close = gateOn(message => message.method === "Browser.close");
+  const { manager } = await setup(t, { chrome: { gate: message => shot.gate(message) || close.gate(message) } });
+  const { session } = await manager.start("p1", { deviceId: "d" });
+  const reading = manager.act(session.id, { type: "screenshot" }, { deviceId: "d" });
+  const rejected = assert.rejects(reading, error => ["cdp_draining", "session_not_found"].includes(error.code));
+  await shot.reached.promise;
+  const stopping = manager.stop(session.id, "stopped", { deviceId: "d" });
+  try {
+    await close.reached.promise;
+    shot.release();
+    await rejected;
+  } finally {
+    close.release();
+    await stopping;
+  }
+});
+
+test("#154 disconnect cancels remaining commands in an in-flight action", async t => {
+  const gate = gateOn(message => message.method === "Input.dispatchMouseEvent");
+  const { manager, spawns } = await setup(t, { chrome: { gate: message => gate.gate(message) } });
+  const { session } = await manager.start("p1", { deviceId: "d" });
+  const controller = new AbortController();
+  const clicking = manager.act(session.id, { type: "click", x: 5, y: 5 }, {
+    generation: 1, deviceId: "d", signal: controller.signal
+  });
+  const rejected = assert.rejects(clicking, error => error.code === "action_cancelled");
+  await gate.reached.promise;
+  controller.abort();
+  gate.release();
+  await rejected;
+  assert.equal(spawns[0].child.calls.filter(call => call.method === "Input.dispatchMouseEvent").length, 1);
+  assert.equal(manager.get(session.id, { deviceId: "d" }).active, true);
+});
+
+test("#154 a delayed screencast refresh cannot be delivered to a newly attached viewer", async t => {
+  const shot = gateOn(message => message.method === "Page.captureScreenshot");
+  const { manager, spawns } = await setup(t, { chrome: { gate: message => shot.gate(message) } });
+  const { session } = await manager.start("p1", { deviceId: "d" });
+  const child = spawns[0].child;
+  const frames = [];
+  const viewer = manager.attachViewer(session.id, {
+    event() {}, frame: frame => frames.push(frame), close() {}
+  }, { deviceId: "d" });
+  const jpeg = Buffer.from([0xff, 0xd8]).toString("base64");
+  child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 1 });
+  child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 2 });
+  viewer.ack(frames[0].seq);
+  viewer.ack(frames[1].seq);
+  await shot.reached.promise;
+  viewer.detach();
+  const nextFrames = [];
+  const next = manager.attachViewer(session.id, {
+    event() {}, frame: frame => nextFrames.push(frame), close() {}
+  }, { deviceId: "d" });
+  try {
+    shot.release();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(nextFrames.length, 0);
+    child.emitEvent("Page.screencastFrame", { data: jpeg, sessionId: 3 });
+    assert.equal(nextFrames.length, 1);
+  } finally { next.detach(); }
+});

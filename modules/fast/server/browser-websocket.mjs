@@ -79,8 +79,10 @@ function errorCode(error) {
 export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, audit = null } = {}) {
   let windowStart = now(), windowCount = 0, pending = 0;
   let handle = null, disconnected = false;
+  const controller = new AbortController();
   const detach = () => {
     disconnected = true;
+    controller.abort();
     const current = handle;
     handle = null;
     try { current?.detach(); } catch {}
@@ -143,12 +145,22 @@ export function bindBrowserViewer(webSocket, manager, grant, { now = Date.now, a
         } catch {}
       };
       pending += 1;
-      void Promise.resolve().then(() => {
-        if (disconnected) throw Object.assign(new Error("Socket closed"), { code: "socket_closed" });
-        return manager.act(grant.sessionId, action, {
-          holder: "user", generation: message.generation, deviceId: grant.deviceId
-        });
-      }).then(result => {
+      // Invoke act synchronously so the action observes this connection's
+      // AbortSignal from the start; a close after this point aborts it (#154).
+      let actPromise;
+      if (disconnected) {
+        actPromise = Promise.reject(Object.assign(new Error("Socket closed"), { code: "socket_closed" }));
+      } else {
+        try {
+          actPromise = Promise.resolve(manager.act(grant.sessionId, action, {
+            holder: "user", generation: message.generation, deviceId: grant.deviceId,
+            signal: controller.signal
+          }));
+        } catch (error) {
+          actPromise = Promise.reject(error);
+        }
+      }
+      void actPromise.then(result => {
         log({ ok: result?.ok !== false });
         const { data: _data, ...rest } = result || {};
         send(JSON.stringify({ t: "result", id, ok: true, result: rest }));
