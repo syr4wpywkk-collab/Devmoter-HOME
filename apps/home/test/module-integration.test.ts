@@ -10,6 +10,7 @@ import { parseNdjsonEvents, parseSseEvents } from "../server/module-events.ts";
 import type { Fetcher } from "../server/module-status.ts";
 import { HOME_SERVICE_TOKEN_FILE_ENV, readHomeServiceToken } from "../server/service-token.ts";
 import { TtlCache } from "../server/cache.ts";
+import { planModuleEndpoint } from "../server/integration-http.ts";
 
 const NOW = "2026-01-01T00:00:00.000Z";
 const TOKEN = `dsasvc_${"0123456789abcdef".repeat(4)}`;
@@ -43,7 +44,7 @@ function definition(id: string, capabilities: string[], dependencies: ModuleDefi
   };
 }
 
-function endpoint(path: string, scheme: "none" | "service-token" | "owner-session" = "none", apiVersion = 1) {
+function endpoint(path: string, scheme: "none" | "service-token" | "owner-session" = "none", apiVersion = 1, id = "fast") {
   return {
     path,
     methods: ["GET", "HEAD"] as ["GET", "HEAD"],
@@ -54,7 +55,7 @@ function endpoint(path: string, scheme: "none" | "service-token" | "owner-sessio
           authorization: {
             principal: { kind: "service", id: "home" },
             action: "read",
-            resource: { kind: "module", id: "fast", module: "fast" }
+            resource: { kind: "module", id, module: id }
           }
         }
       : { scheme }
@@ -81,8 +82,8 @@ function manifest(id: string, options: { major?: number; serviceAuth?: "none" | 
     endpoints: {
       health: endpoint(`/v${major}/integration/health`, "none", major),
       readiness: endpoint(`/v${major}/integration/readiness`, "none", major),
-      capabilities: endpoint(`/v${major}/integration/capabilities`, serviceAuth, major),
-      summary: endpoint(`/v${major}/integration/summary`, serviceAuth, major),
+      capabilities: endpoint(`/v${major}/integration/capabilities`, serviceAuth, major, id),
+      summary: endpoint(`/v${major}/integration/summary`, serviceAuth, major, id),
       ...(options.events ? { events: endpoint(`/v${major}/integration/events`, "none", major) } : {})
     },
     api: [{ basePath: `/v${major}`, major, state: "current" }],
@@ -483,4 +484,24 @@ test("NDJSON event streams are bounded and malformed lines are isolated", () => 
   const bounded = parseNdjsonEvents(Array.from({ length: 5 }, (_, index) => JSON.stringify({ ...event, id: `bounded-${index}` })).join("\n"), "fast", 2);
   assert.equal(bounded.events.length, 2);
   assert.equal(bounded.truncated, true);
+});
+
+
+test("service credential planning rejects a mismatched target resource or authority before any fetch", () => {
+  const def = definition("fast", ["workspace"]);
+  const env = { DEVMOTER_HOME_FAST_URL: "http://127.0.0.1:32001" };
+  const good = manifest("fast");
+  assert.equal(planModuleEndpoint(def, good, "summary", env, TOKEN).headers.authorization, "Bearer " + TOKEN);
+  for (const bad of [
+    endpoint("/v1/integration/summary", "service-token", 1, "security-agent"),
+    endpoint("//example.invalid/v1/integration/summary", "service-token"),
+    endpoint("https://example.invalid/v1/integration/summary", "service-token"),
+    endpoint("//127.0.0.1:32002/v1/integration/summary", "service-token")
+  ]) {
+    const value = { ...good, endpoints: { ...good.endpoints, summary: bad } };
+    const result = planModuleEndpoint(def, value, "summary", env, TOKEN);
+    assert.equal(result.ready, false);
+    assert.equal(result.url, null);
+    assert.equal(result.headers.authorization, undefined);
+  }
 });

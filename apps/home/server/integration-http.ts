@@ -62,19 +62,33 @@ export function planModuleEndpoint(
   const base = parseLoopbackUrl(configured);
   if (!base) return planError(endpoint, apiVersion, apiSurface, integrationError("endpoint_rejected", "Configured module URL is not a credential-free loopback URL"));
 
+  // Resolve and verify the endpoint before adding any service credential.
+  let target: URL;
+  try {
+    target = new URL(endpoint.path, base.origin);
+  } catch {
+    return planError(endpoint, apiVersion, apiSurface, integrationError("endpoint_rejected", "Invalid module endpoint path"));
+  }
+  if (!endpoint.path.startsWith("/") || endpoint.path.startsWith("//") || target.origin !== base.origin ||
+      target.username || target.password || target.hash) {
+    return planError(endpoint, apiVersion, apiSurface, integrationError("endpoint_rejected", "Module endpoint must stay within its configured loopback authority"));
+  }
   const headers: Record<string, string> = { accept: "application/json" };
   if (endpoint.auth.scheme === "service-token") {
     const authorization = endpoint.auth.authorization;
     const principal = authorization?.principal;
-    if (!authorization || !principal || principal.kind !== "service" || principal.id !== "home" || authorization.action !== "read") {
-      return planError(endpoint, apiVersion, apiSurface, integrationError("unsupported_authorization", "Endpoint does not declare read authorization for service:home"));
+    const resource = authorization?.resource;
+    if (!authorization || !principal || principal.kind !== "service" || principal.id !== "home" || authorization.action !== "read" ||
+        !resource || resource.kind !== "module" || resource.id !== definition.id ||
+        (resource.module !== undefined && resource.module !== definition.id)) {
+      return planError(endpoint, apiVersion, apiSurface, integrationError("unsupported_authorization", "Endpoint does not declare read authorization for service:home on this module"));
     }
     if (!serviceToken) return planError(endpoint, apiVersion, apiSurface, integrationError("auth_unavailable", "DEVMOTER_HOME_SERVICE_TOKEN_FILE is not configured or readable", { retryable: true }));
     headers.authorization = `Bearer ${serviceToken}`;
   } else if (endpoint.auth.scheme !== "none") {
     return planError(endpoint, apiVersion, apiSurface, integrationError("unsupported_auth", `HOME does not implicitly use ${endpoint.auth.scheme} credentials`));
   }
-  return { ready: true, endpoint, url: new URL(endpoint.path, base.origin), headers, apiVersion, apiSurface, error: null };
+  return { ready: true, endpoint, url: target, headers, apiVersion, apiSurface, error: null };
 }
 
 export function endpointStateForError(error: IntegrationProbeError): IntegrationEndpointProbeState {
