@@ -20,12 +20,12 @@ test("#327: repeated drops back off to the cap and a successful open starts over
   let attempts = 0;
   const delays = [];
   for (let drop = 0; drop < 7; drop += 1) {
-    delays.push(reconnectDelay(attempts));
+    delays.push(reconnectDelay(attempts, { jitter: false }));
     attempts += 1;
   }
   assert.deepEqual(delays, [1000, 2000, 4000, 8000, 15000, 15000, 15000]);
   attempts = 0;
-  assert.equal(reconnectDelay(attempts), 1000);
+  assert.equal(reconnectDelay(attempts, { jitter: false }), 1000);
   assert.equal(shouldScheduleReconnect(true, true), false, "no second timer while one is pending");
   assert.equal(shouldScheduleReconnect(false, false), false, "no reconnect while offline");
   assert.equal(shouldOpenEventSource(true, true), false, "no second stream");

@@ -2,6 +2,7 @@ import { fastAppPath } from "./home-mount-paths.mjs";
 import type { SubagentRun } from "./subagent-runtime.mjs";
 import { DeviceAuthError, responseError } from "./device-gate.mjs";
 import { t, translateServerMessage } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 type FleetSnapshot = {
   id: string;
@@ -32,6 +33,7 @@ export class HostAgentRuntime {
   private listeners = new Set<(run: SubagentRun) => void>();
   private events: EventSource | null = null;
   private reconnectTimer: number | null = null;
+  private reconnectAttempts = 0;
   private refreshInFlight: Promise<AgentState> | null = null;
   private deviceBlocked: DeviceAuthError | null = null;
   private retryAt = 0;
@@ -97,6 +99,9 @@ export class HostAgentRuntime {
     if (this.events || this.deviceBlocked || !this.verified || this.disposed || !navigator.onLine) return;
     const source = new EventSource(fastAppPath("/api/agent-runs/events"));
     this.events = source;
+    source.onopen = () => {
+      this.reconnectAttempts = 0;
+    };
     source.addEventListener("state", event => {
       if (this.events !== source) return;
       try {

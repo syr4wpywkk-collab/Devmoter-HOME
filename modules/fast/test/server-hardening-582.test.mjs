@@ -322,7 +322,7 @@ test("every console.error and console.warn call in server.mjs routes dynamic err
   }
 });
 
-test("startup output redacts credentials embedded in the OpenCode upstream URL", async () => {
+test("startup output redacts credentials embedded in configured paths and upstream URLs", async () => {
   const source = await readFile(new URL("../server.mjs", import.meta.url), "utf8");
   for (const pattern of [
     /OpenCode upstream: \$\{redactLog\(OPENCODE_URL\)\}/,
