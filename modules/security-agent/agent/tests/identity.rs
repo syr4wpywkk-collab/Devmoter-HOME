@@ -963,7 +963,6 @@ fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
     );
 }
 
-
 #[test]
 fn workspace_probe_is_passive_bound_to_identity_and_survives_token_reissue() {
     use dsa_core::identity::{AuthMethod, SessionPolicy};
@@ -971,7 +970,17 @@ fn workspace_probe_is_passive_bound_to_identity_and_survives_token_reissue() {
     let now = 1000;
     let device = "home-test-device-123456789";
     let mut store = IdentityStore::load(&e.store).unwrap();
-    let (session, _) = store.registry.issue(Principal::user("owner"), AuthMethod::Passkey, true, Some(device.into()), now, SessionPolicy::default()).unwrap();
+    let (session, _) = store
+        .registry
+        .issue(
+            Principal::user("owner"),
+            AuthMethod::Passkey,
+            true,
+            Some(device.into()),
+            now,
+            SessionPolicy::default(),
+        )
+        .unwrap();
     store.save(&e.store, now).unwrap();
     let body = serde_json::json!({ "id": session.id, "user": "owner", "device": device });
     let path = "/v1/auth/workspace-session/check";
