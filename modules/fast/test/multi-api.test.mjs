@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, readdir, rm, stat } from "node:fs/promises";
+import { mkdtemp, readFile, readdir, rm, stat, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
@@ -265,6 +265,77 @@ test("binary image attachment store keeps image bytes on disk with private permi
   }
 });
 
+test("attachment cleanup preserves fresh pairs and removes only expired or stale partial data", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-cleanup-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir, maxAgeMs: 60_000 });
+    const saved = await store.save({ name: "fresh.png", mime: "image/png", buffer: Buffer.from([1, 2, 3]) });
+    const orphanId = "123e4567-e89b-42d3-a456-426614174000";
+    const orphan = join(dir, `${orphanId}.png`);
+    const old = new Date(Date.now() - 10 * 60 * 1000);
+    await writeFile(orphan, Buffer.from([9]));
+    await utimes(orphan, old, old);
+    const expiredId = "123e4567-e89b-42d3-a456-426614174002";
+    const expiredMetadata = join(dir, `${expiredId}.json`);
+    const expiredImage = join(dir, `${expiredId}.png`);
+    await writeFile(expiredImage, Buffer.from([8]));
+    await writeFile(expiredMetadata, JSON.stringify({
+      id: expiredId,
+      name: "expired.png",
+      mime: "image/png",
+      size: 1,
+      extension: ".png",
+      createdAt: Date.now() - 120_000
+    }));
+
+    await store.cleanup();
+    assert.deepEqual((await readdir(dir)).sort(), [`${saved.id}.json`, `${saved.id}.png`].sort());
+    assert.ok((await readdir(dir)).includes(`${orphanId}.png`) === false, "stale orphan image should be removed");
+
+    const valid = await store.read(saved.id);
+    assert.equal(valid.mime, "image/png");
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("attachment cleanup keeps young partial uploads so interrupted writes are not raced", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-partial-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir, maxAgeMs: 60_000 });
+    const orphanId = "123e4567-e89b-42d3-a456-426614174001";
+    await writeFile(join(dir, `${orphanId}.jpg`), Buffer.from([1]));
+    await writeFile(join(dir, `.${orphanId}.json.123.tmp`), "partial");
+
+    await store.cleanup();
+    const entries = await readdir(dir);
+    assert.ok(entries.includes(`${orphanId}.jpg`));
+    assert.ok(entries.includes(`.${orphanId}.json.123.tmp`));
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
+test("attachment removal deletes image bytes even when metadata extension is inconsistent", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-images-inconsistent-"));
+
+  try {
+    const store = createMultiApiAttachmentStore({ directory: dir });
+    const saved = await store.save({ name: "photo.png", mime: "image/png", buffer: Buffer.from([1]) });
+    const metadataPath = join(dir, `${saved.id}.json`);
+    const record = JSON.parse(await readFile(metadataPath, "utf8"));
+    record.mime = "image/jpeg";
+    await writeFile(metadataPath, JSON.stringify(record), { mode: 0o600 });
+
+    await store.remove(saved.id);
+    assert.deepEqual(await readdir(dir), []);
+  } finally {
+    await rm(dir, { recursive: true, force: true });
+  }
+});
+
 test("provider connection test fetches model ids without returning the API key", async () => {
   let request = null;
   const result = await testMultiApiProvider({
@@ -485,4 +556,113 @@ test("Secret Broker providers keep only a lease id and send through the Security
   } finally {
     await rm(dir, { recursive: true, force: true });
   }
+});
+
+test("#97: runMultiApiChat recovers cleanly after empty, failed, and timed-out responses without automatic retries", async () => {
+  const providers = loadMultiApiProviders({
+    DEVMOTER_LLM_PROVIDERS_JSON: config,
+    DEMO_KEY: "super-secret"
+  });
+  const payload = {
+    providerId: providers[0].id,
+    model: providers[0].models[0],
+    messages: [{ role: "user", content: "hello" }]
+  };
+
+  let calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      return new Response("", { status: 200, headers: { "content-type": "application/json" } });
+    }),
+    /unsupported OpenAI-compatible response shape/i
+  );
+  assert.equal(calls, 1, "empty response must not trigger automatic retries");
+
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      return new Response(JSON.stringify({ error: { message: "bad gateway" } }), { status: 502, headers: { "content-type": "application/json" } });
+    }),
+    /bad gateway/i
+  );
+  assert.equal(calls, 1, "provider error must not trigger automatic retries");
+
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat(providers, payload, async () => {
+      calls += 1;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }),
+    /timed out/i
+  );
+  assert.equal(calls, 1, "timeout must not trigger automatic retries");
+
+  const recovered = await runMultiApiChat(providers, {
+    ...payload,
+    messages: [{ role: "user", content: "retry manually" }]
+  }, async () => {
+    calls += 1;
+    return new Response(JSON.stringify({ choices: [{ message: { role: "assistant", content: "recovered" } }] }), {
+      status: 200,
+      headers: { "content-type": "application/json" }
+    });
+  });
+  assert.equal(calls, 2);
+  assert.equal(recovered.message.content, "recovered");
+});
+
+test("#118: chat timeout, mid-stream disconnect, and abort do not retry or hang", async () => {
+  const provider = {
+    id: "p1",
+    presetId: "openai",
+    name: "OpenAI",
+    baseUrl: "https://api.example.com/v1",
+    apiKey: "sk-test",
+    models: ["gpt-test"],
+    ready: true
+  };
+  const payload = { providerId: "p1", model: "gpt-test", messages: [{ role: "user", content: "hello" }] };
+
+  // 1. Timeout error does not retry
+  let calls = 0;
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      throw new DOMException("The operation timed out.", "TimeoutError");
+    }),
+    error => error.name === "TimeoutError"
+  );
+  assert.equal(calls, 1);
+
+  // 2. Mid-stream disconnect fails cleanly without retry
+  calls = 0;
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('{"choices":[{"message":'));
+          controller.error(new Error("socket hang up"));
+        }
+      });
+      return new Response(body, { status: 200, headers: { "content-type": "application/json" } });
+    }),
+    /unsupported OpenAI-compatible response shape/
+  );
+  assert.equal(calls, 1);
+
+  // 3. Pre-aborted signal never calls fetch
+  calls = 0;
+  const controller = new AbortController();
+  controller.abort(new DOMException("Aborted", "AbortError"));
+  await assert.rejects(
+    runMultiApiChat([provider], payload, async () => {
+      calls += 1;
+      throw new Error("should not be called");
+    }, { signal: controller.signal }),
+    error => error.name === "AbortError"
+  );
+  assert.equal(calls, 0);
 });

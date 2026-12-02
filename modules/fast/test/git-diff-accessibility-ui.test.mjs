@@ -31,3 +31,51 @@ test('Git failures offer an actual read-only retry and closing restores focus an
  const retry=w.document.querySelector('.pocket-git-empty button');assert.ok(retry);retry.click();await settle();assert.equal(attempts,2);
  w.document.querySelector('#pocketGitClose').click();assert.equal(w.document.body.style.overflow,'');assert.equal(w.document.activeElement.id,'entry');
 });
+
+test('Rename-only entries keep the old and new path consistent and explain the empty patch', async t => {
+  const dom = new JSDOM('<body></body>', { url: 'http://localhost', runScripts: 'outside-only' });
+  t.after(() => dom.window.close());
+  const w = dom.window;
+  w.exports = {};
+  w.require = name => name === './i18n' ? i18nCore : name === './fetch-with-timeout.mjs' ? fetchTimeout : {};
+  w.matchMedia = () => ({ matches: false });
+  const diff = 'diff --git a/old name.txt b/new name.txt\nsimilarity index 100%\nrename from old name.txt\nrename to new name.txt\n';
+  const file = { path: 'new name.txt', originalPath: 'old name.txt', status: ['renamed'], additions: 0, deletions: 0, binary: false };
+  w.fetch = async url => new Response(JSON.stringify(
+    url === '/api/projects' ? { projects: [{ id: 'p1', name: 'A', path: '/a' }] }
+      : url.includes('/git/status') ? { isGit: true, branch: 'main', modified: 1 }
+        : url.includes('/git/files') ? { files: [file], total: 1, hasMore: false }
+          : { isGit: true, path: file.path, originalPath: file.originalPath, diff, scope: 'all', binary: false, status: file.status }
+  ));
+  w.eval(compiled);
+  w.exports.mountWorkspaceTools();
+  w.document.querySelector('.pocket-git-trigger').click();
+  await settle(); await settle();
+  assert.equal(w.document.querySelector('.pocket-git-file strong')?.textContent, 'old name.txt → new name.txt');
+  w.document.querySelector('.pocket-git-file').click();
+  await settle(); await settle();
+  assert.equal(w.document.querySelector('.pocket-diff-toolbar strong')?.textContent, 'old name.txt → new name.txt');
+  assert.ok([...w.document.querySelectorAll('.pocket-git-empty')].some(node => node.textContent === 'File renamed without content changes.'));
+  assert.ok([...w.document.querySelectorAll('.pocket-diff-line.meta')].some(node => node.textContent.includes('rename from old name.txt')));
+});
+
+test('Git metadata distinguishes untracked and modified files without line counts',async t=>{
+ const dom=new JSDOM('<body></body>',{url:'http://localhost',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window;
+ w.exports={};
+ w.require=name=>name==='./i18n'?i18nCore:name==='./fetch-with-timeout.mjs'?fetchTimeout:{};
+ w.matchMedia=()=>({matches:false});
+ w.fetch=async url=>new Response(JSON.stringify(url==='/api/projects'
+  ?{projects:[{id:'p1',name:'A',path:'/a'}]}
+  :url.includes('/git/status')?{isGit:true,branch:'main',modified:1,untracked:1}
+  :{files:[
+   {path:'new.md',status:['untracked'],additions:null,deletions:null},
+   {path:'old.md',status:['modified'],additions:null,deletions:null}
+  ],total:2,hasMore:false}));
+ w.eval(compiled);
+ w.exports.mountWorkspaceTools();
+ w.document.querySelector('.pocket-git-trigger').click();
+ await settle();await settle();
+ assert.deepEqual([...w.document.querySelectorAll('.pocket-git-file-copy small')].map(e=>e.textContent),['new file','modified']);
+});

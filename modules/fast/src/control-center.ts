@@ -6,6 +6,7 @@ import "@xterm/xterm/css/xterm.css";
 import { createDeviceGate, deviceAuthReason, isDeviceAuthError, responseError } from "./device-gate.mjs";
 import { createSheetHeader } from "./sheet-header.mjs";
 import { formatNumber, t, translateServerMessage } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 type ProjectSummary = {
   id: string;
@@ -30,6 +31,7 @@ type TerminalSession = {
   exitCode: number | null;
   signal: string | null;
   seq: number;
+  outputEpoch?: string;
 };
 
 type TerminalRecord = {
@@ -266,6 +268,7 @@ export function mountControlCenter() {
   let terminalSocket: WebSocket | null = null;
   let socketRetryTimer: number | null = null;
   let socketConnecting = false;
+  let socketReconnectAttempts = 0;
   let socketGeneration = 0;
   let terminalResizeObserver: ResizeObserver | null = null;
   let lastSeq = 0;
@@ -812,6 +815,7 @@ export function mountControlCenter() {
     if (socketRetryTimer !== null) window.clearTimeout(socketRetryTimer);
     socketRetryTimer = null;
     socketConnecting = false;
+    socketReconnectAttempts = 0;
     const socket = terminalSocket;
     terminalSocket = null;
     if (terminalView) terminalView.options.disableStdin = true;
@@ -821,10 +825,12 @@ export function mountControlCenter() {
   function scheduleTerminalReconnect(generation: number) {
     if (socketRetryTimer !== null) window.clearTimeout(socketRetryTimer);
     if (!terminalRecord || terminalRecord.session.closed || panel.classList.contains("hidden")) return;
+    const delay = reconnectDelay(socketReconnectAttempts, { baseMs: 700, maxMs: 8000 });
+    socketReconnectAttempts += 1;
     socketRetryTimer = window.setTimeout(() => {
       socketRetryTimer = null;
       if (generation === socketGeneration) void connectTerminalSocket();
-    }, 700);
+    }, delay);
   }
 
   async function connectTerminalSocket() {
@@ -857,6 +863,7 @@ export function mountControlCenter() {
           return;
         }
         socketConnecting = false;
+        socketReconnectAttempts = 0;
         if (terminalView) terminalView.options.disableStdin = false;
         terminalStatus.textContent = t("terminal.connectedStatus", {
           project: record.session.projectName,
@@ -868,7 +875,17 @@ export function mountControlCenter() {
         if (socket !== terminalSocket || typeof event.data !== "string") return;
         try {
           const chunk = JSON.parse(event.data) as TerminalChunk;
-          if (typeof chunk.seq === "number") lastSeq = Math.max(lastSeq, chunk.seq);
+          if (chunk.type === "resync") {
+            terminalView?.reset();
+            lastSeq = 0;
+          }
+          if (typeof chunk.seq === "number") {
+            if (chunk.seq <= lastSeq) {
+              terminalView?.reset();
+              lastSeq = 0;
+            }
+            lastSeq = Math.max(lastSeq, chunk.seq);
+          }
           if (chunk.data) terminalView?.write(chunk.data);
         } catch {
           socket.close(1008, "Invalid terminal output.");
@@ -991,9 +1008,16 @@ export function mountControlCenter() {
     const payload = await jsonOrError<{ session: TerminalSession }>(response);
     if (expectedRevision !== undefined && expectedRevision !== terminalRevision) return;
     if (!terminalRecord) return;
+    const previousOutputEpoch = terminalRecord.session.outputEpoch;
+    const outputEpochChanged = Boolean(
+      previousOutputEpoch && payload.session.outputEpoch && previousOutputEpoch !== payload.session.outputEpoch
+    );
     terminalRecord.session = payload.session;
     saveTerminalRecord(terminalRecord);
-    lastSeq = Math.min(lastSeq, payload.session.seq);
+    if (outputEpochChanged || payload.session.seq < lastSeq) {
+      terminalView?.reset();
+      lastSeq = 0;
+    }
     terminalStatus.textContent = payload.session.closed
       ? t("terminal.closedWithExit", { code: String(payload.session.exitCode ?? "") })
       : t("terminal.reattachedStatus", {

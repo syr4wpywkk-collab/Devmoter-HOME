@@ -11,6 +11,7 @@ async function loadModule(file, cssPattern) {
   const clean = source
     .replace(cssPattern, "")
     .replace(/from "\.\/i18n";/g, `from ${i18nCore};`)
+    .replace(/from "\.\/reconnect-policy\.mjs";/g, `from ${JSON.stringify(new URL("../src/reconnect-policy.mjs", import.meta.url).href)};`)
     .replace(/from "\.\/feature-flags\.mjs";/g, `from ${JSON.stringify(new URL("../src/feature-flags.mjs", import.meta.url).href)};`);
   const { code } = await transform(clean, { loader: "ts", format: "esm", target: "es2022" });
   return import("data:text/javascript;base64," + Buffer.from(code).toString("base64") + "#" + Math.random());
@@ -398,7 +399,14 @@ test("#712 reconnect keeps retrying after failed refreshes, then offers a manual
     backend.sockets[1].close(1006);
     await sleep(200);
     assert.equal(refreshes, 8, "attempts are bounded");
-    assert.deepEqual(timers.filter(ms => ms >= 500), [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000]);
+    // The shared policy jitters each delay into [0.5 * capped, capped], so the
+    // first delay can fall below 500ms; assert the ladder shape, not exact values.
+    const capped = [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000];
+    const delays = timers.filter(ms => ms >= 250);
+    assert.equal(delays.length, 8, "attempts are bounded");
+    delays.forEach((ms, i) => {
+      assert.ok(ms >= capped[i] / 2 && ms <= capped[i], `jittered delay ${i} stays within [${capped[i] / 2}, ${capped[i]}]`);
+    });
     assert.equal(doc.querySelector("[data-rb-retry]").hidden, false);
     assert.doesNotMatch(doc.querySelector("[data-rb-status]").textContent, /再接続/, "no reconnecting status once automatic retries stop");
     env.dom.window.setTimeout = realSetTimeout;

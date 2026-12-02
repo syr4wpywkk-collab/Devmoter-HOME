@@ -4,9 +4,8 @@ import { StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import { AuthApiError, getDetection, markFinding, reopenFinding } from "../../services/auth-api.ts";
-import { coverageGaps, dayChoices, visibleFindings, type DetectionView } from "./model.ts";
+import { coverageGaps, dayChoices, groupFindingsByPriority, paginateFindings, visibleFindings, type DetectionView } from "./model.ts";
 
-const SHOWN = 100;
 const VIEWS: DetectionView[] = ["open", "handled", "all"];
 
 const errorKey = (e: unknown): MessageKey =>
@@ -30,6 +29,10 @@ export function DetectionCenter() {
   const [error, setError] = useState<MessageKey | null>(null);
   const [view, setView] = useState<DetectionView>("open");
   const [severity, setSeverity] = useState<FindingSeverity | "all">("all");
+  const [query, setQuery] = useState("");
+  const [page, setPage] = useState(1);
+  const [lowExpanded, setLowExpanded] = useState(false);
+  const [detailKey, setDetailKey] = useState<string | null>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [state, setState] = useState<DetectionDisposition>("false_positive");
   const [reason, setReason] = useState("");
@@ -47,7 +50,9 @@ export function DetectionCenter() {
   }, []);
   useEffect(load, [load]);
 
-  const shown = useMemo(() => (data ? visibleFindings(data.findings, view, severity) : []), [data, view, severity]);
+  const shown = useMemo(() => (data ? visibleFindings(data.findings, view, severity, query) : []), [data, view, severity, query]);
+  const paged = useMemo(() => paginateFindings(shown, page), [shown, page]);
+  const groups = useMemo(() => groupFindingsByPriority(paged.items), [paged.items]);
   const gaps = useMemo(() => (data ? coverageGaps(data.coverage) : []), [data]);
   const handled = data?.findings.filter((f) => f.disposition).length ?? 0;
   const run = (op: () => Promise<unknown>) => {
@@ -107,13 +112,29 @@ export function DetectionCenter() {
                   <div className="dm-segmented" role="group" aria-label={t("detection.view")}>
                     {VIEWS.map((v) => (
                       <label key={v}>
-                        <input type="radio" name="detection-view" value={v} checked={view === v} onChange={() => setView(v)} />
+                        <input
+                          type="radio"
+                          name="detection-view"
+                          value={v}
+                          checked={view === v}
+                          onChange={() => {
+                            setView(v);
+                            setPage(1);
+                          }}
+                        />
                         <span>{t(`detection.view.${v}` as MessageKey)}</span>
                       </label>
                     ))}
                   </div>
                   <label className="dm-field">
-                    <select aria-label={t("detection.severity")} value={severity} onChange={(e) => setSeverity(e.target.value as FindingSeverity | "all")}>
+                    <select
+                      aria-label={t("detection.severity")}
+                      value={severity}
+                      onChange={(e) => {
+                        setSeverity(e.target.value as FindingSeverity | "all");
+                        setPage(1);
+                      }}
+                    >
                       <option value="all">{t("detection.severity.all")}</option>
                       {[...FINDING_SEVERITIES].reverse().map((s) => (
                         <option key={s} value={s}>
@@ -122,11 +143,23 @@ export function DetectionCenter() {
                       ))}
                     </select>
                   </label>
+                  <label className="dm-field">
+                    <input
+                      type="search"
+                      aria-label={t("detection.search")}
+                      placeholder={t("detection.searchPlaceholder")}
+                      value={query}
+                      onChange={(e) => {
+                        setQuery(e.target.value);
+                        setPage(1);
+                      }}
+                    />
+                  </label>
                 </div>
               </div>
               {shown.length === 0 ? <p className="dm-muted">{t("detection.none")}</p> : null}
-              <ul className="dm-detect__list">
-                {shown.slice(0, SHOWN).map((f) => (
+              {(() => {
+                const renderFinding = (f: DetectionFinding) => (
                   <li key={f.key}>
                     <div className="dm-detect__finding">
                       <StatusBadge tone={f.disposition ? "neutral" : f.severity === "high" || f.severity === "critical" ? "danger" : "warning"} label={t(`severity.${f.severity}` as MessageKey)} />
@@ -143,16 +176,28 @@ export function DetectionCenter() {
                             <span className="dm-muted"> — {t("detection.markedBy", { who: f.disposition.by, until: when(f.disposition.expiresAt) })}</span>
                           </div>
                         ) : null}
+                        {detailKey === f.key ? (
+                          <div className="dm-detect__mark">
+                            <span className="dm-muted">
+                              {t("detection.fingerprint")}: <code>{f.fingerprint}</code>
+                            </span>
+                          </div>
+                        ) : null}
                       </div>
-                      {f.disposition ? (
-                        <button type="button" className="dm-button" onClick={() => run(() => reopenFinding(f.key))}>
-                          {t("detection.reopen")}
+                      <div className="dm-detect__actions">
+                        <button type="button" className="dm-button" onClick={() => setDetailKey(detailKey === f.key ? null : f.key)}>
+                          {detailKey === f.key ? t("detection.detailsHide") : t("detection.details")}
                         </button>
-                      ) : editing !== f.key ? (
-                        <button type="button" className="dm-button" onClick={() => edit(f)}>
-                          {t("detection.record")}
-                        </button>
-                      ) : null}
+                        {f.disposition ? (
+                          <button type="button" className="dm-button" onClick={() => run(() => reopenFinding(f.key))}>
+                            {t("detection.reopen")}
+                          </button>
+                        ) : editing !== f.key ? (
+                          <button type="button" className="dm-button" onClick={() => edit(f)}>
+                            {t("detection.record")}
+                          </button>
+                        ) : null}
+                      </div>
                     </div>
                     {editing === f.key ? (
                       <form
@@ -195,9 +240,39 @@ export function DetectionCenter() {
                       </form>
                     ) : null}
                   </li>
-                ))}
-              </ul>
-              {shown.length > SHOWN ? <p className="dm-muted">{t("securityCenter.findingsMore", { count: shown.length - SHOWN })}</p> : null}
+                );
+                return (
+                  <>
+                    {groups.highPriority.length > 0 ? (
+                      <div>
+                        <h4>{t("detection.group.highPriority", { count: groups.highPriority.length })}</h4>
+                        <ul className="dm-detect__list">{groups.highPriority.map(renderFinding)}</ul>
+                      </div>
+                    ) : null}
+                    {groups.lowPriority.length > 0 ? (
+                      <div>
+                        <button type="button" className="dm-button" aria-expanded={lowExpanded} onClick={() => setLowExpanded((v) => !v)}>
+                          {t("detection.group.lowPriority", { count: groups.lowPriority.length })}
+                        </button>
+                        {lowExpanded ? <ul className="dm-detect__list">{groups.lowPriority.map(renderFinding)}</ul> : null}
+                      </div>
+                    ) : null}
+                  </>
+                );
+              })()}
+              {paged.totalPages > 1 ? (
+                <div className="dm-detect__bar">
+                  <span className="dm-muted">{t("detection.pageInfo", { page: paged.page, totalPages: paged.totalPages, total: paged.total })}</span>
+                  <div className="dm-detect__actions">
+                    <button type="button" className="dm-button" disabled={paged.page <= 1} onClick={() => setPage((p) => Math.max(1, p - 1))}>
+                      {t("detection.prevPage")}
+                    </button>
+                    <button type="button" className="dm-button" disabled={paged.page >= paged.totalPages} onClick={() => setPage((p) => Math.min(paged.totalPages, p + 1))}>
+                      {t("detection.nextPage")}
+                    </button>
+                  </div>
+                </div>
+              ) : null}
             </div>
 
             <div>

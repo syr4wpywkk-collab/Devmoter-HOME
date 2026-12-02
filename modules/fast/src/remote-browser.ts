@@ -1,6 +1,7 @@
 import { fastAppPath, fastWebSocketUrl } from "./home-mount-paths.mjs";
 import "./remote-browser.css";
 import { t } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 // Remote browser tab: shows the host Chromium session over the ticketed
 // devmoter-browser.v1 WebSocket and sends fixed-schema actions back. CDP never
@@ -194,7 +195,6 @@ function createRemoteBrowser() {
   let socketGeneration = 0;
   let refreshSequence = 0;
   let reconnectTimer: number | null = null;
-  let reconnectDelay = RECONNECT_MIN_MS;
   let reconnectAttempts = 0;
   let keepStatusOnOpen = false;
   let nextActionId = 1;
@@ -381,8 +381,7 @@ function createRemoteBrowser() {
       return;
     }
     setStatus(t("remoteBrowser.reconnecting"));
-    const delay = reconnectDelay;
-    reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
+    const delay = reconnectDelay(reconnectAttempts, { baseMs: RECONNECT_MIN_MS, maxMs: RECONNECT_MAX_MS });
     reconnectAttempts += 1;
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
@@ -422,7 +421,6 @@ function createRemoteBrowser() {
       let ended = false;
       ws.onopen = () => {
         if (ws !== socket) return;
-        reconnectDelay = RECONNECT_MIN_MS;
         reconnectAttempts = 0;
         if (keepStatusOnOpen) keepStatusOnOpen = false;
         else setStatus("");
@@ -684,7 +682,6 @@ function createRemoteBrowser() {
   }
   startButton.addEventListener("click", () => void start());
   retryButton.addEventListener("click", () => {
-    reconnectDelay = RECONNECT_MIN_MS;
     reconnectAttempts = 0;
     void refresh();
   });
@@ -704,7 +701,6 @@ function createRemoteBrowser() {
     if (isOpen) return;
     isOpen = true;
     panel.hidden = false;
-    reconnectDelay = RECONNECT_MIN_MS;
     reconnectAttempts = 0;
     setStatus("");
     window.dispatchEvent(new window.CustomEvent("devmoter:workspace-panel-changed", { detail: { tab: "browser", open: true } }));

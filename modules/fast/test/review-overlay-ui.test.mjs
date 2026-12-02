@@ -62,7 +62,7 @@ async function setupReview(t, options={}) {
  const dom=new JSDOM('<body><div id="workflowMount"></div></body>',{url:'http://localhost',runScripts:'outside-only'});
  t.after(()=>dom.window.close());
  const projects=options.projects??[{id:'p1',name:'Demo',path:'/demo'}];
- const state={changes:options.changes??reviewChanges(),isGit:options.isGit??true,failGit:false,failChanges:false,requests:[],copied:[],pendingChanges:null,pendingGit:null};
+ const state={changes:options.changes??reviewChanges(),isGit:options.isGit??true,untracked:options.untracked??0,failGit:false,failChanges:false,requests:[],copied:[],pendingChanges:null,pendingGit:null};
  dom.window.exports={};dom.window.require=name=>{if(name==='./project-labels.mjs')return projectLabels;if(name==='./sheet-header.mjs')return sheetHeader;if(name==='./i18n')return i18nCore;if(name==='./api-error.mjs')return apiError;throw new Error('unexpected module '+name);};
  dom.window.fetch=async(url,init={})=>{
   const method=String(init.method||'GET').toUpperCase();
@@ -71,8 +71,8 @@ async function setupReview(t, options={}) {
   if(url==='/api/projects')return json({projects});
   if(String(url).endsWith('/git/status')){
    if(state.failGit)return json({error:'boom'},500);
-   if(state.pendingGit){const captured=state.isGit;const gate=state.pendingGit;state.pendingGit=null;await gate;return json({isGit:captured});}
-   return json({isGit:state.isGit});
+   if(state.pendingGit){const captured=state.isGit;const untracked=state.untracked;const gate=state.pendingGit;state.pendingGit=null;await gate;return json({isGit:captured,untracked});}
+   return json({isGit:state.isGit,untracked:state.untracked});
   }
   if(String(url).endsWith('/changes')){
    if(state.failChanges)return json({error:'boom'},500);
@@ -335,4 +335,18 @@ test('Non-Git applied proposals disable commit controls until Git is available',
  doc.querySelector('#wfRefresh').click();
  await settle();
  assert.equal(controls().every(control=>!control.disabled),true);
+});
+
+test('Review explains untracked files without creating proposals or mutating Git',async t=>{
+ const {doc,state,settle,mutations}=await setupReview(t,{changes:[],untracked:5});
+ const notice=doc.querySelector('#wfUntrackedNotice');
+ assert.equal(notice.classList.contains('hidden'),false);
+ assert.match(notice.textContent,/Untracked files \(5\).*excluded from Working diff/);
+ assert.match(doc.querySelector('#wfChanges').textContent,/No changes to review/);
+ state.untracked=0;
+ doc.querySelector('#wfRefresh').click();
+ await settle();
+ assert.equal(notice.classList.contains('hidden'),true);
+ assert.equal(notice.textContent,'');
+ assert.deepEqual(mutations(),[]);
 });

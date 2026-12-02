@@ -7,9 +7,10 @@ import ts from "typescript-legacy";
 import { JSDOM } from "jsdom";
 import * as deviceGate from "../src/device-gate.mjs";
 import * as sheetHeader from "../src/sheet-header.mjs";
+import * as reconnectPolicy from "../src/reconnect-policy.mjs";
 
 const source = await readFile(new URL("../src/control-center.ts", import.meta.url), "utf8");
-const compiled = ts.transpileModule(source.replace(/^import (?!.*(device-gate|sheet-header|i18n)).*;\s*$/gm, ""), {
+const compiled = ts.transpileModule(source.replace(/^import (?!.*(device-gate|sheet-header|i18n|reconnect-policy)).*;\s*$/gm, ""), {
   compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.CommonJS }
 }).outputText;
 
@@ -17,7 +18,7 @@ const settle = async () => {
   for (let index = 0; index < 10; index++) await new Promise(resolve => setImmediate(resolve));
 };
 
-const session = ({ id = "terminal-one", persistent = true, name = "api-dev", seq = 4 } = {}) => ({
+const session = ({ id = "terminal-one", persistent = true, name = "api-dev", seq = 4, outputEpoch = "output-epoch" } = {}) => ({
   id,
   name,
   persistent,
@@ -32,7 +33,8 @@ const session = ({ id = "terminal-one", persistent = true, name = "api-dev", seq
   closed: false,
   exitCode: null,
   signal: null,
-  seq
+  seq,
+  outputEpoch
 });
 
 function mount({ fetch, confirm = () => true, prompt = () => null, storedRecord = null } = {}) {
@@ -54,8 +56,10 @@ function mount({ fetch, confirm = () => true, prompt = () => null, storedRecord 
   window.localStorage.setItem("opencode-pocket-project", "project-a");
   if (storedRecord) window.sessionStorage.setItem("devmoter-terminal-record", JSON.stringify(storedRecord));
 
+  const terminalInstances = [];
   class FakeTerminal {
     constructor(options) {
+      terminalInstances.push(this);
       this.options = options;
       this.cols = 80;
       this.rows = 24;
@@ -65,7 +69,7 @@ function mount({ fetch, confirm = () => true, prompt = () => null, storedRecord 
     onData(callback) { this.dataHandler = callback; }
     onResize(callback) { this.resizeHandler = callback; }
     write(data) { this.writes ||= []; this.writes.push(data); }
-    reset() { this.resetCalled = true; }
+    reset() { this.resetCount = (this.resetCount || 0) + 1; this.resetCalled = true; }
     input() {}
   }
   class FakeFitAddon { fit() {} }
@@ -98,7 +102,7 @@ function mount({ fetch, confirm = () => true, prompt = () => null, storedRecord 
   vm.runInNewContext(compiled, {
     exports,
     module,
-    require: name => name === "./device-gate.mjs" ? deviceGate : name === "./sheet-header.mjs" ? sheetHeader : name === "./i18n" ? i18nCore : name === "@xterm/xterm"
+    require: name => name === "./device-gate.mjs" ? deviceGate : name === "./sheet-header.mjs" ? sheetHeader : name === "./i18n" ? i18nCore : name === "./reconnect-policy.mjs" ? reconnectPolicy : name === "@xterm/xterm"
       ? { Terminal: FakeTerminal }
       : name === "@xterm/addon-fit"
         ? { FitAddon: FakeFitAddon }
@@ -120,7 +124,7 @@ function mount({ fetch, confirm = () => true, prompt = () => null, storedRecord 
     clearTimeout: window.clearTimeout.bind(window)
   });
   module.exports.mountControlCenter();
-  return { dom, window, document: window.document, socketInstances };
+  return { dom, window, document: window.document, socketInstances, terminalInstances };
 }
 
 function response(payload, status = 200) {
@@ -173,6 +177,7 @@ test("explicit start sends scoped create data, attaches through a one-use ticket
   const requests = [];
   let ticketNumber = 0;
   const created = session();
+  let infoSession = created;
   const app = mount({ fetch: async (path, init = {}) => {
     const url = String(path);
     const method = init.method || "GET";
@@ -181,7 +186,7 @@ test("explicit start sends scoped create data, attaches through a one-use ticket
     if (url === "/api/terminal/sessions" && method === "GET") return response({ sessions: [created] });
     if (url === "/api/terminal/sessions" && method === "POST") return response({ session: created, token: "test-session-token" });
     if (url.endsWith("/socket-ticket")) return response({ ticket: `test-ticket-${++ticketNumber}` });
-    if (url === "/api/terminal/sessions/terminal-one" && method === "GET") return response({ session: created });
+    if (url === "/api/terminal/sessions/terminal-one" && method === "GET") return response({ session: infoSession });
     return response({ error: `Unexpected request: ${method} ${url}` }, 404);
   } });
   t.after(() => app.dom.window.close());
@@ -221,11 +226,18 @@ test("explicit start sends scoped create data, attaches through a one-use ticket
   assert.equal(firstSocket.url, "wss://devmoter.example/api/terminal/sessions/terminal-one/socket?after=0");
   assert.deepEqual(Array.from(firstSocket.protocols), ["devmoter-terminal.v1", "devmoter-ticket.test-ticket-1"]);
   firstSocket.open();
+  firstSocket.onmessage({ data: JSON.stringify({ seq: 1, stream: "stdout", data: "before disconnect\r\n" }) });
+  firstSocket.onmessage({ data: JSON.stringify({ seq: 2, stream: "stdout", data: "old shell output\r\n" }) });
+  firstSocket.onmessage({ data: JSON.stringify({ seq: 1, stream: "stdout", data: "resynchronized redraw\r\n" }) });
+  assert.equal(app.terminalInstances[0].resetCalled, true, "a lower server sequence means the output epoch restarted");
+  assert.deepEqual(app.terminalInstances[0].writes, ["before disconnect\r\n", "old shell output\r\n", "resynchronized redraw\r\n"]);
 
   app.document.querySelector(".dm-sheet-head-close").click();
   assert.deepEqual(firstSocket.closeCall, { code: 1000, reason: "Client detached." });
   assert.equal(requests.some(item => item.url === "/api/terminal/sessions/terminal-one" && item.method === "DELETE"), false);
   assert.ok(app.window.sessionStorage.getItem("devmoter-terminal-record"), "the reattach record survives panel close");
+  infoSession = { ...created, seq: 8, outputEpoch: "server-restarted-epoch" };
+  const resetsBeforeReopen = app.terminalInstances[0].resetCount;
 
   app.document.querySelector(".dm-tools-launcher").click();
   await settle();
@@ -234,7 +246,9 @@ test("explicit start sends scoped create data, attaches through a one-use ticket
   assert.equal(new Headers(reattach.init.headers).get("x-devmoter-terminal-token"), "test-session-token");
   assert.equal(ticketNumber, 2, "reopen obtains a fresh single-use socket ticket");
   assert.equal(app.socketInstances.length, 2);
+  assert.equal(app.socketInstances[1].url, "wss://devmoter.example/api/terminal/sessions/terminal-one/socket?after=0");
   assert.deepEqual(Array.from(app.socketInstances[1].protocols), ["devmoter-terminal.v1", "devmoter-ticket.test-ticket-2"]);
+  assert.equal(app.terminalInstances[0].resetCount, resetsBeforeReopen + 1, "a changed output epoch resets stale terminal state even when sequence numbers overlap");
   assert.equal(requests.some(item => item.url === "/api/terminal/sessions/terminal-one" && item.method === "DELETE"), false);
 });
 
