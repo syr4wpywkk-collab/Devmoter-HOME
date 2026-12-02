@@ -1326,7 +1326,18 @@ export function mountSettingsPanel() {
           return;
         }
         if (action === "account:github-cancel") {
+          const flowId = githubLink?.flowId || "";
           githubLink = null;
+          try {
+            if (flowId) {
+              await request("/api/auth/github/cancel", {
+                method: "POST",
+                body: JSON.stringify({ flowId })
+              });
+            }
+          } catch (error) {
+            toast(errorMessage(error, t("settings.account.githubCancelFailed")));
+          }
           await renderAccount();
           return;
         }

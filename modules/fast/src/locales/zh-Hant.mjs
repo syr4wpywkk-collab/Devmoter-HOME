@@ -472,6 +472,7 @@ export const zhHant = {
   "settings.account.githubExpired": "GitHub 連線逾時。",
   "settings.account.githubLinked": "GitHub 已連結。",
   "settings.account.githubVerifyFailed": "無法驗證 GitHub 連線。",
+  "settings.account.githubCancelFailed": "無法在此主機上取消 GitHub 連線。",
   "settings.account.connectFailed": "無法啟動連線。",
   "settings.account.ownerCopied": "已複製擁有者 ID。",
   "settings.account.confirmDisconnect": "確定要中斷與 {provider} 的連結嗎？",

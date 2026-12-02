@@ -1829,6 +1829,11 @@ async function externalAuthRoute(req, res, url) {
       if (cookies) jsonWithCookie(res, 200, payload, cookies); else json(res, 200, payload);
       return true;
     }
+    if (req.method === "POST" && url.pathname === "/api/auth/github/cancel") {
+      const result = externalAuth.cancelGithub(req, (await readJson(req, 64 * 1024))?.flowId);
+      jsonWithCookie(res, 200, { ok: true }, result.clearCookie);
+      return true;
+    }
     const disconnect = url.pathname.match(/^\/api\/auth\/providers\/(github|google|microsoft)\/disconnect$/);
     if (req.method === "POST" && disconnect) {
       const session = await requireOwner(req);
@@ -1869,7 +1874,9 @@ async function externalAuthRoute(req, res, url) {
       res.writeHead(302, { location: `/login.html?auth_error=${callback[1]}`, "cache-control": "no-store" }); res.end();
     } else {
       const status = Number(error.status || 400);
-      json(res, status, { error: status >= 500 ? "Sign-in is temporarily unavailable on this host" : safeText(error.message, REDACTED_SECRETS, 500) });
+      const body = { error: status >= 500 ? "Sign-in is temporarily unavailable on this host" : safeText(error.message, REDACTED_SECRETS, 500) };
+      if (error.clearCookie) jsonWithCookie(res, status, body, error.clearCookie);
+      else json(res, status, body);
     }
   }
   return true;
