@@ -381,3 +381,53 @@ test("project index drops deleted files on rebuild and minimizes returned search
     await rm(root, { recursive: true, force: true });
   }
 });
+
+test("project index reflects file modification, rename, deletion, and recovers after interrupted indexing", async () => {
+  const { rename: fsRename } = await import("node:fs/promises");
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-freshness-"));
+  const projectRoot = join(root, "project");
+  const stateDir = join(root, "state");
+  try {
+    await mkdir(join(projectRoot, "src"), { recursive: true });
+    await writeFile(join(projectRoot, "src", "alpha.ts"), "export function alphaOld() { return 1; }\n");
+    await writeFile(join(projectRoot, "src", "beta.ts"), "export function betaKeep() { return 2; }\n");
+    await writeFile(join(projectRoot, "src", "gamma.ts"), "export function gammaDelete() { return 3; }\n");
+
+    const project = { id: "p4", name: "Freshness", path: projectRoot };
+    const index = createProjectIndex({ stateDir, resolveProject: async () => project });
+
+    await index.rebuild(project.id);
+    assert.ok((await index.search(project.id, "alphaOld")).results.length >= 1);
+    assert.ok((await index.search(project.id, "betaKeep")).results.length >= 1);
+    assert.ok((await index.search(project.id, "gammaDelete")).results.length >= 1);
+
+    // 1. Modify alpha.ts, 2. Rename beta.ts -> beta-renamed.ts, 3. Delete gamma.ts
+    await writeFile(join(projectRoot, "src", "alpha.ts"), "export function alphaNew() { return 10; }\n");
+    await fsRename(join(projectRoot, "src", "beta.ts"), join(projectRoot, "src", "beta-renamed.ts"));
+    await rm(join(projectRoot, "src", "gamma.ts"));
+
+    // 4. Simulate leftover .tmp file from an interrupted writeIndex
+    await writeFile(join(stateDir, `${project.id}.json.99999.deadbeef.tmp`), "{corrupted", "utf8");
+
+    await index.rebuild(project.id);
+
+    // Old content/paths/symbols must not remain
+    assert.equal((await index.search(project.id, "alphaOld")).results.length, 0);
+    assert.equal((await index.search(project.id, "gammaDelete")).results.length, 0);
+
+    // New content and renamed path must be present
+    const alphaNew = await index.search(project.id, "alphaNew");
+    assert.ok(alphaNew.results.length >= 1);
+    assert.equal(alphaNew.results[0].path, "src/alpha.ts");
+
+    const betaRes = await index.search(project.id, "betaKeep");
+    assert.ok(betaRes.results.length >= 1);
+    assert.equal(betaRes.results[0].path, "src/beta-renamed.ts");
+
+    const map = await index.repoMap(project.id);
+    assert.ok(!map.symbols.some(s => s.name === "gammaDelete"));
+    assert.ok(map.symbols.some(s => s.name === "alphaNew"));
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
