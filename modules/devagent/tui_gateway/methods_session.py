@@ -239,11 +239,8 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
     idem_key = _str_param(params, "idempotency_key") or None
     if idem_key is not None:
         with _sessions_lock:
-            # Drop expired entries while we're here.
             now_for_gc = time.time()
-            expired = [k for k, (_, ts) in _idempotency_keys.items() if now_for_gc - ts > _IDEMPOTENCY_KEY_TTL]
-            for k in expired:
-                _idempotency_keys.pop(k, None)
+            _prune_idempotency_keys(now_for_gc)
             existing = _idempotency_keys.get(idem_key)
             if existing is not None:
                 existing_sid, _ = existing
@@ -333,6 +330,7 @@ def _create_session(rid, params: dict, *, copy_parent_history: bool = False) -> 
         _register_session_cwd(_sessions[sid])
         if idem_key is not None:
             _idempotency_keys[idem_key] = (sid, now)
+            _prune_idempotency_keys(now)
     if session_model_override:
         # A composer pick rides in as this override and beats model.default for the whole session;
         # name both so agent.log alone explains which model a new chat runs, and why (#107410).

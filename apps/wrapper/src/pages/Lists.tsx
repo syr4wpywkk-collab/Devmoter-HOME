@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { bytes, get, time } from "../api.ts";
+import { bytes, get, time, isHomeMounted } from "../api.ts";
 import type { Shared } from "../App.tsx";
 import type { Activity } from "../types.ts";
 import { PageHeader, Empty, StatusText } from "./common.tsx";
@@ -21,10 +21,23 @@ export function Backend({ apps }: Shared) {
   );
 }
 
+const DATABASE_ENGINE_STATUS = [
+  { id: "sqlite", name: "SQLite", status: "導入済み", detail: "Wrapper ローカル。ブックマーク等のアプリ専用データだけに使用" },
+  { id: "postgresql", name: "PostgreSQL", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" },
+  { id: "duckdb", name: "DuckDB", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" },
+  { id: "valkey", name: "Valkey", status: "未導入", detail: "BASE に存在。Wrapper の生成器とアプリ単位認可は未実装" }
+] as const;
+
 export function Databases({ apps }: Shared) {
   return (
     <>
-      <PageHeader title="データベース">データベースはアプリごとに別ファイルです。アプリを削除してもデータは指定しない限り残ります。PostgreSQL / DuckDB / Valkey は Phase 3 の予定です。</PageHeader>
+      <PageHeader title="データベース">SQLite だけが生成済みです。PostgreSQL / DuckDB / Valkey は BASE に存在しますが Wrapper では未導入なので、選択しても SQLite に置き換えず、承認・生成できない状態として表示します。</PageHeader>
+      <h2>エンジン状態</h2>
+      <table><thead><tr><th scope="col">エンジン</th><th scope="col">Wrapper 状態</th><th scope="col">根拠</th></tr></thead>
+        <tbody>{DATABASE_ENGINE_STATUS.map((engine) => <tr key={engine.id}><td>{engine.name}</td><td className={engine.status === "導入済み" ? "yes" : "no"}>{engine.status}</td><td>{engine.detail}</td></tr>)}</tbody>
+      </table>
+      <h2>アプリのデータ</h2>
+      <p className="muted">SQLite のデータはアプリごとに別ファイルです。アプリを削除してもデータは指定しない限り残ります。</p>
       {apps.length === 0 ? <Empty>アプリがありません。</Empty> : (
         <table><thead><tr><th scope="col">アプリ</th><th scope="col">エンジン</th><th scope="col">理由</th><th scope="col" className="num">データ容量</th></tr></thead>
           <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td>{a.proposal.database.engine}</td><td>{a.proposal.database.reason}</td><td className="num">{bytes(a.dataBytes)}</td></tr>)}</tbody>
@@ -54,7 +67,7 @@ export function Deployments({ apps, boot }: Shared) {
       <PageHeader title="デプロイ">ローカル専用です。生成アプリは 127.0.0.1 のポート {boot.settings.appPortRange[0]}〜{boot.settings.appPortRange[1]} で起動します。社内・インターネットへの公開は、この版では行いません。</PageHeader>
       {apps.length === 0 ? <Empty>アプリがありません。</Empty> : (
         <table><thead><tr><th scope="col">アプリ</th><th scope="col">状態</th><th scope="col">URL</th><th scope="col">方式</th><th scope="col">起動</th></tr></thead>
-          <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td><StatusText status={a.status} /></td><td className="mono">{a.running ? <a href={a.running.url} target="_blank" rel="noopener noreferrer">{a.running.url}</a> : "—"}</td><td>{a.running?.kind === "sandboxed" ? "サンドボックス" : a.running ? "静的" : "—"}</td><td>{time(a.running?.startedAt)}</td></tr>)}</tbody>
+          <tbody>{apps.map((a) => <tr key={a.id}><td><a href={`#/apps/${a.id}`}>{a.name}</a></td><td><StatusText status={a.status} /></td><td className="mono">{a.running ? (isHomeMounted() ? "ホストでのみ開けます" : <a href={a.running.url} target="_blank" rel="noopener noreferrer">{a.running.url}</a>) : "—"}</td><td>{a.running?.kind === "sandboxed" ? "サンドボックス" : a.running ? "静的" : "—"}</td><td>{time(a.running?.startedAt)}</td></tr>)}</tbody>
         </table>
       )}
     </>

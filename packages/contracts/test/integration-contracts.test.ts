@@ -87,6 +87,8 @@ test("health reports validate canonical and reject unsafe detail", () => {
   assert.ok(validateModuleHealthReport({ ...good, error: undefined }).some((i) => i.code === "missing_error"));
   assert.ok(validateModuleHealthReport({ ...good, details: { apiKey: "x" } }).some((i) => i.code === "secret_field"));
   assert.ok(validateModuleHealthReport({ ...good, details: { upstream: "line\nraw" } }).some((i) => i.code === "unsafe_text"));
+  assert.ok(validateModuleHealthReport({ ...good, details: { upstream: "password=correct-horse-1" } }).some((i) => i.code === "secret_value"));
+  assert.ok(validateModuleHealthReport({ ...good, details: { upstream: "uses ghp_Zx9Yw8Vu7Ts6Rq5Po4Nm" } }).some((i) => i.code === "secret_value"));
 });
 
 test("legacy health forms are compatibility input, not canonical output", () => {
@@ -132,6 +134,8 @@ test("capability discovery rejects planned endpoints and unknown internal requir
 test("current and legacy errors normalize without treating legacy text as a safe message", () => {
   const current = { error: { code: "timeout", message: "timed out", retryable: true } };
   assert.deepEqual(validateModuleErrorResponse(current), []);
+  assert.ok(validateModuleErrorResponse({ error: { code: "unavailable", message: "upstream said Bearer abcdefghijklmnop" } }).some((i) => i.code === "secret_value"));
+  assert.ok(validateModuleErrorResponse({ error: { code: "unavailable", message: "unavailable", details: { cause: "api_key=abcd1234abcd" } } }).some((i) => i.code === "secret_value"));
   assert.deepEqual(normalizeModuleError(current), { format: "current", code: "timeout", message: "timed out", retryable: true, requestId: null, details: null });
   assert.deepEqual(normalizeModuleError({ error: "not-found" }), { format: "legacy-string", code: "not-found", message: null, retryable: null, requestId: null, details: null });
   assert.equal(normalizeModuleError({ error: { code: "bad" } }), null);

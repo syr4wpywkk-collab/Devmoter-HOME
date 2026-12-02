@@ -2078,6 +2078,32 @@ def test_session_create_idempotency_key_expires_with_session(server, monkeypatch
     assert len(server._sessions) == 1
 
 
+def test_session_create_idempotency_registry_is_bounded(server, monkeypatch):
+    """Capacity pressure evicts the oldest replay keys rather than growing without bound."""
+    _stub_session_create_dependencies(server, monkeypatch)
+    monkeypatch.setattr(server, "_IDEMPOTENCY_KEY_MAX", 2)
+    created = {}
+
+    for index in range(3):
+        response = server.handle_request({
+            "id": f"c{index}", "method": "session.create",
+            "params": {"cols": 96, "source": "desktop", "idempotency_key": f"key-{index}"}})
+        assert "error" not in response, response.get("error")
+        created[f"key-{index}"] = response["result"]["session_id"]
+
+    assert len(server._idempotency_keys) == 2
+    assert "key-0" not in server._idempotency_keys
+    assert set(server._idempotency_keys) == {"key-1", "key-2"}
+
+    retry = server.handle_request({
+        "id": "retry", "method": "session.create",
+        "params": {"cols": 96, "source": "desktop", "idempotency_key": "key-2"}})
+    assert "error" not in retry, retry.get("error")
+    assert retry["result"]["session_id"] == created["key-2"]
+    assert len(server._sessions) == 3
+    assert len(server._idempotency_keys) == 2
+
+
 def test_session_branch_stored_accepts_idempotency_key(server, monkeypatch):
     """The desktop's whole-session branch (session.branch_stored) rides the same
     create plumbing and sends idempotency_key on EVERY branch (#65410): the

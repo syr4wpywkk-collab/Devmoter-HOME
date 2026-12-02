@@ -133,17 +133,23 @@ function sanitizeState(raw) {
 export function createSessionControl({ homeDir, inspectSession, dispatchQueued, interruptSession }) {
   const stateFile = join(homeDir, ".local", "state", "devmoter-fast", "session-control.json");
   let state = null;
+  let loadPromise = null;
   let writeChain = Promise.resolve();
   let reconciling = false;
 
   async function ensureLoaded() {
     if (state) return state;
-    try {
-      state = sanitizeState(JSON.parse(await readFile(stateFile, "utf8")));
-    } catch {
-      state = defaultState();
+    if (!loadPromise) {
+      loadPromise = (async () => {
+        try {
+          state = sanitizeState(JSON.parse(await readFile(stateFile, "utf8")));
+        } catch {
+          state = defaultState();
+        }
+        return state;
+      })();
     }
-    return state;
+    return loadPromise;
   }
 
   function addEvent(target, event) {

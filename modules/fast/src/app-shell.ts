@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./app-shell.css";
 import type { MainSurface } from "./surface-navigation.mjs";
 import { shouldUseUnifiedWorkspace } from "./unified-ui-mode.mjs";
@@ -24,7 +25,7 @@ function escapeHtml(value: unknown) {
 type Backend = "opencode" | "codex" | "api" | "deepseek" | "devin" | "qwen" | "integrations";
 
 type ShellOptions = {
-  switchBackend: (backend: Backend) => void;
+  switchBackend: (backend: Backend) => void | Promise<void>;
   initialBackend?: Backend;
   initialSurface?: MainSurface;
   openHome: () => void;
@@ -97,7 +98,7 @@ export function mountUnifiedFeatureShell(options: ShellOptions) {
   let toastTimer = 0;
   let sidebarReturnFocus: HTMLElement | null = null;
   const toolsAi = mountToolsAi(root.querySelector<HTMLElement>("[data-tools-ai-root]")!, {
-    openSettings: () => { closeSidebar(); options.switchBackend("api"); window.requestAnimationFrame(() => document.querySelector<HTMLButtonElement>("#apiSettingsTop")?.click()); }
+    openSettings: () => { closeSidebar(); afterBackendReady("api", () => document.querySelector<HTMLButtonElement>("#apiSettingsTop")?.click()); }
   });
   // Keep the SAME Stop control outside the scrolling content.
   root.querySelector(".dm-shell-sidebar-head")!.insertBefore(toolsAi.stopButton, root.querySelector("[data-shell-close]"));
@@ -169,6 +170,19 @@ export function mountUnifiedFeatureShell(options: ShellOptions) {
     }
   }
 
+  function afterBackendReady(backend: Backend, action: () => void) {
+    const ready = options.switchBackend(backend);
+    const runWhenReady = () => window.setTimeout(() => {
+      try {
+        action();
+      } catch (error) {
+        notify(error instanceof Error ? error.message : String(error));
+      }
+    }, 0);
+    if (ready) void ready.then(runWhenReady, () => notify(t("shell.featureUnavailable")));
+    else runWhenReady();
+  }
+
   trigger.addEventListener("click", () => {
     if (sidebar.classList.contains("open")) closeSidebar();
     else openSidebar();
@@ -188,16 +202,16 @@ export function mountUnifiedFeatureShell(options: ShellOptions) {
         options.switchBackend(normalizeVisibleBackend(lastBackend));
         break;
       }
-      case "projects": options.switchBackend("codex"); updateBackend("codex"); window.setTimeout(() => clickExisting("#cxProjectsNav"), 0); break;
+      case "projects": updateBackend("codex"); afterBackendReady("codex", () => clickExisting("#cxProjectsNav")); break;
       case "mission-control": window.dispatchEvent(new CustomEvent("devmoter:open-mission-control")); break;
-      case "office": void import("./office").then(module => module.openOffice({ configureAi: () => { options.switchBackend("api"); updateBackend("api"); window.setTimeout(() => clickExisting("#apiSettingsTop"), 0); } })).catch(() => notify(t("shell.officeOpenFailed"))); break;
+      case "office": void import("./office").then(module => module.openOffice({ configureAi: () => { updateBackend("api"); afterBackendReady("api", () => clickExisting("#apiSettingsTop")); } })).catch(() => notify(t("shell.officeOpenFailed"))); break;
       case "terminal": openToolsTab("terminal"); break;
       case "git": clickExisting(".pocket-git-trigger"); break;
       case "review": clickExisting("#wfLaunch"); break;
       case "agents": clickExisting("#devmoterAgentLauncher"); break;
       case "sessions": clickExisting(".sc-fab"); break;
       case "automation": openRemoteTab("automation"); break;
-      case "developer-workflows": options.switchBackend("codex"); updateBackend("codex"); window.setTimeout(() => clickExisting("#cxDevWorkflowsNav"), 0); break;
+      case "developer-workflows": updateBackend("codex"); afterBackendReady("codex", () => clickExisting("#cxDevWorkflowsNav")); break;
       case "knowledge": window.dispatchEvent(new CustomEvent("devmoter:open-knowledge")); break;
       case "prompts":
         // Show the last chat behind the sheet so Insert has a composer to write to.
@@ -317,7 +331,7 @@ export function mountUnifiedFeatureShell(options: ShellOptions) {
   }
 
   async function resolveProjectName(projectId: string) {
-    const res = await fetch("/api/projects", { credentials: "same-origin" });
+    const res = await fetch(fastAppPath("/api/projects"), { credentials: "same-origin" });
     if (!res.ok) return null;
     const payload = await res.json() as { projects?: Array<{ id?: unknown; name?: unknown; path?: unknown }> };
     const project = payload.projects?.find(item => item.id === projectId);

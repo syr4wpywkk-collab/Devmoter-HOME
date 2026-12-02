@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from "react";
-import { bootstrap, get } from "./api.ts";
+import { bootstrap, get, isHomeMounted } from "./api.ts";
 import type { Activity, AppView, Boot, Host } from "./types.ts";
 import { Overview } from "./pages/Overview.tsx";
 import { CreateApp } from "./pages/CreateApp.tsx";
@@ -55,7 +55,7 @@ export function App() {
     location.hash = `/${page}${appId ? `/${appId}` : ""}`;
   }, []);
 
-  if (error) return <main className="boot-error"><h1>Wrapper に接続できません</h1><p>{error}</p></main>;
+  if (error) return <main className="boot-error"><h1>Wrapper に接続できません</h1><p>{error}</p>{isHomeMounted() && <a href="/">HOME に戻る</a>}</main>;
   if (!boot || !host) return <main className="boot-error" aria-busy="true"><p>読み込み中…</p></main>;
   const shared: Shared = { boot, host, apps, refresh, go, selected: route.appId };
   const attention = apps.filter((a) => a.status === "awaiting-approval" || a.status === "needs-reapproval" || a.status === "quarantined").length;
@@ -65,7 +65,8 @@ export function App() {
       <aside className="sidebar">
         <div className="brand">
           <span className="brand-name">DevMoter Wrapper</span>
-          <span className="brand-meta">この端末だけで動作</span>
+          <span className="brand-meta">ホスト内で動作</span>
+          {isHomeMounted() && <a href="/">← HOME に戻る</a>}
         </div>
         <nav aria-label="Wrapper">
           <ul>
@@ -81,11 +82,12 @@ export function App() {
         </nav>
       </aside>
       <main className="content" id="main">
+        {isHomeMounted() && <p className="notice" role="status">遠隔統合版：管理情報と設計プレビューが利用できます。作成・外部解析・生成アプリの起動・変更・配布はホスト上で行ってください。</p>}
         {route.page === "overview" && <Overview {...shared} />}
-        {route.page === "create" && <CreateApp {...shared} />}
+        {route.page === "create" && (isHomeMounted() ? <Planned title="アプリ作成" phase="遠隔操作未接続" body="ホスト上のWrapperで作成してください。" /> : <CreateApp {...shared} />)}
         {route.page === "apps" && <Applications {...shared} />}
         {route.page === "templates" && <Templates {...shared} />}
-        {route.page === "analyzer" && <Analyzer />}
+        {route.page === "analyzer" && (isHomeMounted() ? <Planned title="サービス解析" phase="遠隔操作未接続" body="ネットワークアクセスを伴う解析はホスト上で行ってください。" /> : <Analyzer />)}
         {route.page === "architecture" && <Architecture {...shared} />}
         {route.page === "designer" && <Planned title="デザイナー" phase="Phase 4" body="ドラッグ&ドロップの画面設計と React / Vue / Svelte への出力は Phase 4 で実装予定です。現在はアプリ作成時に色・ウィンドウサイズ・外部リンク・ダウンロードの扱いを指定できます。" />}
         {route.page === "backend" && <Backend {...shared} />}

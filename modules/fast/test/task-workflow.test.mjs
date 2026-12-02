@@ -299,3 +299,67 @@ test("agent proposal flows through hunk review, apply, and confirmed commit", as
   assert.match(head, /test: apply reviewed agent proposal/);
   assert.match(head, /sample\.txt/);
 });
+
+test("mode drift before apply is treated as context drift", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const target = join(f.project, "sample.txt");
+  const originalMode = (await stat(target)).mode & 0o777;
+  const proposal = await f.workflow.createChange("p1", {
+    files: [{ path: "sample.txt", content: "one\nTWO\nthree\nfour\n" }]
+  });
+  await f.workflow.review("p1", proposal.id, { files: [{ path: "sample.txt", decision: "accept" }] });
+  await chmod(target, originalMode === 0o755 ? 0o700 : 0o755);
+
+  await assert.rejects(() => f.workflow.applyChange("p1", proposal.id), /Context drift/);
+  assert.equal(await readFile(target, "utf8"), "one\ntwo\nthree\nfour\n");
+});
+
+test("commit refuses an unreviewed executable-bit change made after apply", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const target = join(f.project, "sample.txt");
+  const proposal = await f.workflow.createChange("p1", {
+    files: [{ path: "sample.txt", content: "one\nTWO\nthree\nfour\n" }]
+  });
+  await f.workflow.review("p1", proposal.id, { files: [{ path: "sample.txt", decision: "accept" }] });
+  await f.workflow.applyChange("p1", proposal.id);
+  await chmod(target, 0o755);
+
+  await assert.rejects(
+    () => f.workflow.commitChange("p1", proposal.id, { confirm: true }),
+    /content or mode changed after apply/i
+  );
+});
+
+test("apply refuses a non-regular file substituted after review instead of reading it", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const target = join(f.project, "sample.txt");
+  const proposal = await f.workflow.createChange("p1", {
+    files: [{ path: "sample.txt", content: "one\nTWO\nthree\nfour\n" }]
+  });
+  await f.workflow.review("p1", proposal.id, { files: [{ path: "sample.txt", decision: "accept" }] });
+  await rm(target);
+  await execFileAsync("mkfifo", [target]);
+
+  await assert.rejects(() => f.workflow.applyChange("p1", proposal.id), /regular file/i);
+  assert.equal((await lstat(target)).isFIFO(), true);
+});
+
+test("apply refuses a symlink substituted after review even when its target has the original bytes", async t => {
+  const f = await fixture();
+  t.after(f.cleanup);
+  const target = join(f.project, "sample.txt");
+  const outside = join(f.home, "outside-same-bytes.txt");
+  await writeFile(outside, "one\ntwo\nthree\nfour\n");
+  const proposal = await f.workflow.createChange("p1", {
+    files: [{ path: "sample.txt", content: "one\nTWO\nthree\nfour\n" }]
+  });
+  await f.workflow.review("p1", proposal.id, { files: [{ path: "sample.txt", decision: "accept" }] });
+  await rm(target);
+  await symlink(outside, target);
+
+  await assert.rejects(() => f.workflow.applyChange("p1", proposal.id), /Symlink|regular file/i);
+  assert.equal(await readFile(outside, "utf8"), "one\ntwo\nthree\nfour\n");
+});

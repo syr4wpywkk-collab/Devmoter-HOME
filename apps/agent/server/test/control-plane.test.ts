@@ -270,6 +270,16 @@ describe('units', () => {
     expect(registry).not.toContain('SLOW');
     expect(statSync(join(dir, 'runs.json')).mode & 0o777).toBe(0o600);
   });
+
+  it('starts cleanly when the local run registry is torn or unreadable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dm-agent-registry-corrupt-'));
+    writeFileSync(join(dir, 'runs.json'), '{"version":1,"runs":[{"runId":"truncated"');
+    const audit = new AuditLog(null);
+    const runs = new RunSupervisor(new MockEngine(), new UnconfiguredSecurityAgent(), audit, async () => {}, dir);
+    expect(runs.all()).toEqual([]);
+    expect(audit.recent.some((entry) => entry.kind === 'run.registry_error')).toBe(true);
+  });
+
   it('fails closed when the Security Agent is unreachable', async () => {
     const sa = new HttpSecurityAgent('http://127.0.0.1:1', 'service-token', fetch, 300);
     expect((await sa.authorize({ action: 'tool.execute', tool: 'terminal', mode: 'agent', sessionId: null, risk: 'critical' })).allow).toBe(false);
@@ -287,6 +297,14 @@ describe('units', () => {
     expect(seen[0]).toContain('/v1/check?principal=service%3Adevagent&op=tool_execution');
     expect(seen[0]).toContain('Bearer svc-secret');
     expect((await sa.status()).available).toBe(true);
+    expect(seen.at(-1)).toContain('/v1/check?principal=service%3Adevagent&op=read');
+    expect(seen.at(-1)).toContain('Bearer svc-secret');
+  });
+
+  it('reports a rejected Security Agent service token as unavailable instead of healthy', async () => {
+    const fetchImpl = async () => new Response('unauthorized', { status: 401 });
+    const sa = new HttpSecurityAgent('http://127.0.0.1:8795', 'wrong-token', fetchImpl as typeof fetch, 300);
+    expect(await sa.status()).toEqual({ configured: true, available: false, detail: 'security_agent_token_rejected' });
   });
 
   it('normalizes Hermes approval events', () => {

@@ -1,0 +1,67 @@
+name: HOME workspace
+on:
+  pull_request:
+    paths:
+      - 'apps/home/**'
+      - 'modules/fast/server/home-chat-read.mjs'
+      - 'modules/fast/server/home-chat-send.mjs'
+      - 'modules/fast/server/home-chat-interrupt.mjs'
+      - 'modules/fast/server/home-chat-approval.mjs'
+      - 'modules/fast/server/security-agent-gate.mjs'
+      - 'modules/fast/server.mjs'
+      - 'modules/fast/test/home-chat-read.test.mjs'
+      - 'modules/fast/test/home-chat-send.test.mjs'
+      - 'modules/fast/test/home-chat-interrupt.test.mjs'
+      - 'modules/fast/test/home-chat-approval.test.mjs'
+      - 'packages/**'
+      - 'runtime/**'
+      - 'scripts/install-systemd-user.sh'
+      - 'systemd/**'
+      - 'scripts/qa/home-fast-chat-e2e.mjs'
+      - 'package*.json'
+      - 'tsconfig.json'
+      - '.github/workflows/home-workspace.yml'
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run check
+      - run: bash -n scripts/install-systemd-user.sh
+  fast-history:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check modules/fast/server.mjs
+      - run: node --test modules/fast/test/home-chat-read.test.mjs modules/fast/test/home-chat-send.test.mjs modules/fast/test/home-chat-interrupt.test.mjs modules/fast/test/home-chat-approval.test.mjs
+  chat-e2e:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - name: Real Security Agent / HOME / FAST adapter HTTP test
+        working-directory: modules/security-agent
+        env:
+          DEVMOTER_CHAT_E2E_NODE_SCRIPT: ${{ github.workspace }}/scripts/qa/home-fast-chat-e2e.mjs
+        run: cargo test --locked -p devmoter-security --test chat_delegation_boundary

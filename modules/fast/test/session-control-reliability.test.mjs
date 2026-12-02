@@ -33,6 +33,35 @@ async function enqueue(control, text = "continue") {
   });
 }
 
+test("initial concurrent loads coalesce so queue and budget updates both survive", async () => withHome(async homeDir => {
+  const control = createSessionControl({
+    homeDir,
+    inspectSession: async () => ({ active: false, turns: 0, tokens: 0 }),
+    dispatchQueued: async () => {},
+    interruptSession: async () => {}
+  });
+
+  const [queued, budgeted] = await Promise.all([
+    request(control, "POST", "/api/session-control/queue", {
+      backend: "codex", sessionId: "session-1", text: "first concurrent write"
+    }),
+    request(control, "PUT", "/api/session-control/budget/codex/session-1", {
+      maxTurns: 2, maxTokens: null
+    })
+  ]);
+
+  assert.equal(queued.status, 201);
+  assert.equal(budgeted.status, 200);
+  const state = await request(control, "GET", "/api/session-control/state");
+  assert.equal(state.queue.length, 1);
+  assert.equal(state.queue[0].text, "first concurrent write");
+  assert.equal(state.budgets["codex:session-1"].maxTurns, 2);
+
+  const diskState = JSON.parse(await readFile(statePath(homeDir), "utf8"));
+  assert.equal(diskState.queue.length, 1);
+  assert.equal(diskState.budgets["codex:session-1"].maxTurns, 2);
+}));
+
 test("queued follow-ups dispatch in order and persist the acknowledgement", async () => withHome(async homeDir => {
   const sends = [];
   const control = createSessionControl({

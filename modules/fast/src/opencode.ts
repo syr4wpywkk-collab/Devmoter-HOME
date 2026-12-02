@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { openCodeStateLabel as stateLabel, openCodeStateGlyph as stateGlyph } from "./opencode/status";
 import { isExecutionActive, openCodeIdleOutcomeToExecutionState, type ExecutionState } from "./execution-state.mjs";
 import { formatDateTime, formatNumber, formatRelativeTime, getLanguage, speechRecognitionLanguage, t, translateServerMessage } from "./i18n";
@@ -19,6 +20,7 @@ import { enforceTranscriptLimit } from "./bounded-transcript";
 import { renderChatMarkdown } from "./chat-markdown.mjs";
 import { chatHistoryTriggerMarkup } from "./chat-history-trigger.mjs";
 import { createChatDraftBinding } from "./chat-draft.mjs";
+import { discardBackendUpload } from "./backend-uploads.mjs";
 import { createHistoryRetryNotice, latestAssistantText } from "./chat-transcript-actions.mjs";
 import "./opencode-chat.css";
 import {
@@ -425,7 +427,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
   const transcript = root.querySelector<HTMLDivElement>("#ocxTranscript")!;
   let followsBottom = true;
   const followLatest = () => {
-    enforceTranscriptLimit(transcript);
+    trimTranscript();
     if (followsBottom) transcript.scrollTop = transcript.scrollHeight;
   };
   transcript.addEventListener("scroll", () => {
@@ -434,20 +436,14 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
 
   const TRANSCRIPT_NODE_LIMIT = 400;
   function trimTranscript() {
-    if (transcript.childElementCount <= TRANSCRIPT_NODE_LIMIT) return;
-
     const liveRows = new Set(
       [...liveText.values(), ...liveReasoning.values()]
         .map(node => node.closest(".ocx-message-row, .ocx-reasoning"))
         .filter((node): node is Element => Boolean(node))
     );
-
-    let candidate = transcript.firstElementChild;
-    while (transcript.childElementCount > TRANSCRIPT_NODE_LIMIT && candidate) {
-      const next = candidate.nextElementSibling;
-      if (!liveRows.has(candidate)) candidate.remove();
-      candidate = next;
-    }
+    enforceTranscriptLimit(transcript, TRANSCRIPT_NODE_LIMIT, {
+      protect: node => liveRows.has(node)
+    });
   }
   const permission = root.querySelector<HTMLElement>("#ocxPermission")!;
   const permissionTitle = root.querySelector<HTMLElement>("#ocxPermissionTitle")!;
@@ -822,7 +818,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     try {
       res = await fetchWithTimeout(
         (input, request) => fetch(input, request),
-        `/api/opencode${path}`,
+        fastAppPath(`/api/opencode${path}`),
         {
           ...init,
           headers: {
@@ -903,7 +899,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     }
     const res = await fetchWithTimeout(
       (input, request) => fetch(input, request),
-      path,
+      fastAppPath(path),
       { ...init, headers, cache: method === "GET" ? "no-store" : undefined },
       REMOTE_REQUEST_TIMEOUT_MS,
       () => new Error(t("opencode.errors.devmoterTimeout"))
@@ -2138,7 +2134,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     }
 
     const res = await fetch(
-      `/api/projects/${encodeURIComponent(projectId)}/context${suffix}`,
+      fastAppPath(`/api/projects/${encodeURIComponent(projectId)}/context${suffix}`),
       {
         ...init,
         headers,
@@ -2381,7 +2377,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     const data = await fileToDataUrl(file);
     const response = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/codex/upload",
+      fastAppPath("/api/codex/upload"),
       {
         method: "POST",
         headers: { "content-type": "application/json", "x-pocket-operation-id": operationId() },
@@ -2440,6 +2436,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
       remove.addEventListener("click", () => {
         discardUploadedAttachment(attachment);
         pendingAttachments = pendingAttachments.filter(item => item.id !== attachment.id);
+        if (attachment.uploadId) discardBackendUpload(attachment.uploadId);
         renderAttachments();
       });
       chip.append(name, remove);
@@ -3207,11 +3204,11 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     for (let page = 0; page < 4; page += 1) {
       const response = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/workspace-control/events?sessionId=" +
+        fastAppPath("/api/workspace-control/events?sessionId=" +
           encodeURIComponent(sessionId) +
           "&after=" +
           encodeURIComponent(cursor) +
-          "&limit=500",
+          "&limit=500"),
         { cache: "no-store" },
         REMOTE_REQUEST_TIMEOUT_MS,
         () => new Error(t("opencode.reconnect.replayTimeout"))
@@ -3286,7 +3283,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
     // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
     if (document.visibilityState === "hidden") return;
 
-    eventSource = new EventSource("/api/opencode/event");
+    eventSource = new EventSource(fastAppPath("/api/opencode/event"));
 
     eventSource.onopen = () => {
       reconnectAttempts = 0;

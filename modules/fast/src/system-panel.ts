@@ -1,6 +1,7 @@
 import { boundedPushWait, inspectPushReadiness } from "./push-readiness.js";
 import { formatDateTime, t, translateServerMessage } from "./i18n";
 import { fetchReadWithTimeout } from "./fetch-with-timeout.mjs";
+import { markChatDraftsLoggedOut } from "./chat-draft.mjs";
 
 const SETUP_DISMISSED_KEY = "devmoter-setup-dismissed-v1";
 function base64urlToBytes(value: string) {
@@ -245,6 +246,7 @@ export function mountSystemPanel() {
     `;
 
     body.querySelector("[data-sign-out]")?.addEventListener("click", async () => {
+      markChatDraftsLoggedOut(window.sessionStorage, window.localStorage);
       try {
         await request("/api/auth/logout", { method: "POST", body: "{}" });
         location.replace("/login.html");

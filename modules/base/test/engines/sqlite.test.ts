@@ -40,14 +40,14 @@ test('the shell runs in safe mode and nothing of the request is a program argume
   const options = { binary: '/x/sqlite3', file: '/data/app.sqlite' };
   assert.deepEqual(sqliteInvocation(options, 'SELECT 1', []), {
     args: ['-safe', '-batch', '-noinit', '-bail', '-json', '/data/app.sqlite'],
-    input: '.timeout 5000\n.explain off\nSELECT 1\n',
+    input: '.timeout 5000\n.explain off\n.changes on\nSELECT 1\n',
   });
   assert.deepEqual(sqliteInvocation({ ...options, readOnly: true }, 'SELECT 1', []).args, ['-safe', '-batch', '-noinit', '-bail', '-json', '-readonly', '/data/app.sqlite']);
   const secret = sqliteInvocation(options, "SELECT 'sql-secret', ?1, ?2", ['a', 2]);
   assert.deepEqual(secret.args, ['-safe', '-batch', '-noinit', '-bail', '-json', '/data/app.sqlite']);
   assert.equal(
     secret.input,
-    ".timeout 5000\n.explain off\n.parameter init\nINSERT INTO temp.sqlite_parameters(key,value) VALUES('?1',char(97)),('?2',2);\nSELECT 'sql-secret', ?1, ?2\n",
+    ".timeout 5000\n.explain off\n.parameter init\nINSERT INTO temp.sqlite_parameters(key,value) VALUES('?1',char(97)),('?2',2);\n.changes on\nSELECT 'sql-secret', ?1, ?2\n",
   );
   assert.equal(sqliteInvocation({ binary: '/x/sqlite3', file: 'relative.sqlite' }, 'SELECT 1', []).args.at(-1), path.resolve('relative.sqlite'));
 });
