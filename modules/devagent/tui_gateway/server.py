@@ -119,6 +119,22 @@ _cfg_path = None
 # instead of spawning a duplicate child. Entries expire with the session.
 _idempotency_keys: dict[str, tuple[str, float]] = {}
 _IDEMPOTENCY_KEY_TTL = 300.0  # 5 min: longer than any realistic retry window
+_IDEMPOTENCY_KEY_MAX = 1000
+
+
+def _prune_idempotency_keys(now: float) -> None:
+    """Expire old create/branch keys and bound the registry; caller holds ``_sessions_lock``."""
+    expired = [k for k, (_, ts) in _idempotency_keys.items() if now - ts > _IDEMPOTENCY_KEY_TTL]
+    for key in expired:
+        _idempotency_keys.pop(key, None)
+    overflow = len(_idempotency_keys) - _IDEMPOTENCY_KEY_MAX
+    if overflow <= 0:
+        return
+    oldest = sorted(_idempotency_keys.items(), key=lambda item: item[1][1])[:overflow]
+    for key, _ in oldest:
+        _idempotency_keys.pop(key, None)
+
+
 _session_resume_lock = threading.Lock()
 _SLASH_WORKER_TIMEOUT_S = max(5.0, env_float("HERMES_TUI_SLASH_TIMEOUT_S", 45.0))
 

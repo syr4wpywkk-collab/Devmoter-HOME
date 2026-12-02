@@ -1,0 +1,86 @@
+name: Web integration regression
+on:
+  pull_request:
+    paths:
+      - 'apps/home/**'
+      - 'apps/agent/**'
+      - 'apps/wrapper/**'
+      - 'modules/wrapper/**'
+      - 'modules/fast/**'
+      - 'modules/security-agent/**'
+      - 'runtime/**'
+      - 'scripts/**'
+      - 'packages/**'
+      - '.github/workflows/web-integration-regression.yml'
+permissions:
+  contents: read
+jobs:
+  fast:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: modules/fast
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm rebuild node-pty --ignore-scripts=false
+      - run: npm run typecheck
+      - run: node --test test/project-index.test.mjs test/safe-file.test.mjs test/task-workflow.test.mjs test/terminal-sessions-security.test.mjs test/terminal-websocket.integration.test.mjs test/auth-server.integration.test.mjs test/prompt-template-store.test.mjs test/prompt-template-concurrency.test.mjs test/session-expiry.test.mjs test/hidden-ai-settings.test.mjs test/deepseek-backend.test.mjs test/api-chat-overlays.test.mjs test/mobile-visual-viewport.test.mjs test/settings-navigation.test.mjs test/diagnostics-format.test.mjs test/server-hardening-582.test.mjs test/chat-scroll-preservation.test.mjs test/workspace-history-state.test.mjs test/devin-ui-gate.test.mjs test/qwen-ui-gate.test.mjs test/unified-workspace-nav.test.mjs test/surface-navigation.test.mjs
+      - run: node --test test/home-mount-paths.test.mjs test/home-operation-transports.test.mjs test/home-mounted-bundle.test.mjs test/service-worker-cache-lifecycle.test.mjs test/service-worker-build-cache.test.mjs
+      - run: npm run build:home
+      - name: Check isolated mounted build output
+        run: |
+          test -f dist-home/index.html
+          test -f dist-home/login.html
+          test -f dist-home/login.js
+          test -f dist-home/build.json
+          test ! -e dist-home/sw.js
+          test ! -e dist-home/manifest.webmanifest
+          test ! -e dist-home/pair.html
+          grep -q '/apps/fast/assets/' dist-home/index.html
+  agent:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/agent
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run build
+  wrapper:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: apps/wrapper
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: npm ci --ignore-scripts
+      - run: npm run build
+  shell:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - run: bash -n scripts/devmoter-up.sh scripts/install-systemd-user.sh scripts/probe-modules.sh

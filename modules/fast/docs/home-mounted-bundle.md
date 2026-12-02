@@ -1,0 +1,5 @@
+# Mounted FAST bundle preparation (#275)
+
+Run `npm run build:home` from modules/fast to build the existing UI separately into dist-home. The standalone build and its PWA are unchanged. API requests from the migrated surfaces now use /api/home/v1/workspaces/fast-ui/ so HOME's existing cookie scope applies; static paths remain /apps/fast/. The existing login page uses the gateway's supported authentication subset; remote recovery, external OAuth, QR sign-in and passkey enrollment are unavailable in this slice.
+
+Do not publish dist-home yet. No static mount or launcher link is enabled by this PR. Actual Vite build and browser tests are pending, as are a reviewed static allowlist, authenticated app startup, asset resolution (including PDF.js and WASM), remaining request paths, full operation contracts, device bindings, SSE/WebSocket gateways, and old worker migration. Do not deploy a partially working operation screen or broaden HOME cookie paths. The separate build intentionally does not copy the entire public directory, standalone worker, or manifest. The final integration must verify the actual emitted files and isolated untrusted previews.

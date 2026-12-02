@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { formatNumber, t, translateServerMessage } from "./i18n";
 import { apiErrorMessage, requestErrorMessage } from "./api-error.mjs";
 import { renderChatMarkdown } from "./chat-markdown.mjs";
@@ -103,6 +104,26 @@ function operationId() {
     `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
 }
 
+export const API_BROKER_LEASE_ID_PATTERN = /^lease_[A-Za-z0-9]{1,128}$/;
+
+function isLoopbackHostname(hostname: string) {
+  return hostname === "localhost" || hostname === "127.0.0.1" || hostname === "::1" || hostname === "[::1]";
+}
+
+export function apiProviderBaseUrlError(value: string): "" | "required" | "invalid" | "credentials" | "insecure" {
+  const raw = value.trim();
+  if (!raw) return "required";
+  let url: URL;
+  try {
+    url = new URL(raw);
+  } catch {
+    return "invalid";
+  }
+  if (url.username || url.password) return "credentials";
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && isLoopbackHostname(url.hostname))) return "insecure";
+  return "";
+}
+
 async function apiJson<T = any>(path: string, init: RequestInit = {}): Promise<T> {
   const method = String(init.method || "GET").toUpperCase();
   const mutating = method !== "GET" && method !== "HEAD";
@@ -111,7 +132,7 @@ async function apiJson<T = any>(path: string, init: RequestInit = {}): Promise<T
   if (mutating && !headers.has("x-pocket-operation-id")) headers.set("x-pocket-operation-id", operationId());
   const deviceToken = localStorage.getItem(DEVICE_TOKEN_KEY);
   if (deviceToken) headers.set("x-devmoter-device-token", deviceToken);
-  const res = await fetch(path, {
+  const res = await fetch(fastAppPath(path), {
     ...init,
     cache: method === "GET" ? "no-store" : undefined,
     headers
@@ -665,7 +686,7 @@ export function mountApiChat(
 
     const res = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/llm/attachments",
+      fastAppPath("/api/llm/attachments"),
       {
         method: "POST",
         headers: {
@@ -974,7 +995,7 @@ export function mountApiChat(
         <div class="api-advanced-settings-body">
           <label>
             <span>${escapeHtml(t("apiChat.displayNameLabel"))}</span>
-            <input data-field="name" type="text" maxlength="100" />
+            <input data-field="name" type="text" maxlength="100" required />
           </label>
           <label>
             <span>${escapeHtml(t("apiChat.apiFormatLabel"))}</span>
@@ -985,7 +1006,7 @@ export function mountApiChat(
           </label>
           <label>
             <span>${escapeHtml(t("apiChat.baseUrlLabel"))}</span>
-            <input data-field="baseUrl" type="url" inputmode="url" autocomplete="off" />
+            <input data-field="baseUrl" type="url" inputmode="url" autocomplete="off" required />
           </label>
           <label>
             <span>${escapeHtml(t("apiChat.modelsLabel"))}</span>
@@ -994,7 +1015,7 @@ export function mountApiChat(
         </div>
       </details>
 
-      <div data-form-message class="api-form-message"></div>
+      <div data-form-message class="api-form-message" role="status" aria-live="polite"></div>
       <button data-action="save" type="submit" class="api-auto-connect-button">
         ${escapeHtml(provider ? t("apiChat.updateProvider") : t("apiChat.connectAndAdd"))}
       </button>
@@ -1018,6 +1039,41 @@ export function mountApiChat(
     const advanced = providerForm.querySelector<HTMLDetailsElement>("[data-advanced]")!;
     const formMessage = providerForm.querySelector<HTMLElement>("[data-form-message]")!;
     const saveButton = providerForm.querySelector<HTMLButtonElement>('[data-action="save"]')!;
+    providerForm.noValidate = true;
+
+    const validatableFields: HTMLElement[] = [nameInput, baseUrlInput, apiKeyInput, secretRefSelect, brokerLeaseInput, modelsInput];
+    for (const field of validatableFields) {
+      field.addEventListener("input", () => field.removeAttribute("aria-invalid"));
+      field.addEventListener("change", () => field.removeAttribute("aria-invalid"));
+    }
+
+    function clearFieldValidation() {
+      for (const field of validatableFields) field.removeAttribute("aria-invalid");
+    }
+
+    function revealField(field: HTMLElement) {
+      const details = field.closest<HTMLDetailsElement>("details");
+      if (details) details.open = true;
+      field.focus({ preventScroll: false });
+    }
+
+    function setFormStatus(message: string) {
+      clearFieldValidation();
+      formMessage.textContent = message;
+      formMessage.dataset.state = "loading";
+      formMessage.setAttribute("role", "status");
+    }
+
+    function setFormError(message: string, field?: HTMLElement) {
+      clearFieldValidation();
+      formMessage.textContent = message;
+      formMessage.dataset.state = "error";
+      formMessage.setAttribute("role", "alert");
+      if (field) {
+        field.setAttribute("aria-invalid", "true");
+        revealField(field);
+      }
+    }
 
     for (const preset of presets) {
       const option = document.createElement("option");
@@ -1152,36 +1208,54 @@ export function mountApiChat(
       const enteredLease = brokerLeaseInput.value.trim();
       const selectedSecretRef = secretRefSelect.value;
 
-      if (usesBroker && !enteredLease) {
-        formMessage.textContent = t("apiChat.brokerLeaseRequired");
-        formMessage.dataset.state = "error";
-        brokerLeaseInput.focus();
+      if (!nameInput.value.trim()) {
+        setFormError(t("apiChat.nameRequired"), nameInput);
         return;
       }
 
-      if (!usesVault && !usesBroker && !provider && !enteredKey) {
-        formMessage.textContent = t("apiChat.pasteApiKeyError");
-        formMessage.dataset.state = "error";
-        apiKeyInput.focus();
+      const baseUrlError = apiProviderBaseUrlError(baseUrlInput.value);
+      if (baseUrlError) {
+        const message = baseUrlError === "required" ? t("apiChat.baseUrlRequired")
+          : baseUrlError === "credentials" ? t("apiChat.baseUrlCredentials")
+          : baseUrlError === "insecure" ? t("apiChat.baseUrlInsecure")
+          : t("apiChat.baseUrlInvalid");
+        setFormError(message, baseUrlInput);
+        return;
+      }
+
+      if (usesBroker) {
+        if (!enteredLease) {
+          setFormError(t("apiChat.brokerLeaseRequired"), brokerLeaseInput);
+          return;
+        }
+        if (!API_BROKER_LEASE_ID_PATTERN.test(enteredLease)) {
+          setFormError(t("apiChat.brokerLeaseInvalid"), brokerLeaseInput);
+          return;
+        }
+      }
+
+      if (usesVault && !selectedSecretRef) {
+        setFormError(t("apiChat.selectVaultSecretError"), secretRefSelect);
+        return;
+      }
+
+      const apiKeyRequired = !usesVault && !usesBroker && (!provider || !provider.ready || provider.credentialSource !== "api-key");
+      if (apiKeyRequired && !enteredKey) {
+        setFormError(t("apiChat.pasteApiKeyError"), apiKeyInput);
         return;
       }
 
       saveButton.disabled = true;
-      formMessage.dataset.state = "loading";
+      let saveAttempted = false;
 
       try {
-        if (usesVault && !selectedSecretRef) {
-          formMessage.textContent = t("apiChat.selectVaultSecretError");
-          formMessage.dataset.state = "error";
-          return;
-        }
         let models = modelsInput.value
           .split(/\n|,/)
           .map(item => item.trim())
           .filter(Boolean);
 
         if (enteredKey || usesVault || usesBroker) {
-          formMessage.textContent = t("apiChat.testingConnection");
+          setFormStatus(t("apiChat.testingConnection"));
           const tested = await apiJson<{ ok?: boolean; models?: string[] }>("/api/llm/test", {
             method: "POST",
             body: JSON.stringify(formPayload([]))
@@ -1191,21 +1265,18 @@ export function mountApiChat(
             models = discovered;
             modelsInput.value = discovered.join("\n");
           } else if (!models.length) {
-            advanced.open = true;
-            formMessage.textContent = t("apiChat.modelsDiscoveryEmpty");
-            formMessage.dataset.state = "error";
+            setFormError(t("apiChat.modelsDiscoveryEmpty"), modelsInput);
             return;
           }
         }
 
         if (!models.length) {
-          advanced.open = true;
-          formMessage.textContent = t("apiChat.noModelsError");
-          formMessage.dataset.state = "error";
+          setFormError(t("apiChat.noModelsError"), modelsInput);
           return;
         }
 
-        formMessage.textContent = t("apiChat.savingSafely");
+        setFormStatus(t("apiChat.savingSafely"));
+        saveAttempted = true;
         const saved = await apiJson<{ provider?: ApiProvider }>("/api/llm/providers", {
           method: "POST",
           body: JSON.stringify(formPayload(models))
@@ -1226,10 +1297,8 @@ export function mountApiChat(
         prompt.focus();
       } catch (error) {
         advanced.open = true;
-        formMessage.textContent = t("apiChat.connectFailed", {
-          error: translateServerMessage(error instanceof Error ? error.message : String(error))
-        });
-        formMessage.dataset.state = "error";
+        const detail = translateServerMessage(error instanceof Error ? error.message : String(error));
+        setFormError(t(saveAttempted ? "apiChat.saveFailed" : "apiChat.connectFailed", { error: detail }));
       } finally {
         saveButton.disabled = false;
       }

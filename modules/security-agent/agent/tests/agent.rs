@@ -249,6 +249,26 @@ fn server_answers_over_tcp() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+#[cfg(unix)]
+#[test]
+fn api_token_permissions_are_tightened_and_symlinks_refused() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = std::env::temp_dir().join(format!("dsa-tok-mode-{}", dsa_core::crypto::random_id("t").unwrap()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("api-token");
+    let value = "a".repeat(64);
+    std::fs::write(&file, format!("{value}\n")).unwrap();
+    std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o644)).unwrap();
+    std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(server::ensure_token(&dir).unwrap(), value);
+    assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(std::fs::metadata(&dir).unwrap().permissions().mode() & 0o777, 0o700);
+    std::fs::remove_file(&file).unwrap();
+    std::os::unix::fs::symlink("/tmp/outside-token", &file).unwrap();
+    assert!(server::ensure_token(&dir).is_err(), "a symlinked token is not read or followed");
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn idle_connection_does_not_block_other_requests() {
     use std::io::{Read, Write};
@@ -449,7 +469,15 @@ fn posture_reports_the_recovery_lifecycle() {
     store.revoke(&gone, now);
     std::fs::write(rec.join("recovery-keys.json"), serde_json::to_vec(&store).unwrap()).unwrap();
     std::fs::write(rec.join("schedule.json"), r#"{"every":"daily","repo":"/r"}"#).unwrap();
-    std::fs::write(rec.join("backup-status.json"), format!(r#"{{"at":{},"error":null}}"#, now - 3_600_000)).unwrap();
+    std::fs::write(
+        rec.join("backup-status.json"),
+        format!(
+            r#"{{"at":{},"repo":"/r","error":null,"protection":{{"repo":"/r","sources":["/data"],"databases":1,"files":3,"bytes":128,"complete":true,"measured_at":{}}}}}"#,
+            now - 3_600_000,
+            now - 3_600_000
+        ),
+    )
+    .unwrap();
     std::fs::write(rec.join("restore-test.json"), r#"{"at":5,"error":"rustic missing"}"#).unwrap();
 
     let r = posture::recovery_status(&rec, &dir, true, now);
@@ -463,6 +491,13 @@ fn posture_reports_the_recovery_lifecycle() {
     assert_eq!(r.schedule.as_deref(), Some("daily"));
     assert!(r.last_backup.as_ref().is_some_and(|b| b.ok) && !r.backup_overdue);
     assert!(r.last_restore_test.as_ref().is_some_and(|t| !t.ok));
+    let protection = r.backup_protection.as_ref().expect("backup protection is reported");
+    assert_eq!(protection.repo.as_deref(), Some("/r"));
+    assert_eq!(protection.sources, vec!["/data".to_string()]);
+    assert_eq!(
+        (protection.databases, protection.files, protection.bytes, protection.complete),
+        (1, Some(3), Some(128), true)
+    );
     let json = serde_json::to_string(&r).unwrap();
     assert!(!json.contains("argon2") && !json.contains(&key), "no key material in the posture");
 

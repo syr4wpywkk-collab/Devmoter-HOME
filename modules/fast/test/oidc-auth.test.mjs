@@ -121,7 +121,7 @@ function providerHarness({ provider = "microsoft", claims = {}, tenant = "common
       : { microsoftClientId: clientId, microsoftClientSecret: clientSecret, microsoftTenant: tenant }),
     fetchImpl
   });
-  return { auth, clientId, fetchCalls, setNonce(value) { harnessNonce = value; } };
+  return { auth, clientId, clientSecret, fetchCalls, setNonce(value) { harnessNonce = value; } };
 }
 
 async function begin(harness, provider = "microsoft", options = {}) {
@@ -183,6 +183,54 @@ test("state mismatch and missing browser binding reject OAuth callbacks before t
   await assert.rejects(() => harness.auth.callback(request(flow.cookieValue), "microsoft", new URL("/api/auth/microsoft/callback?state=attacker&code=code", "https://login.dev.test")), error => error?.status === 400);
   await assert.rejects(() => harness.auth.callback(request(), "microsoft", new URL(`/api/auth/microsoft/callback?state=${flow.state}&code=code`, "https://login.dev.test")), error => error?.status === 400);
   assert.equal(harness.fetchCalls.filter(call => call.url.endsWith("/token")).length, 0);
+});
+
+test("provider error callbacks are terminal, one-use, and never reach token exchange", async () => {
+  const harness = providerHarness();
+  const flow = await begin(harness);
+  const before = harness.fetchCalls.filter(call => call.url.endsWith("/token")).length;
+  await assert.rejects(
+    () => harness.auth.callback(
+      request(flow.cookieValue),
+      "microsoft",
+      new URL(`/api/auth/microsoft/callback?state=${encodeURIComponent(flow.state)}&error=access_denied`, PUBLIC_ORIGIN)
+    ),
+    error => error?.status === 401 && error.clearCookie?.includes("Max-Age=0")
+  );
+  assert.equal(harness.fetchCalls.filter(call => call.url.endsWith("/token")).length, before);
+  assert.equal(harness.auth.flows.size, 0);
+  await assert.rejects(
+    () => harness.auth.callback(
+      request(flow.cookieValue),
+      "microsoft",
+      new URL(`/api/auth/microsoft/callback?state=${encodeURIComponent(flow.state)}&error=access_denied`, PUBLIC_ORIGIN)
+    ),
+    error => error?.status === 400
+  );
+});
+
+test("OIDC token endpoint failures are generic and do not leak client secrets or codes", async () => {
+  const harness = providerHarness();
+  const baseFetch = harness.auth.fetchImpl;
+  harness.auth.fetchImpl = async (resource, options) => {
+    if (String(resource).endsWith("/token")) {
+      throw new Error(`provider echoed ${harness.clientSecret} and one-use-authorization-code`);
+    }
+    return baseFetch(resource, options);
+  };
+  const flow = await begin(harness);
+  await assert.rejects(
+    () => harness.auth.callback(
+      request(flow.cookieValue),
+      "microsoft",
+      new URL(`/api/auth/microsoft/callback?state=${encodeURIComponent(flow.state)}&code=one-use-authorization-code`, PUBLIC_ORIGIN)
+    ),
+    error => error?.status === 401 &&
+      error.message === "Sign-in could not be completed. Please try again." &&
+      !error.message.includes(harness.clientSecret) &&
+      !error.message.includes("one-use-authorization-code")
+  );
+  assert.equal(harness.auth.flows.size, 0, "the failed callback cannot be replayed");
 });
 
 test("OIDC library rejects an ID token with wrong audience", async () => {

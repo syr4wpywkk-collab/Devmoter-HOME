@@ -42,6 +42,9 @@ describe("assertXmlWithinLimits", () => {
   it("rejects excessive nesting depth", () => {
     const xml = `${"<a>".repeat(5)}x${"</a>".repeat(5)}`;
     expect(codeOf(() => assertXmlWithinLimits(xml, { maxDepth: 4 }))).toBe("xml_too_deep");
+    expect(codeOf(() => assertXmlWithinLimits("<a><b><c/></b></a>", { maxDepth: 2 }))).toBe(
+      "xml_too_deep",
+    );
   });
 
   it("rejects malformed and unclosed tag structure", () => {

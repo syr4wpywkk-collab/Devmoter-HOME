@@ -11,5 +11,6 @@ export function normalizeVisibleBackend(value: unknown, fallback?: ChatBackend):
 export function isHiddenQwenTarget(value: unknown): boolean;
 export function isHiddenDeepseekTarget(value: unknown): boolean;
 export function isHiddenDevinTarget(value: unknown): boolean;
+export function shouldPreserveHiddenBackendPreference(storedBackend: unknown, resolvedBackend: unknown): boolean;
 export function normalizeVisibleSurface(value: unknown, fallback?: MainSurface): MainSurface;
 export function isVisibleIntegration(id: unknown): boolean;

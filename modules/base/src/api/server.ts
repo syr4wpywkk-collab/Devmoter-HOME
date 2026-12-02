@@ -213,14 +213,14 @@ export function createApiServer(options: ApiOptions): http.Server {
     if (pathname === '/v1/integration/readiness') {
       log.route = 'integration.readiness';
       allow('GET');
-      const readiness = await integrationReadinessReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined });
+      const readiness = await integrationReadinessReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined, ...(options.defense ? { defense: options.defense } : {}) });
       if (!readiness.ready) reply.status = 503;
       return readiness.report;
     }
     if (pathname === '/v1/integration/capabilities') {
       log.route = 'integration.capabilities';
       allow('GET');
-      return integrationCapabilitiesReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined });
+      return integrationCapabilitiesReport({ databases: [...databases.values()], dataStore: options.data, apiKeysConfigured: options.auth !== undefined, ...(options.defense ? { defense: options.defense } : {}) });
     }
     await authenticate(request, log);
     if (pathname === '/v1/health/engines') {

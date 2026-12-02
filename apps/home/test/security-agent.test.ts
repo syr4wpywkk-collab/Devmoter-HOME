@@ -50,7 +50,7 @@ test("malformed or hostile posture is rejected as a whole", () => {
 test("recovery lifecycle is parsed; older agents without it still parse", () => {
   const base = posture([]);
   const old = parseAgentPosture(base)!;
-  assert.deepEqual(old.recovery, { keysActive: 1, backupEngine: false, keys: [], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 });
+  assert.deepEqual(old.recovery, { keysActive: 1, backupEngine: false, keys: [], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, backupProtection: null, incidentsUnresolved: 0 });
   const full = parseAgentPosture({
     ...base,
     recovery: {
@@ -61,6 +61,7 @@ test("recovery lifecycle is parsed; older agents without it still parse", () => 
       schedule: "daily",
       backup_overdue: true,
       last_restore_test: { at: 1_800_000_000_000, ok: true },
+      backup_protection: { repo: "/backup", sources: ["/data", "/security"], databases: 1, files: 42, bytes: 2048, complete: false, measured_at: 1_800_000_000_000 },
       incidents_unresolved: 2
     }
   })!;
@@ -69,6 +70,15 @@ test("recovery lifecycle is parsed; older agents without it still parse", () => 
   assert.equal(full.recovery.backupOverdue, true);
   assert.equal(full.recovery.lastBackup?.ok, false);
   assert.equal(full.recovery.incidentsUnresolved, 2);
+  assert.deepEqual(full.recovery.backupProtection, {
+    repo: "/backup",
+    sources: ["/data", "/security"],
+    databases: 1,
+    files: 42,
+    bytes: 2048,
+    complete: false,
+    measuredAt: new Date(1_800_000_000_000).toISOString()
+  });
   assert.ok(!JSON.stringify(full).includes("argon2"), "only the listed fields pass");
   const bad = (recovery: unknown) => parseAgentPosture({ ...base, recovery: { ...base.recovery, ...(recovery as object) } });
   assert.equal(bad({ schedule: "yearly" }), null);
@@ -76,6 +86,7 @@ test("recovery lifecycle is parsed; older agents without it still parse", () => 
   assert.equal(bad({ keys: [{ id: "rk", created_at: 1, rotation_due: "no", test_due: false }] }), null);
   assert.equal(bad({ incidents_unresolved: 1.5 }), null);
   assert.equal(bad({ last_restore_test: { at: Number.MAX_SAFE_INTEGER, ok: true } }), null, "out-of-range times are refused, not thrown");
+  assert.equal(bad({ backup_protection: { sources: "/data", complete: true } }), null);
 });
 
 test("findings are sorted by severity, capped, and keep no extra fields", () => {

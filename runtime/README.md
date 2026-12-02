@@ -43,6 +43,7 @@ systemd unit でも `Wants`/`After` による weak ordering を張るが `Requir
 
 - `DEVMOTER_HOME_HOST` / `DEVMOTER_HOME_PORT` / `DEVMOTER_HOME_AUTH` / `DEVMOTER_HOME_ALLOWED_HOSTS`
 - `DEVMOTER_SECURITY_AGENT` / `DEVMOTER_SECURITY_PORT`
+- `DEVMOTER_BOOT_AUTOSTART`
 - `DEVMOTER_HOME_MODULES`
 - `DEVMOTER_FAST_PORT` / `OPENCODE_PORT`
 - `DEVMOTER_BASE_PORT`
@@ -63,6 +64,8 @@ systemd unit でも `Wants`/`After` による weak ordering を張るが `Requir
 ## systemd と非 systemd 環境
 
 systemd user manager が利用できる環境では unit install/update は引数なしの `devmoter` が行い、runtime CLI は install 済み managed unit を制御する。template の上書きは従来どおり managed banner がある unit に限る。
+
+managed unit は `Restart=always` と `WantedBy=default.target` を使う。プロセスが異常終了した場合だけでなく、予期しない clean exit の場合も systemd が再起動する。一方、operator が明示した `systemctl --user stop` / `devmoter stop` は再起動されない。boot 後ログイン前から user service を起動するには systemd user manager の lingering が必要なため、install/update は `loginctl enable-linger <user>` を best-effort で実行する。これは host 永続設定なので、`DEVMOTER_BOOT_AUTOSTART=off` でこの管理と doctor 検査を無効化できる。ただし off は既に有効化された lingering や unit enablement を取り消さない。`devmoter doctor` は unit enablement と lingering の両方を検査し、未設定なら修復コマンドを表示する。
 
 `systemctl --user` に接続できない環境（container、CI、SSH session の bus 不在など）では、runtime CLI の `config`/`doctor --preflight`/resources のうち systemd 非依存部分は利用できるが、service start/stop/status は実行できない。本番の long-running process supervisor として shell 内に自前 daemon を複製すると障害分離と再起動 semantics が systemd と drift するため、今回は非 systemd fallback executor を導入しない。これは未解決事項として残す。
 

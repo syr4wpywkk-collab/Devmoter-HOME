@@ -1,3 +1,5 @@
+import { expandRedactionSecrets, redactSecretsInText } from "./secret-redaction.mjs";
+
 const MAX_BODY_BYTES = 256 * 1024;
 const UNLOCK_WINDOW_MS = 10 * 60_000;
 const MAX_UNLOCK_ATTEMPTS = 5;
@@ -57,6 +59,7 @@ export function createSecretVaultApi({ store, authenticateDevice, resolveProject
     async handle(req, res, url) {
       const path = url.pathname;
       if (path !== "/api/secrets" && !path.startsWith("/api/secrets/")) return false;
+      const sensitive = [];
 
       try {
         const device = await authenticateDevice(req);
@@ -81,6 +84,7 @@ export function createSecretVaultApi({ store, authenticateDevice, resolveProject
           if (typeof payload.passphrase !== "string") {
             throw Object.assign(new Error("Vault passphrase is required."), { status: 400 });
           }
+          sensitive.push(payload.passphrase);
           const result = path.endsWith("/initialize")
             ? await store.initialize(payload.passphrase)
             : await store.unlock(payload.passphrase);
@@ -96,6 +100,7 @@ export function createSecretVaultApi({ store, authenticateDevice, resolveProject
 
         if (req.method === "PUT" && path === "/api/secrets") {
           const payload = await readJson(req);
+          if (typeof payload.value === "string") sensitive.push(payload.value);
           if (!Array.isArray(payload.projectIds) || payload.projectIds.length === 0) {
             throw Object.assign(new Error("Bind each secret to at least one registered project."), { status: 400 });
           }
@@ -134,8 +139,9 @@ export function createSecretVaultApi({ store, authenticateDevice, resolveProject
         sendJson(res, 404, { error: "Unknown Secret Vault endpoint" });
         return true;
       } catch (error) {
+        const message = error instanceof Error ? error.message : "Secret Vault operation failed";
         sendJson(res, httpStatus(error), {
-          error: error instanceof Error ? error.message : "Secret Vault operation failed"
+          error: redactSecretsInText(message, expandRedactionSecrets(sensitive))
         });
         return true;
       }
