@@ -5,7 +5,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSyn
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { loadRuntimeConfig } from "../src/config.ts";
-import { provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, serviceTokenFile, serviceTokenPaths, type ServiceTokenBinding } from "../src/service-tokens.ts";
+import { bindingsForRuntime, provisionServiceTokens, scopedServiceTokenBindings, SERVICE_TOKEN_BINDINGS, serviceTokenFile, serviceTokenPaths, type ServiceTokenBinding } from "../src/service-tokens.ts";
 import type { CommandRunner } from "../src/systemd.ts";
 
 function fixture(securityEnabled = true) {
@@ -158,4 +158,22 @@ test("issuance failure does not write a token file or leak service token materia
   assert.equal(JSON.stringify(results).includes(secret), false);
   assert.match(results[0]?.detail ?? "", /dsasvc_\[redacted\]/);
   assert.equal(serviceTokenFile(f.config, "home", { HOME: f.root }).includes("service-tokens"), true);
+});
+
+
+test("Agent gateway token is provisioned only for explicit valid owner SSO", () => {
+  const f = fixture();
+  for (const [sso, auth, modules, owner, expected] of [
+    ["0", "required", "agent", "owner", false],
+    ["1", "off", "agent", "owner", false],
+    ["1", "required", "fast", "owner", false],
+    ["1", "required", "agent", "", false],
+    ["1", "required", "agent", "owner", true]
+  ] as const) {
+    writeFileSync(f.envFile, `DEVMOTER_SECURITY_AGENT=on\nDEVMOTER_HOME_AGENT_SSO=${sso}\nDEVMOTER_HOME_AUTH=${auth}\nDEVMOTER_HOME_MODULES=${modules}\nDEVMOTER_SECURITY_AGENT_SIGN_IN_USER=${owner}\n`);
+    const config = loadRuntimeConfig({ envFile: f.envFile, processEnv: {} });
+    const gateway = bindingsForRuntime(config).find(x => x.id === "home-agent-gateway");
+    assert.equal(!!gateway, expected);
+    if (gateway) { assert.equal(gateway.principal, "service:home-agent-gateway"); assert.equal(gateway.signIn, false); }
+  }
 });

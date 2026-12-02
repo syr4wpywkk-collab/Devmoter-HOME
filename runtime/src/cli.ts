@@ -279,6 +279,10 @@ function provisionTokensCommand(args: readonly string[], env: NodeJS.ProcessEnv,
   const bindings = requested.length > 0
     ? scopedServiceTokenBindings(config).filter((binding) => requested.includes(binding.id))
     : bindingsForRuntime(config);
+  if (requested.some(id => !bindings.some(binding => binding.id === id))) {
+    io.err("requested service token binding is not enabled by runtime configuration");
+    return 2;
+  }
   const results = provisionTokens(config, env, io, bindings);
   return results.some((result) => result.state === "failed") ? 1 : 0;
 }

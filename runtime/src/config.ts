@@ -67,6 +67,7 @@ export const RUNTIME_ENV_KEYS = [
   "DEVMOTER_SECURITY_BIN_DIR",
   "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER",
   "DEVMOTER_SECURITY_CHAT_OWNER",
+  "DEVMOTER_HOME_AGENT_SSO",
   "DEVMOTER_HOME_FAST_CHAT",
   "DEVMOTER_HOME_FAST_SEND",
   "DEVMOTER_HOME_FAST_INTERRUPT",
@@ -315,6 +316,11 @@ export function validateRuntimeConfig(config: RuntimeConfig): ConfigIssue[] {
   }
   if (authMode === "required" && !config.security.enabled.value) {
     issues.push({ severity: "error", key: "DEVMOTER_HOME_AUTH", message: "DEVMOTER_HOME_AUTH=required requires the Security Agent" });
+  }
+  const agentSso = rawPort(config, "DEVMOTER_HOME_AGENT_SSO");
+  if (!["", "0", "1"].includes(agentSso)) issues.push({ severity: "error", key: "DEVMOTER_HOME_AGENT_SSO", message: "DEVMOTER_HOME_AGENT_SSO must be 0 or 1" });
+  if (agentSso === "1" && (!config.modules.agent.enabled.value || !config.security.enabled.value || authMode !== "required" || !/^[A-Za-z0-9._-]{1,64}$/.test(rawPort(config, "DEVMOTER_SECURITY_AGENT_SIGN_IN_USER")))) {
+    issues.push({ severity: "error", key: "DEVMOTER_HOME_AGENT_SSO", message: "Agent SSO requires enabled Agent and Security Agent, HOME auth=required and an explicit owner" });
   }
   const chatKeys = ["DEVMOTER_HOME_FAST_CHAT", "DEVMOTER_HOME_FAST_SEND", "DEVMOTER_HOME_FAST_INTERRUPT", "DEVMOTER_HOME_FAST_DECLINE", "DEVMOTER_HOME_FAST_ACCEPT"];
   for (const key of chatKeys) {
