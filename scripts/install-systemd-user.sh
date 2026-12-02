@@ -170,6 +170,11 @@ if [ -n "$FAST_SIGN_IN_USER" ] && [[ ! "$FAST_SIGN_IN_USER" =~ ^[A-Za-z0-9._-]{1
   exit 1
 fi
 
+BASE_STRICT_READS="$(setting DEVMOTER_BASE_REQUIRE_SECURITY_READS 0)"
+case "$BASE_STRICT_READS" in 0|1) ;; *) echo "DEVMOTER_BASE_REQUIRE_SECURITY_READS must be 0 or 1." >&2; exit 1 ;; esac
+if [ "$BASE_STRICT_READS" = 1 ] && { [ "$SECURITY_AGENT_ENABLED" != 1 ] || ! has_module base; }; then
+  echo "Strict BASE reads require BASE and Security Agent." >&2; exit 1
+fi
 AGENT_SSO="$(setting DEVMOTER_HOME_AGENT_SSO 0)"
 case "$AGENT_SSO" in 0|1) ;; *) echo "DEVMOTER_HOME_AGENT_SSO must be 0 or 1." >&2; exit 1 ;; esac
 if [ "$AGENT_SSO" = 1 ] && { [ "$HOME_AUTH" != required ] || [ "$SECURITY_AGENT_ENABLED" != 1 ] || ! has_module agent || [ -z "$FAST_SIGN_IN_USER" ]; }; then
@@ -248,6 +253,7 @@ if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
   BASE_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$BASE_SERVICE_TOKEN_FILE\n"
   AGENT_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$DEVAGENT_SERVICE_TOKEN_FILE\n"
 fi
+if [ "$BASE_STRICT_READS" = 1 ]; then BASE_SECURITY_ENV+="Environment=DEVMOTER_BASE_REQUIRE_SECURITY_READS=1\n"; fi
 if [ "$AGENT_SSO" = 1 ]; then
   HOME_SECURITY_ENV+="Environment=DEVMOTER_HOME_AGENT_SSO=1\nEnvironment=DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE=$HOME_AGENT_GATEWAY_TOKEN_FILE\nEnvironment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"
   AGENT_SECURITY_ENV+="Environment=DEVMOTER_AGENT_HOME_SSO=1\n"

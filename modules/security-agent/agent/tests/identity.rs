@@ -962,3 +962,41 @@ fn session_revocation_mfa_changes_and_service_sign_ins_move_together() {
         "explicit revocation is immediate"
     );
 }
+
+#[test]
+fn workspace_probe_is_passive_bound_to_identity_and_survives_token_reissue() {
+    use dsa_core::identity::{AuthMethod, SessionPolicy};
+    let e = Env::new("workspace-probe");
+    let now = 1000;
+    let device = "home-test-device-123456789";
+    let mut store = IdentityStore::load(&e.store).unwrap();
+    let (session, _) = store
+        .registry
+        .issue(
+            Principal::user("owner"),
+            AuthMethod::Passkey,
+            true,
+            Some(device.into()),
+            now,
+            SessionPolicy::default(),
+        )
+        .unwrap();
+    store.save(&e.store, now).unwrap();
+    let body = serde_json::json!({ "id": session.id, "user": "owner", "device": device });
+    let path = "/v1/auth/workspace-session/check";
+    let call = |body: &Value, at: u64| e.call("POST", path, None, &body.to_string(), at);
+    assert_eq!(call(&body, now + 1), (200, serde_json::json!({ "active": true, "mfa": true })));
+    let mut live = IdentityStore::load(&e.store).unwrap();
+    assert_eq!(live.registry.sessions().find(|s| s.id == session.id).unwrap().last_seen, now);
+    live.registry.reissue_token(&session.id, now + 2).unwrap();
+    live.save(&e.store, now + 2).unwrap();
+    assert_eq!(call(&body, now + 3).0, 200);
+    let mut wrong = body.clone();
+    wrong["device"] = serde_json::json!("home-wrong-device");
+    assert_eq!(call(&wrong, now + 3).0, 401);
+    assert_eq!(e.as_service(device, path, "untrusted", now + 3), 405);
+    let mut live = IdentityStore::load(&e.store).unwrap();
+    assert!(live.registry.revoke(&session.id, now + 4));
+    live.save(&e.store, now + 4).unwrap();
+    assert_eq!(call(&body, now + 5).0, 401);
+}
