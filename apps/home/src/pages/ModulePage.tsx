@@ -4,6 +4,7 @@ import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
+import { fastBasicLaunchState } from "../features/integration/fast-basic-availability.ts";
 import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
 import { isApiOnlyModule, moduleLocalWorkspaceLink, nativeFastLink } from "../hooks/route.ts";
@@ -14,6 +15,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
   const isFast = module.id === "fast";
   const localUrl = moduleLocalWorkspaceLink(module.id, report?.openUrl, location.hostname);
   const nativeUrl = isFast ? nativeFastLink(report, location.hostname) : null;
+  const basic = fastBasicLaunchState(report, location.origin, connection);
   return (
     <section className="dm-section" aria-labelledby="module-title">
       <div className="dm-page-head">
@@ -57,7 +59,17 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
-      {module.id === "fast" ? <><p><a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a></p><FastWorkspace /></> : null}
+      {module.id === "fast" ? <><p>{basic === "ready" ?
+        <a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a> :
+        <span className="dm-muted">{(locale === "ja" ? {
+          disabled: "FAST試験版は無効です。", "configuration-required": "FAST試験版の接続設定を確認してください。",
+          "bundle-missing": "FAST試験版のビルドが必要です。", "wrong-origin": "現在の入口ではFAST試験版を利用できません。",
+          unavailable: "FASTが稼働していないか、状態を確認できません。"
+        } : {
+          disabled: "FAST Basic is disabled.", "configuration-required": "Check FAST Basic connection settings.",
+          "bundle-missing": "The FAST Basic bundle needs to be built.", "wrong-origin": "FAST Basic is unavailable at this origin.",
+          unavailable: "FAST is not running or its state is unknown."
+        })[basic]}</span>}</p><FastWorkspace /></> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
     </section>
   );

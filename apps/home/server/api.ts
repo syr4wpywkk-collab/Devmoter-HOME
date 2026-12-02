@@ -6,7 +6,7 @@ import { projectFastWorkspace } from "./fast-workspace.ts";
 import { WRAPPER_API, WRAPPER_MOUNT, createWrapperWorkspaceGateway, createWrapperWorkspaceStatic } from "./wrapper-workspace.ts";
 import { AGENT_WORKSPACE_PREFIX, createAgentWorkspaceGateway } from "./agent-workspace.ts";
 import { FAST_UI_API, createFastUiGateway } from "./fast-ui-gateway.ts";
-import { FAST_UI_MOUNT, createFastUiStatic } from "./fast-ui-static.ts";
+import { FAST_UI_MOUNT, createFastUiStatic, fastBasicAvailability } from "./fast-ui-static.ts";
 import { EventLog } from "./events.ts";
 import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -93,6 +93,8 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
         resolveModuleStatus(definition, { root: options.root, env: options.env, fetch: options.fetch, now })
       )
     );
+    const fast = reports.find(report => report.id === "fast");
+    if (fast) fast.fastBasic = await fastBasicAvailability(options.root, options.env, options.allowedHosts);
     for (const report of reports) {
       const previous = lastStates.get(report.id);
       if (previous && previous !== report.state) {
