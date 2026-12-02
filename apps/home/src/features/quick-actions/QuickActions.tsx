@@ -11,19 +11,27 @@ export function QuickActions() {
         <h2 id="actions-title">{t("actions.title")}</h2>
       </div>
       <p className="dm-muted">{t("actions.intro")}</p>
-      <ul className="dm-actions">
+      <ul className="dm-actions dm-actions--compact">
         {QUICK_ACTIONS.map((action) => {
           const detailId = `action-${action.id}-detail`;
+          const label = t(action.label);
+          const planned = t("actions.planned");
           return (
             <li key={action.id}>
-              <a className="dm-action" href={routeHref(action.target)} aria-describedby={detailId}>
-                <Icon name={action.icon} size={18} />
-                <span className="dm-action__label">{t(action.label)}</span>
-                <span className="dm-pill">{t("actions.planned")}</span>
-                <span id={detailId} className="dm-action__detail">{t(action.detail)}</span>
-                <span className="dm-action__open">
-                  {t("actions.openRelated", { destination: t(action.destinationLabel) })}
-                  <Icon name="arrowRight" size={14} />
+              <a
+                className="dm-action dm-action--icon"
+                href={routeHref(action.target)}
+                aria-label={`${label} (${planned})`}
+                aria-describedby={detailId}
+                title={t(action.detail)}
+              >
+                <span className="dm-action__icon-wrap" aria-hidden="true">
+                  <Icon name={action.icon} size={20} />
+                </span>
+                <span className="dm-action__label">{label}</span>
+                <span className="dm-pill">{planned}</span>
+                <span id={detailId} className="dm-sr-only">
+                  {t(action.detail)} — {t("actions.openRelated", { destination: t(action.destinationLabel) })}
                 </span>
               </a>
             </li>
