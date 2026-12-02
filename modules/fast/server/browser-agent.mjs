@@ -16,6 +16,13 @@ const ACTION_CLASS = new Map([
   ...BROWSER_READ_ACTIONS.map(type => [type, "browser.read"]),
   ...BROWSER_ACT_ACTIONS.map(type => [type, "browser.act"])
 ]);
+
+const AUDIT_PRESS_KEYS = new Set([
+  "Enter", "Tab", "Backspace", "Delete", "Escape",
+  "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown",
+  "Home", "End", "PageUp", "PageDown"
+]);
+
 // Built-in decisions used when no workspace policy rule matches.
 const DEFAULT_DECISIONS = Object.freeze({ "browser.read": "allow", "browser.act": "allow" });
 
@@ -154,11 +161,11 @@ export function createBrowserAgentTokens({ now = Date.now, maxLive = MAX_LIVE_TO
   };
 }
 
-// Paths can carry tokens (/reset/<token>, /s/<signed-id>), so the audit keeps
-// only their shape: segment count and whether a query or fragment was present.
+// Paths can carry secrets. Keep structural information only.
 function safePath(url) {
+  if (typeof url !== "string" || url.length > 2048) return null;
   try {
-    const parsed = new URL(typeof url === "string" ? url : "", "http://preview.invalid");
+    const parsed = new URL(url, "http://preview.invalid");
     return {
       segments: parsed.pathname.split("/").filter(Boolean).length,
       query: parsed.search.length > 1,
@@ -170,20 +177,43 @@ function safePath(url) {
 }
 
 /**
- * The only action fields that reach the audit log. Typed text, selectors,
- * query strings and fragments can carry passwords or tokens and are never
- * recorded; only their shape is.
+ * The only action fields that reach the audit log.
+ * Never record unknown action names, arbitrary keys, typed text,
+ * selectors, URL paths, queries or fragments.
  */
 export function auditActionDetail(action) {
-  if (!action || typeof action !== "object") return {};
-  const type = typeof action.type === "string" ? action.type.slice(0, 40) : "invalid";
+  if (!action || typeof action !== "object" || Array.isArray(action)) return {};
+
+  const type = typeof action.type === "string" && ACTION_CLASS.has(action.type)
+    ? action.type
+    : "invalid";
+
   switch (type) {
-    case "navigate": return { type, target: safePath(action.url) };
-    case "click": return { type, by: action.selector ? "selector" : "point" };
-    case "type": return { type, length: typeof action.text === "string" ? action.text.length : 0 };
-    case "press": return { type, key: typeof action.key === "string" && /^[A-Za-z]{1,20}$/.test(action.key) ? action.key : "other" };
-    case "scroll": return { type };
-    default: return { type };
+    case "navigate":
+      return { type, target: safePath(action.url) };
+    case "click":
+      return {
+        type,
+        by: typeof action.selector === "string" && action.selector
+          ? "selector"
+          : "point"
+      };
+    case "type":
+      return {
+        type,
+        length: typeof action.text === "string" ? action.text.length : 0
+      };
+    case "press":
+      return {
+        type,
+        key: typeof action.key === "string" && AUDIT_PRESS_KEYS.has(action.key)
+          ? action.key
+          : "other"
+      };
+    case "scroll":
+      return { type };
+    default:
+      return { type };
   }
 }
 
@@ -191,23 +221,39 @@ export function auditActionDetail(action) {
 export function createBrowserAudit({ filePath, now = Date.now, onError = () => {} } = {}) {
   let chain = Promise.resolve();
   const ALLOWED = ["actor", "event", "projectId", "sessionId", "deviceId", "tokenId", "runId", "capability", "decision", "ok", "code", "driverGeneration", "reason", "transport"];
+
   function record(entry = {}) {
     const line = { at: now() };
+
     for (const key of ALLOWED) {
       const value = entry[key];
       if (value === undefined || value === null) continue;
-      line[key] = typeof value === "string" ? value.slice(0, 120) : value;
+
+      if (typeof value === "string") {
+        line[key] = value.slice(0, 120);
+      } else if (
+        typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value))
+      ) {
+        line[key] = value;
+      }
     }
+
     if (entry.action) line.action = auditActionDetail(entry.action);
     if (!filePath) return Promise.resolve();
+
     chain = chain
       .then(async () => {
         await mkdir(join(filePath, ".."), { recursive: true, mode: 0o700 });
         await appendFile(filePath, JSON.stringify(line) + "\n", { mode: 0o600 });
       })
-      .catch(error => onError(error));
+      .catch(error => {
+        try { onError(error); } catch { /* The audit chain must remain usable. */ }
+      });
+
     return chain;
   }
+
   return { record, flush: () => chain };
 }
 
@@ -454,7 +500,27 @@ export async function handleBrowserAgentRequest(req, res, url, { manager, tokens
         // or changed while manager.act was pending.
         assertActionAuthorized(action.type);
 
-        log({ ...base, event: "action", sessionId: session.id, action, capability: decision.capability, decision: "allow", ok: result.ok !== false, code: result.ok === false ? String(result.error || "") : undefined, driverGeneration: record.generation });
+        // Chromium may return page-dependent error text. Do not copy it
+        // into the persistent audit log (#156).
+        const auditCode = result.ok === false
+          ? result.error === "no_history_entry"
+            ? "no_history_entry"
+            : "action_failed"
+          : undefined;
+
+        log({
+          ...base,
+          event: "action",
+          sessionId: session.id,
+          action,
+          capability: decision.capability,
+          decision: "allow",
+          ok: result.ok !== false,
+          code: auditCode,
+          driverGeneration: record.generation
+        });
+
+
         if (Buffer.isBuffer(result.data)) result.data = result.data.toString("base64");
         sendJson(res, 200, result);
       } catch (error) {
