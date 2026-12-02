@@ -1,0 +1,10 @@
+# FAST完全版のHOME SSO（明示的オプトイン）
+
+HOMEとFASTの別HTTPSホストを維持。共有設定 DEVMOTER_HOME_FAST_SSO_ORIGIN に許可済みHOMEのHTTPSルートURLを指定し、DEVMOTER_HOME_FAST_FULL_URL、Security Agent、HOME auth=required、明示的所有者を設定して管理unitを再生成する。Security Agent・HOME・FASTを同じ版へ更新する。未設定なら従来通り。FASTログイン画面の「HOMEで認証」から始める。HOMEのMFA済みセッションが必要。HOMEが未ログインの場合はHOMEでログインしてから再試行する。既存FASTの追加パスキー要件は変更しない。
+
+- FASTがホスト専用Secure/HttpOnly/StrictフローCookieと公開challengeを発行。HOMEで明示承認し、コードはPOSTフォームだけで返す。URLには秘密・コード・HOMEセッションを載せない。
+- FASTのcallbackはセッションを作らない。同一オリジンのfinishと元のブラウザCookieを照合して、FASTサーバーがloopbackのHOMEへ交換する。HOMEは既存のFAST専用サービス資格情報をSecurity Agentで毎回確認する。
+- HOMEのコードは60秒・一回限り・証明に束縛、サーバー内でハッシュ保持。FASTの親セッション参照はHOMEにだけ保持する。FASTは独自Cookieを持ち、親セッションを毎回受動検証。通常のHOMEトークン更新には依存しない。親の失効・期限・異常時に拒否。HOME再起動でコードとgrantは無効化。FAST再起動でも新たなSSOが必要。
+- FASTのログアウトはこのgrantのみ終了する。HOMEのログアウトはこのgrantによる新規要求を拒否する。既存の独立ログイン、進行中FAST実行・WebSocket等の即時終了は別課題。FAST利用だけではHOMEのアイドル期限を延長しない。
+
+実機のSafari/Tailscale、実行中の全バックエンド停止、BASEの人向け権限は未検証・未完了。

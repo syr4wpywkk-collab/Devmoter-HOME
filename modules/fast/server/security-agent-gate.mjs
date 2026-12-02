@@ -14,7 +14,7 @@ const MAX_RESPONSE_CHARS = 64 * 1024;
 /** The principal FAST's Codex subagents present to the Security Agent. */
 export const FAST_AGENT_PRINCIPAL = "agent:fast-codex";
 
-export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 1500, fetchImpl = fetch }) {
+export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 1500, fetchImpl = fetch, homeSsoApi = "" }) {
   async function redeemChat(payload) {
     const { ticket, threadId } = payload;
       let target;
@@ -39,6 +39,32 @@ export function createDefenseGate({ url, token, signInUser = "", timeoutMs = 150
   return {
     /** Sign-in with the owner's Security Agent accounts (see `security-agent-sign-in.mjs`). */
     signIn: createAgentSignIn({ url, token, owner: signInUser, fetchImpl }),
+    homeSsoRequest: homeSsoApi ? async (op, payload) => {
+      let base;
+      try { base = new URL(homeSsoApi); } catch { return null; }
+      if (base.protocol !== "http:" || !LOOPBACK.has(base.hostname) || base.username || base.password || base.pathname !== "/" || base.search || base.hash ||
+          !/^dsasvc_[0-9a-f]{64}$/.test(token || "") || !["redeem", "verify", "end"].includes(op)) return null;
+      try {
+        const res = await fetchImpl(new URL("/api/home/v1/workspaces/fast-sso/" + op, base), {
+          method: "POST", redirect: "error", signal: AbortSignal.timeout(6000),
+          headers: { authorization: "Bearer " + token, "content-type": "application/json" },
+          body: JSON.stringify(payload)
+        });
+        if (res.status !== 200 || !res.body) { await res.body?.cancel(); return null; }
+        const reader = res.body.getReader(), chunks = [];
+        let size = 0;
+        try {
+          for (;;) {
+            const item = await reader.read();
+            if (item.done) break;
+            size += item.value.byteLength;
+            if (size > 4096) return null;
+            chunks.push(item.value);
+          }
+          return JSON.parse(Buffer.concat(chunks).toString("utf8"));
+        } finally { await reader.cancel().catch(() => {}); }
+      } catch { return null; }
+    } : undefined,
     /** Redeem a HOME-issued read ticket using FAST's own credential, never HOME's session. */
     async redeemChatRead(ticket, threadId) {
       return redeemChat({ version: 1, backend: "codex", action: "read-thread", threadId, ticket });
@@ -191,7 +217,7 @@ export async function defenseGateFromEnv(env = process.env) {
   if (!token && env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) {
     token = (await readFile(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, "utf8").catch(() => "")).trim();
   }
-  return createDefenseGate({ url, token, signInUser: String(env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim() });
+  return createDefenseGate({ url, token, signInUser: String(env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim(), homeSsoApi: String(env.DEVMOTER_FAST_HOME_SSO_API || "").trim() });
 }
 
 /** Throws a 403 error when `gate` denies `op` for `principal`; a null gate allows everything. */

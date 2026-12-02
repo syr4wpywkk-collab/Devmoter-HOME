@@ -244,6 +244,20 @@ FAST_WORKSPACE_ORIGIN="$("$NODE" --input-type=module -e '
   }
 ' "$REPO/runtime/src/fast-workspace-origin.ts" "$FAST_FULL_URL" "$FAST_BASIC_ENABLED" "$FAST_BASIC_ORIGIN" "$HOME_ALLOWED_HOSTS" "$HOME_AUTH" "$SECURITY_AGENT_ENABLED" "$FAST_SIGN_IN_USER")" || exit 1
 
+FAST_SSO_ORIGIN="$(setting DEVMOTER_HOME_FAST_SSO_ORIGIN "")"
+if [ -n "$FAST_SSO_ORIGIN" ]; then
+  if [ -z "$FAST_FULL_URL" ] || ! has_module fast; then echo "FAST SSO requires native FAST." >&2; exit 1; fi
+  FAST_SSO_ORIGIN="$("$NODE" --input-type=module -e '
+    import { pathToFileURL } from "node:url";
+    const [file, raw, hosts, fast] = process.argv.slice(1);
+    try {
+      const { httpsWorkspaceOrigin } = await import(pathToFileURL(file).href);
+      const u = httpsWorkspaceOrigin(raw);
+      if (!hosts.split(",").map(s => s.trim().toLowerCase().replace(/\\.$/, "")).includes(u.hostname) || u.hostname === new URL(fast).hostname) throw Error("HOME origin not allowed");
+      process.stdout.write(u.origin);
+    } catch { process.exitCode = 1; }
+  ' "$REPO/runtime/src/fast-workspace-origin.ts" "$FAST_SSO_ORIGIN" "$HOME_ALLOWED_HOSTS" "$FAST_WORKSPACE_ORIGIN")" || { echo "Invalid FAST SSO HOME origin." >&2; exit 1; }
+fi
 HOME_SECURITY_ENV="" FAST_SECURITY_ENV="" BASE_SECURITY_ENV="" AGENT_SECURITY_ENV=""
 if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
   SECURITY_URL="http://127.0.0.1:$SECURITY_PORT"
@@ -257,6 +271,10 @@ if [ "$BASE_STRICT_READS" = 1 ]; then BASE_SECURITY_ENV+="Environment=DEVMOTER_B
 if [ "$AGENT_SSO" = 1 ]; then
   HOME_SECURITY_ENV+="Environment=DEVMOTER_HOME_AGENT_SSO=1\nEnvironment=DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE=$HOME_AGENT_GATEWAY_TOKEN_FILE\nEnvironment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"
   AGENT_SECURITY_ENV+="Environment=DEVMOTER_AGENT_HOME_SSO=1\n"
+fi
+if [ -n "$FAST_SSO_ORIGIN" ]; then
+  HOME_SECURITY_ENV+="Environment=DEVMOTER_HOME_FAST_SSO_ORIGIN=$FAST_SSO_ORIGIN\nEnvironment=DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=$FAST_SIGN_IN_USER\n"
+  FAST_SECURITY_ENV+="Environment=DEVMOTER_FAST_HOME_SSO_ORIGIN=$FAST_SSO_ORIGIN\nEnvironment=DEVMOTER_FAST_HOME_SSO_API=http://127.0.0.1:$PORT\n"
 fi
 if [ -n "$FAST_WORKSPACE_ORIGIN" ]; then
   FAST_SECURITY_ENV+="Environment=DEVMOTER_PUBLIC_ORIGIN=$FAST_WORKSPACE_ORIGIN\n"
