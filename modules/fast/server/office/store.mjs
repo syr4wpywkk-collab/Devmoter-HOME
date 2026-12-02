@@ -17,6 +17,8 @@ import {
   planDocumentSave,
 } from "./docx-model.mjs";
 import { writeWorkbook } from "./xlsx-engine.mjs";
+import { renderExtDeck } from "./pptx-engine.mjs";
+import { buildPdf } from "./pdf-model.mjs";
 import {
   applyCellEdits,
   parseWorkbook,
@@ -511,7 +513,30 @@ export function createOfficeStore({ rootDir }) {
   };
   return {
     create,
-    blank: async (name) => create(name, await buildBlankDocx()),
+    blank: async (name) => {
+      if (!validName(name)) throw fail("ファイル名が不正です。");
+      const format = formatForName(name);
+      let bytes;
+      switch (format) {
+        case "docx":
+          bytes = await buildBlankDocx();
+          break;
+        case "pptx":
+          bytes = await renderExtDeck({ slides: [{ kind: "shapes", shapes: [] }] });
+          break;
+        case "pdf":
+          // The existing PDF generator requires one line per page. A space
+          // gives a visually blank page without changing the PDF engine.
+          bytes = await buildPdf({ pages: [[{ text: " " }]] });
+          break;
+        case "excel":
+          bytes = await writeWorkbook({ sheets: [{ name: "Sheet1", cells: new Map() }] });
+          break;
+        default:
+          throw fail("ファイル名が不正です。");
+      }
+      return create(name, Buffer.from(bytes));
+    },
     list: async () => {
       await ensure();
       const docs = await Promise.all(
