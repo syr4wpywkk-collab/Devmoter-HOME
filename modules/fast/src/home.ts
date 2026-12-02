@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./home.css";
 import { APP_REGISTRY, type AppId, type AppDefinition } from "./app-registry";
 import type { ChatBackend } from "./react/home-backend-shortcuts";
@@ -516,7 +517,7 @@ export function mountHomeSurface(target: HTMLElement, options: HomeOptions) {
     health.dataset.state = "checking";
     healthLabel.textContent = t("home.healthChecking");
     try {
-      const response = await win.fetch("/api/health", { credentials: "same-origin", cache: "no-store" });
+      const response = await win.fetch(fastAppPath("/api/health", win.location.pathname), { credentials: "same-origin", cache: "no-store" });
       if (!response.ok) throw new Error("Health HTTP " + response.status);
       const result: unknown = await response.json();
       if (serial !== healthSerial || !target.isConnected) return;

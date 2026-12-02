@@ -832,7 +832,7 @@ export function mountCodexRemote(
     try {
       res = await fetchWithTimeout(
         (input, request) => fetch(input, request),
-        `/api/projects${path}`,
+        fastAppPath(`/api/projects${path}`),
         {
           ...init,
           headers: {
@@ -1024,7 +1024,7 @@ export function mountCodexRemote(
     try {
       res = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/codex/rpc",
+        fastAppPath("/api/codex/rpc"),
         {
           method: "POST",
           headers: {
@@ -1899,7 +1899,7 @@ export function mountCodexRemote(
     const dataUrl = await fileToDataUrl(blob);
     const res = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/codex/upload",
+      fastAppPath("/api/codex/upload"),
       {
         method: "POST",
         headers: {
@@ -2293,11 +2293,11 @@ export function mountCodexRemote(
     for (let page = 0; page < 4; page += 1) {
       const response = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/workspace-control/events?sessionId=" +
+        fastAppPath("/api/workspace-control/events?sessionId=" +
           encodeURIComponent(threadId) +
           "&after=" +
           encodeURIComponent(cursor) +
-          "&limit=500",
+          "&limit=500"),
         { cache: "no-store" },
         REMOTE_REQUEST_TIMEOUT_MS,
         () => new Error(t("codex.reconnect.replayTimeout"))

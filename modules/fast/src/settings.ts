@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./settings.css";
 import {
   buildDiagnosticsReport, classifyFetchFailure, describeConnection, describeFetchFailure, describeHealthFetch,
@@ -82,7 +83,7 @@ async function request(path: string, init: RequestInit = {}, deviceAuth = false)
   if (method !== "GET" && method !== "HEAD" && !headers.has("x-pocket-operation-id")) {
     headers.set("x-pocket-operation-id", crypto.randomUUID());
   }
-  const response = await fetchReadWithTimeout((input, request) => fetch(input, request), path, { ...init, headers, cache: "no-store", credentials: "same-origin" }, () => new Error(t("common.requestTimeout")));
+  const response = await fetchReadWithTimeout((input, request) => fetch(input, request), fastAppPath(path), { ...init, headers, cache: "no-store", credentials: "same-origin" }, () => new Error(t("common.requestTimeout")));
   const payload = await response.json().catch(() => ({}));
   if (!response.ok) {
     throw Object.assign(new Error(translateServerMessage(payload?.error) || t("common.httpError", { status: response.status })), { status: response.status });

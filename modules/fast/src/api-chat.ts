@@ -686,7 +686,7 @@ export function mountApiChat(
 
     const res = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/llm/attachments",
+      fastAppPath("/api/llm/attachments"),
       {
         method: "POST",
         headers: {
