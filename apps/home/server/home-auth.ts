@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import { isJsonRequest, matchesHomeBrowserOrigin } from "./public-origin.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, HOME_API_PREFIX, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
@@ -205,14 +206,8 @@ function parseSession(v: unknown, device: string | null): HomeAuthSession | null
 
 /** Same-site browser requests only: a cross-site form or fetch cannot carry JSON with a matching Origin. */
 function sameOrigin(req: IncomingMessage): boolean {
-  if (!(req.headers["content-type"] ?? "").toLowerCase().startsWith("application/json")) return false;
-  const origin = req.headers.origin;
-  if (origin === undefined) return true;
-  try {
-    return new URL(origin).host === req.headers.host;
-  } catch {
-    return false;
-  }
+  // Retain the existing origin-less JSON CLI contract, but reject foreign browser contexts.
+  return isJsonRequest(req) && matchesHomeBrowserOrigin(req, true);
 }
 
 /** Fits a vault value of MAX_VAULT_VALUE characters even when every one is JSON-escaped. */
