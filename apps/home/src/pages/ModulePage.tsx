@@ -6,13 +6,13 @@ import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
-import { localModuleLink, nativeFastLink } from "../hooks/route.ts";
+import { isApiOnlyModule, moduleLocalWorkspaceLink, nativeFastLink } from "../hooks/route.ts";
 import type { Connection } from "../hooks/useOverview.ts";
 
 export function ModulePage({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
   const { t, text, formatTime, locale } = useI18n();
   const isFast = module.id === "fast";
-  const localUrl = localModuleLink(report?.openUrl, location.hostname);
+  const localUrl = moduleLocalWorkspaceLink(module.id, report?.openUrl, location.hostname);
   const nativeUrl = isFast ? nativeFastLink(report, location.hostname) : null;
   return (
     <section className="dm-section" aria-labelledby="module-title">
@@ -45,7 +45,9 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
         {module.id === "devagent" && report?.state === "running" ? (
           <p><a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a></p>
         ) : null}
-        {nativeUrl ? (
+        {isApiOnlyModule(module.id) ? (
+          <p className="dm-muted">{locale === "ja" ? "API専用サービスです。このHOME管理画面で状態を確認してください。未起動の場合はホストで devmoter status を確認し、必要に応じて devmoter を実行してください。" : "API-only service. Check its status on this HOME management page. If stopped, run devmoter status on the host and devmoter if needed."}</p>
+        ) : nativeUrl ? (
           <a className="dm-button dm-button--primary" href={nativeUrl} target="_blank" rel="noopener noreferrer">{locale === "ja" ? "FAST 完全版を開く" : "Open full FAST"} <Icon name="external" size={16} /></a>
         ) : report?.state === "running" && localUrl ? (
           <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">

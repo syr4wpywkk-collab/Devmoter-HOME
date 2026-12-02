@@ -101,8 +101,24 @@ export function ChatView({ status }: { status: Status | null }) {
   const [steering, setSteering] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [listOpen, setListOpen] = useState(false);
+  const [mobileList, setMobileList] = useState(() => matchMedia('(max-width: 1024px)').matches);
+  const drawerOpen = mobileList && listOpen;
+  const listToggleRef = useRef<HTMLButtonElement>(null);
+  const listRef = useRef<HTMLElement>(null);
+  const wasDrawerOpen = useRef(false);
+  useEffect(() => {
+    const media = matchMedia('(max-width: 1024px)');
+    const sync = () => { setMobileList(media.matches); setListOpen(false); };
+    media.addEventListener('change', sync);
+    return () => media.removeEventListener('change', sync);
+  }, []);
   const unsub = useRef<(() => void) | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (drawerOpen) searchRef.current?.focus({ preventScroll: true });
+    else if (wasDrawerOpen.current && mobileList) listToggleRef.current?.focus({ preventScroll: true });
+    wasDrawerOpen.current = drawerOpen;
+  }, [drawerOpen, mobileList]);
   const inputRef = useRef<HTMLTextAreaElement>(null);
   const messagesRef = useRef<HTMLDivElement>(null);
   const followerRef = useRef<ReturnType<typeof createTranscriptFollower> | null>(null);
@@ -296,14 +312,29 @@ export function ChatView({ status }: { status: Status | null }) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey;
+      if (drawerOpen && e.key === 'Escape') {
+        e.preventDefault();
+        setListOpen(false);
+        return;
+      }
+      if (drawerOpen && e.key === 'Tab') {
+        const focusable = Array.from(listRef.current?.querySelectorAll<HTMLElement>('button:not(:disabled), input:not(:disabled)') ?? []);
+        const first = focusable[0], last = focusable[focusable.length - 1];
+        if (first && last && (!listRef.current?.contains(document.activeElement) ||
+            (e.shiftKey && document.activeElement === first) || (!e.shiftKey && document.activeElement === last))) {
+          e.preventDefault();
+          (e.shiftKey ? last : first).focus();
+        }
+        return;
+      }
       if (mod && e.shiftKey && e.key.toLowerCase() === 'o') {
         e.preventDefault();
         void openSession(null);
         inputRef.current?.focus();
       } else if (mod && e.key.toLowerCase() === 'k') {
         e.preventDefault();
-        setListOpen(true);
-        searchRef.current?.focus();
+        if (mobileList) setListOpen(true);
+        if (!mobileList || drawerOpen) searchRef.current?.focus();
       } else if (e.key === 'Escape' && busy) {
         stop();
       }
@@ -358,9 +389,11 @@ export function ChatView({ status }: { status: Status | null }) {
   const cost = live ? fmtCost(inventory, model, provider, live.inputTokens, live.outputTokens) : null;
 
   return (
-    <div className={`chat ${listOpen ? 'list-open' : ''}`}>
-      <section className="session-list" aria-label={t('chat.search')}>
+    <div className={`chat ${drawerOpen ? 'list-open' : ''}`}>
+      {drawerOpen && <button type="button" className="session-scrim" tabIndex={-1} aria-label={t('common.close')} onClick={() => setListOpen(false)} />}
+      <section ref={listRef} id="agent-session-list" className="session-list" aria-label={t('chat.search')} inert={mobileList && !drawerOpen}>
         <div className="session-tools">
+          {mobileList && <button type="button" className="btn ghost session-close" onClick={() => setListOpen(false)}>{t('common.close')}</button>}
           <button className="btn primary block" onClick={() => void openSession(null)} title="Ctrl+Shift+O">
             <Icon d="M12 5v14M5 12h14" /> {t('chat.new')}
           </button>
@@ -378,9 +411,9 @@ export function ChatView({ status }: { status: Status | null }) {
           ))}
         </ul>
       </section>
-      <section className="conversation">
+      <section className="conversation" inert={drawerOpen}>
         <div className="conv-head">
-          <button className="icon-btn list-toggle" onClick={() => setListOpen((v) => !v)} aria-label={t('chat.search')}><Icon d="M4 6h16M4 12h10M4 18h7" /></button>
+          <button ref={listToggleRef} className="icon-btn list-toggle" onClick={() => setListOpen((v) => !v)} aria-label={t('chat.search')} aria-expanded={drawerOpen} aria-controls="agent-session-list"><Icon d="M4 6h16M4 12h10M4 18h7" /></button>
           <span className="conv-title">{active?.title || (activeId ? activeId : t('chat.new'))}</span>
           <div className="spacer" />
           {statusKey && <span className={`pill run-${live!.status}`} role="status">{t(statusKey)}</span>}

@@ -3,14 +3,14 @@ import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { localModuleLink, routeHref } from "../../hooks/route.ts";
+import { moduleLocalWorkspaceLink, routeHref } from "../../hooks/route.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "./status.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
 import { readModuleIntegration } from "../integration/model.ts";
 
 export function ModuleCard({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
   const { t, text } = useI18n();
-  const localUrl = localModuleLink(report?.openUrl, location.hostname);
+  const localUrl = moduleLocalWorkspaceLink(module.id, report?.openUrl, location.hostname);
   const reason = t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" });
   const integration = readModuleIntegration(report);
   const stateKey = module.kind === "library" && report?.reason === "no-runtime" ? "state.library" as MessageKey : stateLabelKey(report, connection);

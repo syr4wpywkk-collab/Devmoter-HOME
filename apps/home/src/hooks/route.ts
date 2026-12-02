@@ -74,3 +74,12 @@ export function moduleWorkspaceHref(id: string, nav: NavSection): string {
     default: return routeHref(nav);
   }
 }
+
+/** API-only modules never expose a browser workspace, even with stale status metadata. */
+export function isApiOnlyModule(id: string): boolean {
+  return id === "base" || id === "security-agent";
+}
+
+export function moduleLocalWorkspaceLink(id: string, openUrl: string | null | undefined, homeHostname: string): string | null {
+  return isApiOnlyModule(id) ? null : localModuleLink(openUrl, homeHostname);
+}
