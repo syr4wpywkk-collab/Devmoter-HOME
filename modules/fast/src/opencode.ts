@@ -426,7 +426,7 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
   const transcript = root.querySelector<HTMLDivElement>("#ocxTranscript")!;
   let followsBottom = true;
   const followLatest = () => {
-    enforceTranscriptLimit(transcript);
+    trimTranscript();
     if (followsBottom) transcript.scrollTop = transcript.scrollHeight;
   };
   transcript.addEventListener("scroll", () => {
@@ -435,20 +435,14 @@ export function mountOpenCodeRemote(root: HTMLElement): OpenCodeController {
 
   const TRANSCRIPT_NODE_LIMIT = 400;
   function trimTranscript() {
-    if (transcript.childElementCount <= TRANSCRIPT_NODE_LIMIT) return;
-
     const liveRows = new Set(
       [...liveText.values(), ...liveReasoning.values()]
         .map(node => node.closest(".ocx-message-row, .ocx-reasoning"))
         .filter((node): node is Element => Boolean(node))
     );
-
-    let candidate = transcript.firstElementChild;
-    while (transcript.childElementCount > TRANSCRIPT_NODE_LIMIT && candidate) {
-      const next = candidate.nextElementSibling;
-      if (!liveRows.has(candidate)) candidate.remove();
-      candidate = next;
-    }
+    enforceTranscriptLimit(transcript, TRANSCRIPT_NODE_LIMIT, {
+      protect: node => liveRows.has(node)
+    });
   }
   const permission = root.querySelector<HTMLElement>("#ocxPermission")!;
   const permissionTitle = root.querySelector<HTMLElement>("#ocxPermissionTitle")!;

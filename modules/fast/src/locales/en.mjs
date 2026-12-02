@@ -56,7 +56,7 @@ export const en = {
   "common.error.network": "Could not reach the server. Check the connection and try again.",
   "common.error.unknown": "Something went wrong. Try again.",
   "common.requestTimeout": "The request timed out. Check the connection and try again.",
-  "common.transcriptTruncated": "Transcript truncated: showing recent messages ({count} total)",
+  "common.transcriptTruncated": "Showing the latest {limit} transcript items. {count} older items are hidden in this view; the server history is not deleted.",
 
   "language.label": "Language",
   "language.ariaLabel": "Language",
@@ -1280,8 +1280,6 @@ export const en = {
   "workspaceControl.mermaidBody": "Diagram source is shown as text because no sandboxed Mermaid runtime is installed.",
   "workspaceControl.hiddenChars": "… {count} more characters hidden",
   "workspaceControl.copyRaw": "Copy raw",
-  "workspaceControl.virtualizedNote": "Older transcript remains canonical on the server. Reopen/reload the session to replay it.",
-  "workspaceControl.virtualizedButton": "{count} earlier transcript items virtualized · tap for replay note",
   "workspaceControl.panelAria": "DevMoter controls",
   "workspaceControl.compactionFailed": "Compaction failed",
   "workspaceControl.compactedCursor": "Compacted view created at cursor {cursor}.",
