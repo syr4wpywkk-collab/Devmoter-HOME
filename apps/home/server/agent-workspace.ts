@@ -4,7 +4,8 @@ import type { IncomingMessage, ServerResponse } from "node:http";
 import { HOME_API_PREFIX } from "@devmoter/contracts";
 import { DEVICE_COOKIE, SESSION_COOKIE, parseCookies, type HomeAuth } from "./home-auth.ts";
 import { sendModuleError } from "./http.ts";
-import { isLoopbackHost, parseLoopbackUrl } from "./loopback.ts";
+import { parseLoopbackUrl } from "./loopback.ts";
+import { homePublicOrigin, matchesHomeBrowserOrigin, isJsonRequest } from "./public-origin.ts";
 import { readCapped } from "./module-status.ts";
 
 export const AGENT_WORKSPACE_PREFIX = HOME_API_PREFIX + "/workspaces/agent";
@@ -46,22 +47,6 @@ export function agentWorkspaceRoute(method: string, url: URL): { path: string; s
   return { path: "/api/" + parts.map(encodeURIComponent).join("/") + (query.size ? "?" + query.toString() : ""), stream };
 }
 
-function publicOrigin(req: IncomingMessage): URL | null {
-  const host = req.headers.host;
-  if (!host || /[\/\\@\s?#]/.test(host)) return null;
-  try {
-    const parsed = new URL("http://" + host);
-    return new URL((isLoopbackHost(parsed.hostname) ? "http://" : "https://") + host);
-  } catch { return null; }
-}
-
-function sameBrowser(req: IncomingMessage, origin: URL, method: string): boolean {
-  const site = req.headers["sec-fetch-site"];
-  if (site !== undefined && site !== "same-origin" && site !== "none") return false;
-  const supplied = req.headers.origin;
-  return supplied === origin.origin || (method === "GET" && supplied === undefined);
-}
-
 function error(res: ServerResponse, status: number, code: string, message: string) {
   sendModuleError(res, status, code, message);
 }
@@ -77,8 +62,8 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const route = agentWorkspaceRoute(method, url);
     if (!route) return error(res, 404, "not_found", "No such Agent workspace operation");
     if (auth.mode !== "required") return error(res, 401, "unauthorized", "Authenticated HOME mode is required");
-    const origin = publicOrigin(req);
-    if (!origin || !sameBrowser(req, origin, method)) return error(res, 403, "cross_origin", "Cross-origin Agent workspace request refused");
+    const origin = homePublicOrigin(req);
+    if (!origin || !matchesHomeBrowserOrigin(req, method === "GET")) return error(res, 403, "cross_origin", "Cross-origin Agent workspace request refused");
     // Do not let background Agent status polling or SSE reconnect keep HOME alive.
     if (method === "GET") req.headers["x-devmoter-background"] = "1";
     const session = await auth.check(req);
@@ -96,7 +81,7 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     if (!base || base.protocol !== "http:" || base.pathname !== "/" || base.search || base.hash) {
       return error(res, 503, "agent_unavailable", "Agent loopback endpoint is not configured");
     }
-    const cookieSuffix = "; Path=" + AGENT_WORKSPACE_PREFIX + "/; HttpOnly; SameSite=Strict" + (origin.protocol === "https:" ? "; Secure" : "");
+    const cookieSuffix = "; Path=" + AGENT_WORKSPACE_PREFIX + "/; HttpOnly; SameSite=Strict" + (origin.startsWith("https:") ? "; Secure" : "");
     const clearCookie = () => res.setHeader("Set-Cookie", COOKIE + "=" + cookieSuffix + "; Max-Age=0");
     const headers: Record<string, string> = { accept: route.stream ? "text/event-stream" : "application/json" };
     const value = cookies.get(COOKIE);
@@ -113,7 +98,7 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     if (route.stream && typeof lastEvent === "string" && /^\d{1,16}$/.test(lastEvent)) headers["last-event-id"] = lastEvent;
     let body: string | undefined;
     if (["POST", "PUT", "PATCH"].includes(method)) {
-      if (!/^application\/json(?:\s*;|$)/i.test(String(req.headers["content-type"] ?? ""))) {
+      if (!isJsonRequest(req)) {
         return error(res, 415, "unsupported_media_type", "Expected JSON");
       }
       if (Number(req.headers["content-length"] ?? 0) > BODY_LIMIT) return error(res, 413, "body_too_large", "Agent request too large");

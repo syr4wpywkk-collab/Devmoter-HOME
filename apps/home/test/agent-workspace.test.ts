@@ -64,6 +64,20 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
     const wrongOrigin = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, origin: "https://other.example", "content-type": "application/json" } });
     assert.equal(wrongOrigin.status, 403);
     assert.equal(calls, 0);
+    for (const headers of [
+      { origin: "http://pc.example.ts.net" },
+      { origin: "https://pc.example.ts.net:8443" },
+      { origin, "sec-fetch-site": "same-site" },
+      { origin, "sec-fetch-site": "cross-site" }
+    ] as Record<string, string>[]) {
+      const denied = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, "content-type": "application/json", ...headers } });
+      assert.equal(denied.status, 403);
+      await denied.text();
+    }
+    const missingOrigin = await call("/auth/login", { method: "POST", body: "{}", headers: { cookie: home, "content-type": "application/json" } });
+    assert.equal(missingOrigin.status, 403);
+    await missingOrigin.text();
+    assert.equal(calls, 0);
     for (const kind of ["wrong-device", "revoked", "expired", "not-current", "suspicious", "unavailable"]) {
       const cookie = home + "; test_session=" + kind;
       const expected = kind === "unavailable" ? 503 : 403;
