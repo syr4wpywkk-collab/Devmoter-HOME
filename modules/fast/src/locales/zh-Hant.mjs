@@ -1807,6 +1807,7 @@ export const zhHant = {
   "workflow.refreshing": "重新整理中…",
   "workflow.ready": "就緒",
   "workflow.noChangesToReview": "沒有待審查的變更",
+  "workflow.untrackedExcluded": "未追蹤檔案（{count} 個）不包含在工作差異中；工作差異僅顯示已追蹤但未暫存的變更。請在 Git 中查看這些檔案。",
   "workflow.gitRequiredHint": "在 Git 應用程式中檢查此專案，或在專案資料夾中執行 git init 以啟用 Git 功能。",
   "workflow.filterAria": "依判定狀態篩選檔案",
   "workflow.filterAll": "全部",

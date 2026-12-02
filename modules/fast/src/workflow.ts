@@ -172,6 +172,7 @@ export function mountTaskWorkflow(root: HTMLElement) {
               <div><strong>${escapeHtml(t("workflow.reviewedChangesHeading"))}</strong><small>${escapeHtml(t("workflow.reviewedChangesSubheading"))}</small></div>
               <button id="wfLoadDiff" type="button">${escapeHtml(t("workflow.workingDiffBtn"))}</button>
             </div>
+            <div id="wfUntrackedNotice" class="wf-notice hidden" role="note"></div>
             <div id="wfDiffBox" class="wf-inspector hidden">
               <div class="wf-inspector-head">
                 <strong>${escapeHtml(t("workflow.boundedDiffHeading"))}</strong>
@@ -299,6 +300,7 @@ export function mountTaskWorkflow(root: HTMLElement) {
   let tasks: Task[] = [];
   let activeProjectId = "";
   let isGit: boolean | null = null;
+  let untrackedCount = 0;
   let diffOffset = 0;
   let fileWindow: { path: string; offset: number; returned: number } | null = null;
   // View-only review state: none of it is sent to the server or changes a decision.
@@ -345,6 +347,7 @@ export function mountTaskWorkflow(root: HTMLElement) {
     const projectId = activeProjectId;
     if (!activeProjectId) {
       isGit = null;
+      untrackedCount = 0;
       changes = []; worktrees = []; tasks = [];
       render();
       return;
@@ -354,11 +357,12 @@ export function mountTaskWorkflow(root: HTMLElement) {
       api<{ changes: ChangeSet[] }>(prefix + "/changes"),
       api<{ worktrees: Worktree[] }>(prefix + "/worktrees"),
       api<{ tasks: Task[] }>(prefix + "/github/tasks").catch(() => ({ tasks: [] })),
-      api<{ isGit: boolean }>(`/api/projects/${encodeURIComponent(projectId)}/git/status`)
+      api<{ isGit: boolean; untracked?: number }>(`/api/projects/${encodeURIComponent(projectId)}/git/status`)
     ]);
     // A slower, older response must not replace decisions loaded by a newer request.
     if (request !== dataRequest || projectId !== activeProjectId) return;
     isGit = gitPayload.isGit;
+    untrackedCount = typeof gitPayload.untracked === "number" && Number.isSafeInteger(gitPayload.untracked) && gitPayload.untracked > 0 ? gitPayload.untracked : 0;
     changes = changePayload.changes;
     worktrees = worktreePayload.worktrees;
     tasks = taskPayload.tasks;
@@ -620,6 +624,10 @@ export function mountTaskWorkflow(root: HTMLElement) {
   function renderRepositoryState() {
     const unavailable = isGit === false;
     repositoryNotice.classList.toggle("hidden", !unavailable);
+    const untrackedNotice = root.querySelector<HTMLElement>("#wfUntrackedNotice")!;
+    const showUntracked = isGit === true && untrackedCount > 0;
+    untrackedNotice.classList.toggle("hidden", !showUntracked);
+    untrackedNotice.textContent = showUntracked ? t("workflow.untrackedExcluded", { count: formatNumber(untrackedCount) }) : "";
     root.querySelectorAll<HTMLInputElement | HTMLSelectElement | HTMLTextAreaElement | HTMLButtonElement>(
       '#wfLoadDiff, #wfWorktreeForm input, #wfWorktreeForm button, #wfPrForm input, #wfPrForm select, #wfPrForm textarea, #wfPrForm button, #wfChanges [data-wf-action="generate-message"], #wfChanges [data-wf-action="commit"]'
     ).forEach(control => { control.disabled = unavailable; });
@@ -749,6 +757,7 @@ export function mountTaskWorkflow(root: HTMLElement) {
     issueRepo.value = current?.github || "";
     prRepo.value = current?.github || "";
     isGit = null;
+    untrackedCount = 0;
     changes = []; worktrees = []; tasks = [];
     render();
     setStatus(t("workflow.refreshing"));

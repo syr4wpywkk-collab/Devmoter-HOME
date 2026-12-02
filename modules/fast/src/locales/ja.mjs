@@ -1807,6 +1807,7 @@ export const ja = {
   "workflow.refreshing": "更新中…",
   "workflow.ready": "準備完了",
   "workflow.noChangesToReview": "レビュー待ちの変更はありません",
+  "workflow.untrackedExcluded": "未追跡ファイル（{count}件）は作業差分の対象外です。作業差分には追跡済みファイルの未ステージ変更が表示されます。未追跡ファイルはGitで確認できます。",
   "workflow.gitRequiredHint": "Git アプリでこのプロジェクトを確認するか、プロジェクトのフォルダーで git init を実行して Git 機能を有効にしてください。",
   "workflow.filterAria": "判定状態でファイルを絞り込む",
   "workflow.filterAll": "すべて",

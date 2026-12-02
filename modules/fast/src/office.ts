@@ -198,7 +198,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     <p class="office-error" data-error role="alert" hidden></p>
     <div class="office-layout">
       <aside class="office-side" aria-label="${esc(t("office.sideAria"))}">
-        <section class="office-section"><div class="office-section-head"><h2>${esc(t("office.tab.list"))}</h2><button type="button" data-create-ai>${esc(t("office.createWithAi"))}</button><button type="button" data-upload-open>${esc(t("office.openFile"))}</button><input data-upload type="file" accept=".docx,.pptx,.xlsx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" hidden></div><select class="office-format-filter" data-format-filter aria-label="${esc(t("office.formatFilterAria"))}"><option value="">${esc(t("office.format.all"))}</option><option value="docx">${esc(t("office.format.docx"))}</option><option value="pptx">${esc(t("office.format.pptx"))}</option><option value="pdf">${esc(t("office.format.pdf"))}</option><option value="excel">${esc(t("office.format.excel"))}</option></select><ul class="office-library" data-library></ul></section>
+        <section class="office-section"><div class="office-section-head"><h2>${esc(t("office.tab.list"))}</h2><button type="button" data-create-ai disabled>${esc(t("office.createWithAi"))}</button><button type="button" data-upload-open>${esc(t("office.openFile"))}</button><input data-upload type="file" accept=".docx,.pptx,.xlsx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" hidden></div><select class="office-format-filter" data-format-filter aria-label="${esc(t("office.formatFilterAria"))}"><option value="">${esc(t("office.format.all"))}</option><option value="docx">${esc(t("office.format.docx"))}</option><option value="pptx">${esc(t("office.format.pptx"))}</option><option value="pdf">${esc(t("office.format.pdf"))}</option><option value="excel">${esc(t("office.format.excel"))}</option></select><ul class="office-library" data-library></ul></section>
         <details class="office-section office-history" data-history-section hidden><summary>${esc(t("office.historySummary"))}</summary><ul data-history></ul></details>
       </aside>
       <main class="office-main" aria-label="${esc(t("office.tab.editor"))}">
@@ -945,6 +945,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     get<HTMLButtonElement>("[data-upload-open]").disabled = busy;
     get<HTMLButtonElement>("[data-empty-new]").disabled = busy;
     get<HTMLButtonElement>("[data-empty-open]").disabled = busy;
+    get<HTMLButtonElement>("[data-create-ai]").disabled = busy || !aiLoaded || !aiReady();
     get<HTMLButtonElement>("[data-download]").disabled = busy || !doc;
     get<HTMLButtonElement>("[data-ai-send]").disabled =
       busy || (!doc && aiMode.value !== "generate") || !aiReady() || !selectedProvider() || !model.value || ["planning", "stop_requested"].includes(run?.status || "");
@@ -1556,6 +1557,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
   // "Create with AI" is the library's generation entry: jump to the AI pane
   // in generate mode — no document needed, consent still required.
   get("[data-create-ai]").addEventListener("click", () => {
+    if (busy || !aiLoaded || !aiReady()) return;
     aiMode.value = "generate";
     setPane("ai");
     renderAiSetup();

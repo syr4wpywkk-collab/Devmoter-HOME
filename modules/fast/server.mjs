@@ -32,6 +32,7 @@ import { assertExternalBackendExecutionAllowed, externalBackendSandboxPolicy } f
 import { createTerminalManager } from "./server/terminal.mjs";
 import { installTerminalWebSocketEndpoint } from "./server/terminal-websocket.mjs";
 import { createProjectIndex } from "./server/project-index.mjs";
+import { resolveBootstrapProjectPaths, prioritizeDefaultProject } from "./server/project-bootstrap.mjs";
 import { createSafetyService } from "./server/safety.mjs";
 import { createSystemFeatures, deviceSessionCookie } from "./server/system-features.mjs";
 import { createMobileLoginHandler, configuredMobileOrigin } from "./server/mobile-login.mjs";
@@ -841,28 +842,20 @@ async function readProjectRegistry() {
     // Bootstrap the registry below.
   }
 
-  // Seed from the configured workspace; DevMoter's own install dir only when none is set.
-  const configured = [process.env.CODEX_CWD, process.env.OPENCODE_DIRECTORY].filter(Boolean);
-  const candidates = (configured.length ? configured : [process.cwd()])
-    .filter(Boolean)
-    .map(value => resolve(String(value)))
-    .filter(value => value !== resolve(HOME_DIR));
-
-  const projects = [];
-  for (const candidate of [...new Set(candidates)]) {
-    try {
-      const actual = await normalizeExistingProjectPath(candidate);
-      if (projects.some(project => project.path === actual)) continue;
-      projects.push({
-        id: randomUUID(),
-        name: basename(actual) || actual,
-        path: actual,
-        addedAt: Date.now()
-      });
-    } catch {
-      // Skip paths a project could not be registered at.
-    }
-  }
+  // Only configured workspaces are eligible for bootstrap. Prefer the same
+  // directory OpenCode uses; never auto-register DevMoter's installation.
+  const candidates = await resolveBootstrapProjectPaths({
+    openCodeDirectory: process.env.OPENCODE_DIRECTORY,
+    codexDirectory: process.env.CODEX_CWD,
+    installDirectory: fileURLToPath(new URL(".", import.meta.url)),
+    normalizeProjectPath: normalizeExistingProjectPath
+  });
+  const projects = candidates.map(actual => ({
+    id: randomUUID(),
+    name: basename(actual) || actual,
+    path: actual,
+    addedAt: Date.now()
+  }));
 
   await writeProjectRegistry(projects);
   return projects;
@@ -1045,7 +1038,7 @@ async function projectsList(res) {
       }
     }
 
-    json(res, 200, { projects: sanitized });
+    json(res, 200, { projects: await prioritizeDefaultProject(sanitized, OPENCODE_DIRECTORY) });
   } catch (error) {
     json(res, 500, { error: errorMessage(error) });
   }
