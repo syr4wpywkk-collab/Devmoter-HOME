@@ -241,11 +241,23 @@ pub fn handle(paths: &AuthPaths, req: &AuthRequest, now: u64) -> Response {
         if id.len() > 128 || user.len() > 64 || device.len() > 64 || !device.starts_with("home-") {
             return err(400, "invalid-request");
         }
-        let Some(s) = store.registry.sessions().find(|s| s.id == id && s.principal == Principal::user(user) && s.device_id.as_deref() == Some(device)) else {
+        let Some(s) = store
+            .registry
+            .sessions()
+            .find(|s| s.id == id && s.principal == Principal::user(user) && s.device_id.as_deref() == Some(device))
+        else {
             return err(401, "session-invalid");
         };
-        if !store.users.contains_key(user) || !matches!(s.method, AuthMethod::Password | AuthMethod::Passkey | AuthMethod::Mfa | AuthMethod::TrustedDevice) ||
-            now < s.issued_at || now < s.last_seen || state_of(s, now) != "active" || suspicion(&store, s).is_some() {
+        if !store.users.contains_key(user)
+            || !matches!(
+                s.method,
+                AuthMethod::Password | AuthMethod::Passkey | AuthMethod::Mfa | AuthMethod::TrustedDevice
+            )
+            || now < s.issued_at
+            || now < s.last_seen
+            || state_of(s, now) != "active"
+            || suspicion(&store, s).is_some()
+        {
             return err(401, "session-invalid");
         }
         match defense(paths.defense, &s.principal) {
