@@ -7,6 +7,7 @@ import { sendModuleError } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { homePublicOrigin, matchesHomeBrowserOrigin, isJsonRequest } from "./public-origin.ts";
 import { readCapped } from "./module-status.ts";
+import { readHomeServiceToken } from "./service-token.ts";
 
 export const AGENT_WORKSPACE_PREFIX = HOME_API_PREFIX + "/workspaces/agent";
 const COOKIE = "devmoter_home_agent_session";
@@ -51,10 +52,13 @@ function error(res: ServerResponse, status: number, code: string, message: strin
   sendModuleError(res, status, code, message);
 }
 
-export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check">, fetcher: typeof fetch = fetch) {
-  // Never forward HOME credentials, service tokens, or browser Authorization.
+export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth, "mode" | "check"> & Partial<Pick<HomeAuth, "handle">>, fetcher: typeof fetch = fetch) {
+  // Never forward HOME user credentials, ordinary service tokens, or browser Authorization.
+  // Optional owner-only delegation uses a dedicated, independently verified service principal.
   // Bind to the verified HOME session identity rather than its rotating bearer token.
   // A new login or gateway restart still requires independent Agent sign-in.
+  const sso = env.DEVMOTER_HOME_AGENT_SSO === "1";
+  const owner = env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER?.trim();
   const key = randomBytes(32);
   const signature = (sid: string, binding: string) => createHmac("sha256", key).update(JSON.stringify([sid, binding])).digest("base64url");
 
@@ -86,8 +90,22 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const cookieSuffix = "; Path=" + AGENT_WORKSPACE_PREFIX + "/; HttpOnly; SameSite=Strict" + (origin.startsWith("https:") ? "; Secure" : "");
     const clearCookie = () => res.setHeader("Set-Cookie", COOKIE + "=" + cookieSuffix + "; Max-Age=0");
     const headers: Record<string, string> = { accept: route.stream ? "text/event-stream" : "application/json" };
+    if (sso) {
+      if (!owner || !/^[A-Za-z0-9._-]{1,64}$/.test(owner) || session.user !== owner) {
+        return error(res, 403, "home_session_denied", "Configured HOME owner required");
+      }
+      if (route.path === "/api/auth/login") return error(res, 409, "agent_sso_managed", "Sign in through HOME");
+      if (route.path === "/api/auth/logout") {
+        if (!auth.handle || !isJsonRequest(req)) return error(res, 503, "agent_sso_unavailable", "HOME sign-out unavailable");
+        return auth.handle(req, res, "/logout");
+      }
+      // Read only the dedicated file. Never fall back to the general service:home credential.
+      const token = await readHomeServiceToken({ DEVMOTER_HOME_SERVICE_TOKEN_FILE: env.DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE });
+      if (!token) return error(res, 503, "agent_sso_unavailable", "Agent delegation unavailable");
+      headers["x-devmoter-home-delegation"] = token;
+    }
     const value = cookies.get(COOKIE);
-    if (value) {
+    if (!sso && value) {
       const [sid, sig, extra] = value.split(".");
       if (extra === undefined && sid !== undefined && sig !== undefined && SID.test(sid) && SID.test(sig) &&
           timingSafeEqual(Buffer.from(sig), Buffer.from(signature(sid, binding)))) {
@@ -124,6 +142,15 @@ export function createAgentWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick<H
     const close = () => controller.abort();
     res.once("close", close);
     try {
+      if (sso) {
+        // Recheck after body collection without extending the user's idle timeout.
+        req.headers["x-devmoter-background"] = "1";
+        const fresh = await auth.check(req);
+        if (typeof fresh === "string" || fresh.id !== session.id || fresh.user !== session.user ||
+            fresh.state !== "active" || !fresh.current || !fresh.thisDevice || fresh.suspicious !== false) {
+          return error(res, fresh === "unavailable" ? 503 : 403, "home_session_denied", "HOME session is no longer valid");
+        }
+      }
       const upstream = await fetcher(new URL(route.path, base), { method, headers, body, redirect: "manual", signal: controller.signal });
       const type = upstream.headers.get("content-type") ?? "";
       if (upstream.status >= 300 && upstream.status < 400) {

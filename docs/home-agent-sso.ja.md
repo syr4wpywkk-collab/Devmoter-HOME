@@ -1,0 +1,12 @@
+# HOME → Agent 共通認証・第2段階（明示的 opt-in）
+
+既存 Security Agent を本人確認の権威とする。BASE は既存データサービスのままにし、パスワードや MFA の移行はこの段階では行わない。HOME で検証済みの明示的な所有者だけを Agent の既存 UI 操作へ委任する。Agent は専用の service:home-agent-gateway 資格情報を Security Agent に毎リクエスト照会する。通常の service:home や Agent 自身の資格情報を代用しない。直接 Agent に接続する既存ログインは変更しない。
+
+## 有効化（管理者の明示設定・ローカル運用のみ）
+- HOME のサービス環境に DEVMOTER_HOME_AGENT_SSO=1、既存の所有者名 DEVMOTER_SECURITY_AGENT_SIGN_IN_USER、DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE（専用サービス資格情報の 0600 ファイル）を設定。
+- Security Agent の既存 service issue 機能で service:home-agent-gateway 専用の非 sign-in 資格情報を管理者が発行し、ファイルに安全に保存する。通常の HOME/Agent/owner トークンは転用しない。秘密を端末画面・ログ・Git に出さない。
+- Agent のサービス環境に DEVMOTER_AGENT_HOME_SSO=1 を設定。Security Agent 接続と loopback 待受が必要。両サービスの再起動後に確認する。設定がない場合は現行動作を保持する。インストーラーによる自動発行・設定は未実装。
+- HOME 経由のログアウトは HOME のログアウト処理へ委任する。新規操作は失効後拒否される。進行中の SSE / 実行の即時遮断と全モジュールへの失効伝播は #448 で追跡する。
+
+## 受け入れ
+未ログイン・別所有者・端末不一致・期限切れ・失効・欠損ファイル・Security Agent 拒否時には失敗する。ブラウザから任意の委任ヘッダーを転送しない。Agent 側で専用 principal を再確認し、通常の資格情報との混在を拒否する。既存のツール承認・外部通信・予算・実行制御を変更しない。実機検証は未実施。FAST、Wrapper 独立入口、BASE の認証連携はこの段階の対象外。

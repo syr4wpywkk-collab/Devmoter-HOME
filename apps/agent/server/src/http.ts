@@ -23,6 +23,8 @@ export interface AppDeps {
   allowedHosts: string[];
   staticDir: string | null;
   homeUrl?: string;
+  /** Explicit owner-operated HOME delegation; separate from direct Agent login. */
+  authorizeHomeDelegation?: (token: string, op: "read" | "mutation") => Promise<boolean>;
 }
 
 class HttpError extends Error {
@@ -285,6 +287,29 @@ export function createApp(deps: AppDeps): Server {
         return null;
       };
       const ctx = (params: string[]): Ctx => ({ req, res, url, params, body: () => readJson(req) });
+      // A delegation credential is accepted only for the explicitly enabled Agent API,
+      // on loopback, and never falls back to the standalone bearer/cookie mechanism.
+      const delegation = req.headers["x-devmoter-home-delegation"];
+      if (delegation !== undefined) {
+        const peer = req.socket.remoteAddress ?? "";
+        const hit = match(routes);
+        const status = method === "GET" && url.pathname === "/api/auth/status";
+        if (!deps.authorizeHomeDelegation || !["127.0.0.1", "::1", "::ffff:127.0.0.1"].includes(peer) ||
+            req.headers.cookie !== undefined || req.headers.authorization !== undefined ||
+            req.headers["sec-fetch-site"] !== undefined || typeof delegation !== "string" ||
+            !/^dsasvc_[0-9a-f]{64}$/.test(delegation) ||
+            (!status && (!hit || url.pathname === "/api/home/summary"))) {
+          throw new HttpError(403, "agent_sso_denied", "Agent delegation refused");
+        }
+        if (!(await deps.authorizeHomeDelegation(delegation, method === "GET" ? "read" : "mutation"))) {
+          throw new HttpError(403, "agent_sso_denied", "Agent delegation refused");
+        }
+        if (status) { send(res, 200, { authenticated: true }); return; }
+        if (!hit) throw new HttpError(404, "not_found", "No such endpoint");
+        const out = await hit.h(ctx(hit.params));
+        if (out !== undefined) send(res, 200, out);
+        return;
+      }
       const pub = match(publicRoutes);
       if (pub) {
         const out = await pub.h(ctx(pub.params));

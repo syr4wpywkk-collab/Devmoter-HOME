@@ -1,6 +1,9 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { createServer, type IncomingMessage } from "node:http";
+import { mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fastLoopbackFetch } from "../server/fast-ui-gateway.ts";
 import { AGENT_WORKSPACE_PREFIX, agentWorkspaceRoute, createAgentWorkspaceGateway } from "../server/agent-workspace.ts";
 import { type HomeAuth } from "../server/home-auth.ts";
@@ -113,5 +116,71 @@ test("Gateway requires HOME auth and exact public origin, isolates Agent cookie 
   } finally {
     server.closeAllConnections();
     await new Promise<void>(resolve => server.close(() => resolve()));
+  }
+});
+
+
+test("opt-in Agent delegation uses only the dedicated file and current configured HOME owner", async () => {
+  const dir = await mkdtemp(join(tmpdir(), "dm-agent-sso-"));
+  const file = join(dir, "token");
+  const token = "dsasvc_" + "a".repeat(64);
+  await writeFile(file, token, { mode: 0o600 });
+  let calls = 0;
+  let valid = true;
+  let user = "owner";
+  let logout = 0;
+  const auth: Pick<HomeAuth, "mode" | "check" | "handle"> = {
+    mode: "required",
+    check: async req => valid && req.headers.cookie ? {
+      id: "session", user, method: "password", mfa: false, thisDevice: true,
+      issuedAt: "", expiresAt: "", lastSeen: "", state: "active", current: true, suspicious: false
+    } : "none",
+    handle: async (_req, res, sub) => {
+      assert.equal(sub, "/logout"); logout++; valid = false;
+      res.setHeader("Content-Type", "application/json"); res.end('{"ok":true}');
+    }
+  };
+  const gateway = createAgentWorkspaceGateway({
+    DEVMOTER_HOME_AGENT_URL: "http://127.0.0.1:8650",
+    DEVMOTER_HOME_AGENT_SSO: "1", DEVMOTER_SECURITY_AGENT_SIGN_IN_USER: "owner",
+    DEVMOTER_HOME_AGENT_SSO_TOKEN_FILE: file
+  }, auth, async (_url, init) => {
+    calls++;
+    const headers = new Headers(init?.headers);
+    assert.equal(headers.get("x-devmoter-home-delegation"), token);
+    assert.equal(headers.get("authorization"), null);
+    assert.equal(headers.get("cookie"), null);
+    return Response.json({ authenticated: true });
+  });
+  const server = createServer((req, res) => { void gateway(req, res, new URL(req.url ?? "/", origin)); });
+  await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+  const endpoint = "http://127.0.0.1:" + (server.address() as { port: number }).port;
+  const cookie = "devmoter_home_session=home1; devmoter_home_device=device1";
+  const call = (suffix: string, init: RequestInit = {}) => fastLoopbackFetch(endpoint + prefix + suffix, {
+    ...init, headers: { host: "pc.example.ts.net", ...(init.headers as Record<string, string>) }
+  });
+  try {
+    assert.equal((await call("/auth/status")).status, 401);
+    user = "other";
+    assert.equal((await call("/auth/status", { headers: { cookie } })).status, 403);
+    user = "owner";
+    assert.equal(calls, 0);
+    const status = await call("/auth/status", { headers: { cookie, authorization: "Bearer ignored", "x-devmoter-home-delegation": "untrusted" } });
+    assert.deepEqual(await status.json(), { authenticated: true });
+    assert.equal(status.headers.get("set-cookie"), null);
+    assert.equal(calls, 1);
+    const end = await call("/auth/logout", { method: "POST", body: "{}", headers: { cookie, origin, "content-type": "application/json" } });
+    assert.deepEqual(await end.json(), { ok: true });
+    assert.equal(logout, 1);
+    assert.equal((await call("/sessions", { headers: { cookie } })).status, 401);
+    assert.equal(calls, 1);
+    valid = true;
+    await rm(file);
+    assert.equal((await call("/auth/status", { headers: { cookie } })).status, 503);
+    assert.equal(calls, 1);
+  } finally {
+    server.closeAllConnections();
+    await new Promise<void>(resolve => server.close(() => resolve()));
+    await rm(dir, { recursive: true, force: true });
   }
 });

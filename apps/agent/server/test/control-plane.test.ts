@@ -7,7 +7,7 @@ import { AuditLog } from '../src/audit.ts';
 import { MockEngine } from '../src/engines/mock.ts';
 import { normalizeHermesEvent } from '../src/engines/hermes.ts';
 import { createApp } from '../src/http.ts';
-import { HttpSecurityAgent, UnconfiguredSecurityAgent, type SecurityAuthorizer } from '../src/policy/security.ts';
+import { HttpSecurityAgent, UnconfiguredSecurityAgent, createHomeDelegationAuthorizer, type SecurityAuthorizer } from '../src/policy/security.ts';
 import { redact } from '../src/redact.ts';
 import { RunSupervisor } from '../src/runs.ts';
 import { MODES, checkToolForMode } from '../src/policy/modes.ts';
@@ -24,14 +24,14 @@ let base = '';
 let close = () => {};
 let engine: MockEngine;
 
-async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent()) {
+async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent(), authorizeHomeDelegation?: (token: string, op: 'read' | 'mutation') => Promise<boolean>) {
   engine = new MockEngine(5);
   const audit = new AuditLog(null);
   const dir = mkdtempSync(join(tmpdir(), 'dm-agent-'));
   const allowedHosts: string[] = [];
   const server = createApp({
     engine, security, audit, runs: new RunSupervisor(engine, security, audit, async () => {}),
-    settings: new SettingsStore(dir), accessToken: TOKEN, allowedHosts, staticDir: null,
+    settings: new SettingsStore(dir), accessToken: TOKEN, allowedHosts, staticDir: null, authorizeHomeDelegation,
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as AddressInfo).port;
@@ -363,4 +363,34 @@ it('publishes canonical metadata without exposing owner-session summaries', asyn
     expect(notReady.body.status).toBe('not-ready');
     expect(JSON.stringify(notReady.body)).not.toContain('upstream private detail');
   } finally { close(); }
+});
+
+
+describe('opt-in HOME delegation', () => {
+  afterEach(() => close());
+  it('checks dedicated caller on each request and refuses mixed or revoked credentials', async () => {
+    const token = 'dsasvc_' + 'a'.repeat(64);
+    let allow = true;
+    const ops: string[] = [];
+    await boot(allowAll, createHomeDelegationAuthorizer('http://127.0.0.1:8795', async (target, init) => {
+      const u = new URL(String(target));
+      expect(u.searchParams.get('principal')).toBe('service:home-agent-gateway');
+      expect(new Headers(init?.headers).get('authorization')).toBe('Bearer ' + token);
+      ops.push(u.searchParams.get('op') ?? '');
+      return Response.json({ allowed: allow }, { status: allow ? 200 : 403 });
+    }));
+    const headers = { 'x-devmoter-home-delegation': token };
+    expect((await req('/api/auth/status', { auth: false, headers })).body.authenticated).toBe(true);
+    expect((await req('/api/sessions', { auth: false, headers, method: 'POST', json: {} })).status).toBe(200);
+    expect((await req('/api/status', { headers })).status).toBe(403);
+    expect((await req('/api/home/summary', { auth: false, headers })).status).toBe(403);
+    allow = false;
+    expect((await req('/api/status', { auth: false, headers })).status).toBe(403);
+    expect(ops).toEqual(['read', 'mutation', 'read']);
+    expect((await req('/api/status')).status).toBe(200);
+  });
+  it('rejects the delegation header by default', async () => {
+    await boot();
+    expect((await req('/api/status', { auth: false, headers: { 'x-devmoter-home-delegation': 'dsasvc_' + 'a'.repeat(64) } })).status).toBe(403);
+  });
 });

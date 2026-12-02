@@ -121,3 +121,37 @@ function validateAgentUrl(value: string): string | null {
   if (url.protocol !== 'http:' || !LOOPBACK.has(url.hostname)) return 'security_agent_url_not_loopback_http';
   return null;
 }
+
+
+/** Dedicated opt-in caller identity. Do not use the callee's own service token
+ * to authenticate HOME. The HOME gateway separately authenticates its owner.
+ * No positive decision is cached. */
+export function createHomeDelegationAuthorizer(url: string, fetchImpl: typeof fetch = fetch) {
+  return async (token: string, op: 'read' | 'mutation'): Promise<boolean> => {
+    if (validateAgentUrl(url) || !/^dsasvc_[0-9a-f]{64}$/.test(token)) return false;
+    const target = new URL('/v1/check', url);
+    target.searchParams.set('principal', 'service:home-agent-gateway');
+    target.searchParams.set('op', op);
+    try {
+      const res = await fetchImpl(target, {
+        headers: { authorization: 'Bearer ' + token, accept: 'application/json' },
+        redirect: 'error', signal: AbortSignal.timeout(3000),
+      });
+      if (res.status !== 200 || !res.body) { await res.body?.cancel(); return false; }
+      const reader = res.body.getReader();
+      const chunks: Uint8Array[] = [];
+      let size = 0;
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          size += next.value.byteLength;
+          if (size > 4096) return false;
+          chunks.push(next.value);
+        }
+        const body: unknown = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        return !!body && typeof body === 'object' && (body as { allowed?: unknown }).allowed === true;
+      } finally { await reader.cancel().catch(() => {}); }
+    } catch { return false; }
+  };
+}

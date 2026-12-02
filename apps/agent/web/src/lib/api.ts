@@ -81,7 +81,11 @@ const post = <T>(path: string, body: unknown = {}) => call<T>(path, { method: 'P
 export const api = {
   authStatus: () => call<{ authenticated: boolean }>('/api/auth/status'),
   login: (token: string) => post<{ authenticated: boolean }>('/api/auth/login', { token }),
-  logout: () => post('/api/auth/logout'),
+  logout: async () => {
+    const result = await post<{ ok?: boolean }>('/api/auth/logout');
+    if (isHomeMounted() && result.ok === true) location.assign('/');
+    return result;
+  },
   status: () => call<Status>('/api/status'),
   modes: () => call<{ data: Mode[] }>('/api/modes').then((r) => r.data),
   sessions: (q?: string) => call<{ data: SessionSummary[] }>(`/api/sessions${q ? `?q=${encodeURIComponent(q)}` : ''}`).then((r) => r.data),
