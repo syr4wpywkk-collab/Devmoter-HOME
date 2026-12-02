@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import { existsSync } from "node:fs";
+import { fastTailnetCommand } from "./fast-tailnet.ts";
 import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -29,6 +30,7 @@ function usage(): string {
   devmoter doctor [--json]                                      設定・ポート競合・systemd・boot自動起動・実行環境を検査
   devmoter resources [--json]                                   CPU・メモリ・ストレージ使用量
   devmoter config print|validate|path                           統一ランタイム設定の表示・検査
+  devmoter fast-tailnet <FAST専用tailscaledソケット> [--apply]  FAST完全版の接続設定・検証
 管理対象外のプロセスは停止しません。unit の導入・更新は devmoter (引数なし) が行います。`;
 }
 
@@ -106,7 +108,8 @@ function tokenBindingsForServices(services: readonly ManagedService[], config: R
     (binding.id === "home" && modules.has("home")) ||
     (binding.id === "fast" && modules.has("fast") && config.modules.fast.enabled.value) ||
     (binding.id === "base" && modules.has("base") && config.modules.base.enabled.value) ||
-    (binding.id === "devagent" && modules.has("devagent") && config.modules.agent.enabled.value)
+    (binding.id === "devagent" && modules.has("devagent") && config.modules.agent.enabled.value) ||
+    (binding.id === "home-agent-gateway" && (modules.has("home") || modules.has("devagent")))
   );
 }
 
@@ -298,6 +301,7 @@ export async function runCli(args: readonly string[], env: NodeJS.ProcessEnv = p
   if (command === "doctor") return doctorCommand(args, env, io);
   if (command === "resources") return resourcesCommand(args, env, io, repoRoot);
   if (command === "config") return configCommand(args, env, io);
+  if (command === "fast-tailnet") return fastTailnetCommand(args.slice(1), load(env), io);
   if (command === "provision-service-tokens") return provisionTokensCommand(args, env, io);
   io.err(`unknown command: ${command}\n${usage()}`);
   return 2;

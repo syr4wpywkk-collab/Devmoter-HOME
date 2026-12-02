@@ -217,3 +217,7 @@ The integration CI workflow runs HOME/contract/QA checks on x86_64 and ARM64 run
 Per-user authorization beyond the current owner sign-in model, stable cross-module project / AI-session / agent-task references, direct execution of most quick actions (shown as "Planned" guidance links to existing screens), backup/restore execution from HOME, canonical Devv-Agent contract-v1 health reporting, and starting modules from the HOME UI. Integration endpoints in unmerged module PRs are likewise not available merely because this documentation describes the target topology.
 
 See `docs/integration-phase-0.md` for the source import process.
+
+
+### Tailscale: FAST完全版（別ホスト名）
+HOMEとFASTはCookie隔離のため別のDNSホスト名を使います。既存のHOMEノードとは別の、同一ホスト上の専用Tailscaleノード（別tailscaledソケット、登録済み）が必要です。手順は [FAST専用Tailnet接続](docs/fast-tailnet.ja.md) を参照してください。既定のTailscaleノードの設定やFunnelは変更しません。
