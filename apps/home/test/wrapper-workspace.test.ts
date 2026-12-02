@@ -68,3 +68,42 @@ test("Gateway checks HOME owner/device and origin, does not expose CSRF or forwa
     await new Promise<void>(resolve => server.close(() => resolve()));
   }
 });
+
+test("Wrapper accepts configured owner only on a current active device session", async () => {
+  let calls = 0;
+  const auth: Pick<HomeAuth, "mode" | "check"> = {
+    mode: "required",
+    check: async req => {
+      const kind = req.headers.cookie;
+      return {
+        id: "session", user: kind === "wrong-user" ? "owner" : "devmoter", method: "password",
+        mfa: false, thisDevice: kind !== "wrong-device", issuedAt: "", expiresAt: "", lastSeen: "",
+        state: kind === "revoked" ? "revoked" : "active", current: kind !== "not-current",
+        suspicious: kind === "suspicious"
+      };
+    }
+  };
+  const upstream: typeof fetch = async () => { calls++; return Response.json({ version: "test" }); };
+  for (const owner of ["devmoter", ""]) {
+    const gateway = createWrapperWorkspaceGateway({
+      DEVMOTER_SECURITY_AGENT_SIGN_IN_USER: owner,
+      DEVMOTER_HOME_WRAPPER_URL: "http://127.0.0.1:8791"
+    }, auth, upstream);
+    const server = createServer((req, res) => { void gateway(req, res, new URL(req.url ?? "/", origin)); });
+    await new Promise<void>(resolve => server.listen(0, "127.0.0.1", resolve));
+    const port = (server.address() as { port: number }).port;
+    try {
+      for (const kind of ["valid", "wrong-user", "wrong-device", "revoked", "not-current", "suspicious"]) {
+        const response = await fetch("http://127.0.0.1:" + port + WRAPPER_API + "/bootstrap", {
+          headers: { cookie: kind }
+        });
+        assert.equal(response.status, owner === "devmoter" && kind === "valid" ? 200 : 403, kind);
+        await response.text();
+      }
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>(resolve => server.close(() => resolve()));
+    }
+  }
+  assert.equal(calls, 1);
+});
