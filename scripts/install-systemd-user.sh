@@ -209,6 +209,23 @@ if ! "$NODE" -e 'const [a,b]=process.versions.node.split(".").map(Number); proce
   exit 1
 fi
 
+# One explicit workspace origin is passed to FAST's existing origin checks.
+# Do not create a proxy, trust forwarded headers, or change listener addresses.
+FAST_FULL_URL="$(setting DEVMOTER_HOME_FAST_FULL_URL "")"
+FAST_BASIC_ENABLED="$(setting DEVMOTER_HOME_FAST_UI_EXPERIMENTAL 0)"
+FAST_BASIC_ORIGIN="$(setting DEVMOTER_HOME_FAST_UI_ORIGIN "")"
+FAST_WORKSPACE_ORIGIN="$("$NODE" --input-type=module -e '
+  import { pathToFileURL } from "node:url";
+  const [file, fullUrl, basicEnabled, basicOrigin, homeHosts, homeAuth, security, owner] = process.argv.slice(1);
+  try {
+    const { selectFastWorkspaceOrigin } = await import(pathToFileURL(file).href);
+    process.stdout.write(selectFastWorkspaceOrigin({ fullUrl, basicEnabled, basicOrigin, homeHosts, homeAuth, securityEnabled: security === "1", owner }));
+  } catch (error) {
+    console.error("FAST workspace configuration: " + (error instanceof Error ? error.message : "invalid setting"));
+    process.exitCode = 1;
+  }
+' "$REPO/runtime/src/fast-workspace-origin.ts" "$FAST_FULL_URL" "$FAST_BASIC_ENABLED" "$FAST_BASIC_ORIGIN" "$HOME_ALLOWED_HOSTS" "$HOME_AUTH" "$SECURITY_AGENT_ENABLED" "$FAST_SIGN_IN_USER")" || exit 1
+
 HOME_SECURITY_ENV="" FAST_SECURITY_ENV="" BASE_SECURITY_ENV="" AGENT_SECURITY_ENV=""
 if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
   SECURITY_URL="http://127.0.0.1:$SECURITY_PORT"
@@ -218,11 +235,15 @@ if [ "$SECURITY_AGENT_ENABLED" -eq 1 ]; then
   BASE_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$BASE_SERVICE_TOKEN_FILE\n"
   AGENT_SECURITY_ENV="Environment=DEVMOTER_SECURITY_AGENT_URL=$SECURITY_URL\nEnvironment=DEVMOTER_SECURITY_AGENT_TOKEN_FILE=$DEVAGENT_SERVICE_TOKEN_FILE\n"
 fi
+if [ -n "$FAST_WORKSPACE_ORIGIN" ]; then
+  FAST_SECURITY_ENV+="Environment=DEVMOTER_PUBLIC_ORIGIN=$FAST_WORKSPACE_ORIGIN\n"
+fi
 
 render() {
   local urls=""
   if [ "$1" = devmoter-home.service ]; then
     if has_module fast; then urls+="Environment=DEVMOTER_HOME_FAST_URL=http://127.0.0.1:$FAST_PORT\n"; fi
+    if has_module fast && [ -n "$FAST_FULL_URL" ]; then urls+="Environment=DEVMOTER_HOME_FAST_FULL_URL=$FAST_WORKSPACE_ORIGIN\n"; fi
     if has_module base; then urls+="Environment=DEVMOTER_HOME_BASE_URL=http://127.0.0.1:$BASE_PORT\n"; fi
     if has_module agent; then urls+="Environment=DEVMOTER_HOME_AGENT_URL=http://127.0.0.1:$AGENT_PORT\n"; fi
     if has_module wrapper; then urls+="Environment=DEVMOTER_HOME_WRAPPER_URL=http://127.0.0.1:$WRAPPER_PORT\n"; fi
@@ -357,6 +378,9 @@ if [ ! -e "$ENV_FILE" ]; then
       echo "# DEVMOTER_SECURITY_DIR=$HOME/.devmoter/security"
       echo "# DEVMOTER_SECURITY_BIN_DIR=$HOME/.local/share/devmoter-home/bin"
       echo "# Optional FAST owner sign-in account: DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=NAME"
+      echo "# FAST native workspace (private HTTPS, separate hostname; disable Basic):"
+      echo "# DEVMOTER_HOME_FAST_FULL_URL=https://fast.example.net"
+      echo "# DEVMOTER_HOME_FAST_UI_EXPERIMENTAL=0"
       echo "# Experimental unified Codex chat is disabled by default; see docs/home-fast-chat-integration.md."
       echo "# DEVMOTER_BOOT_AUTOSTART=off   (do not manage loginctl user lingering; existing lingering is unchanged)"
       echo "# Modules devmoter also starts (default: fast,base,agent,wrapper; none: DEVMOTER_HOME_MODULES=none):"

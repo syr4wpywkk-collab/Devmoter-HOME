@@ -12,9 +12,21 @@ FAST が稼働中で HOME をループバックから開いた場合、既存の
 - FAST をループバック待受のまま維持します。
 - HOME とは異なるホスト名を持つ、管理者管理下のプライベート HTTPS リバースプロキシを用意します。ポートだけを変えても Cookie は分離されないため不可です。公開 Funnel は不要です。
 - プロキシは FAST の HTTP と WebSocket を扱い、正規の Host と HTTPS オリジンに対応させます。FAST の既存認証・端末登録・操作承認は無効化しません。
-- FAST 側の DEVMOTER_PUBLIC_ORIGIN および既存の許可ホスト設定を実際の接続先に整合させます。HOME 簡易版の既存オリジンと競合する場合は両立させず、完全版への切替を個別検証します。
-- HOME の env に DEVMOTER_HOME_FAST_FULL_URL=https://<FAST専用ホスト名> を設定し、HOME を再起動します。
+- HOME の env の明示設定をインストーラーが検査し、FAST の DEVMOTER_PUBLIC_ORIGIN に反映します。別ホスト名の完全版と HOME 簡易版は同時に有効化できません。既存の許可ホスト設定は必要に応じて管理者が検査します。
+- HOME の env に以下を設定し、`devmoter` を実行してユニットを更新します（ホスト名とアカウントは実際の値を指定）。
 
-この設定は URL の表示・画面遷移だけを変更します。自動的なプロキシ作成、外部へのアクセス、資格情報の転送、セッション共有はありません。
+```ini
+DEVMOTER_HOME_AUTH=required
+DEVMOTER_HOME_ALLOWED_HOSTS=home.example.net
+DEVMOTER_HOME_FAST_UI_EXPERIMENTAL=0
+DEVMOTER_HOME_FAST_FULL_URL=https://fast.example.net
+DEVMOTER_SECURITY_AGENT_SIGN_IN_USER=devmoter
+```
+
+既存の HOME 許可ホストは維持してください。上記は例であり、そのまま上書きする設定ではありません。
+以前手動で FAST の systemd ドロップインに DEVMOTER_PUBLIC_ORIGIN を設定した場合、生成ユニットより優先されることがあります。内容を確認し、当該設定のみ整合させてください。既存のドロップインを自動削除しません。
+簡易版を使い続ける場合は FULL_URL を未設定にして、既存の FAST_UI_EXPERIMENTAL=1 と FAST_UI_ORIGIN を使うと、同じオリジンが FAST に自動反映されます。
+
+この設定は URL の表示・画面遷移と FAST の既存オリジン検査の設定を変更します。自動的なプロキシ作成、外部へのアクセス、資格情報の転送、セッション共有はありません。
 専用接続先がない場合は FAST 管理画面から従来の試験版を選べます。
 遠隔完全版の実機接続と機能別動作検証は別途必要です。
