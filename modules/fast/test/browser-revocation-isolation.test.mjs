@@ -677,6 +677,10 @@ test("#163 revoked or expired token cannot receive a completed read", async () =
         action: { type: "dom" }
       },
 
+      // AC-1: the read needs an explicit allow rule; this test is about the
+      // token-revocation boundary, not about policy defaults.
+      decide: () => ({ decision: "allow", matched: true, ruleId: "fixture" }),
+
       manager: makeManager({
         async act(_id, _action, options) {
           assert.equal(options.authorize(), true);

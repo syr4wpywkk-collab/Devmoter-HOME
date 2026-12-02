@@ -95,6 +95,14 @@ function fakeManager() {
   };
 }
 
+// AC-1: agent browser actions are default-deny, so flow tests that are not
+// about policy must opt in with explicit allow rules for both capabilities.
+const allowAllPolicy = createPolicyEngine([
+  { id: "test-allow-read", tool: "browser", action: "browser.read", effect: "allow" },
+  { id: "test-allow-act", tool: "browser", action: "browser.act", effect: "allow" }
+]);
+const allowAllDecide = input => allowAllPolicy.decide(input);
+
 async function agentServer(t, { decide } = {}) {
   const dir = await mkdtemp(join(tmpdir(), "devmoter-browser-mcp-"));
   const manager = fakeManager();
@@ -175,11 +183,16 @@ test("browser action classes: read, act, and evaluate is always denied", () => {
   assert.equal(browserActionClass("Runtime.evaluate"), "browser.evaluate");
   const record = { capabilities: ["browser.read", "browser.act"] };
   assert.equal(decideBrowserAction({ record, type: "evaluate" }).decision, "deny");
-  assert.equal(decideBrowserAction({ record, type: "navigate" }).decision, "allow");
+  // AC-1: no evaluator at all denies by default; only an explicit allow rule allows.
+  assert.equal(decideBrowserAction({ record, type: "navigate" }).decision, "deny");
+  assert.equal(decideBrowserAction({ record, type: "navigate" }).code, "policy_default_deny");
   assert.equal(decideBrowserAction({ record: { capabilities: ["browser.read"] }, type: "click" }).code, "capability_denied");
   const engine = createPolicyEngine([{ id: "no-act", tool: "browser", action: "browser.act", effect: "deny" }]);
   assert.equal(decideBrowserAction({ record, type: "type", decide: input => engine.decide(input) }).code, "policy_denied");
-  assert.equal(decideBrowserAction({ record, type: "dom", decide: input => engine.decide(input) }).decision, "allow");
+  // AC-1: no rule matches browser.read either, so it denies by default.
+  assert.equal(decideBrowserAction({ record, type: "dom", decide: input => engine.decide(input) }).decision, "deny");
+  const allowEngine = createPolicyEngine([{ id: "allow-read", tool: "browser", action: "browser.read", effect: "allow" }]);
+  assert.equal(decideBrowserAction({ record, type: "dom", decide: input => allowEngine.decide(input) }).decision, "allow");
   const askEngine = createPolicyEngine([{ id: "ask-act", tool: "browser", action: "browser.act", effect: "ask" }]);
   assert.equal(decideBrowserAction({ record, type: "click", decide: input => askEngine.decide(input) }).code, "approval_unavailable");
   const anonymousDeny = createPolicyEngine([{ tool: "browser", action: "browser.act", effect: "deny" }]);
@@ -187,7 +200,7 @@ test("browser action classes: read, act, and evaluate is always denied", () => {
 });
 
 test("an agent can close the browser it opened after releasing control", async t => {
-  const { dir, manager, tokens, baseUrl } = await agentServer(t);
+  const { dir, manager, tokens, baseUrl } = await agentServer(t, { decide: allowAllDecide });
   const { token } = tokens.issue({ projectId: "project-1", capabilities: ["browser.act"], runId: "run-close" });
   const mcp = await mcpClient(t, { baseUrl, tokenFile: await tokenFileFor(dir, token) });
   await mcp.request("initialize", { protocolVersion: "2025-06-18" });
@@ -235,7 +248,7 @@ test("audit detail never carries typed text, selectors, queries or fragments", (
 });
 
 test("devmoter browser-mcp: initialize, tools/list and an audited act/read flow over stdio", async t => {
-  const { dir, manager, tokens, audit, auditFile, baseUrl } = await agentServer(t);
+  const { dir, manager, tokens, audit, auditFile, baseUrl } = await agentServer(t, { decide: allowAllDecide });
   const { token, record } = tokens.issue({ projectId: "project-1", capabilities: ["browser.act"], runId: "run-1" });
   const mcp = await mcpClient(t, { baseUrl, tokenFile: await tokenFileFor(dir, token) });
 
@@ -305,7 +318,7 @@ test("devmoter browser-mcp: initialize, tools/list and an audited act/read flow 
 });
 
 test("browser-mcp: read-only token, revoked token and project scope are enforced", async t => {
-  const { dir, manager, tokens, auditFile, audit, baseUrl } = await agentServer(t);
+  const { dir, manager, tokens, auditFile, audit, baseUrl } = await agentServer(t, { decide: allowAllDecide });
   await manager.start("project-1", { driver: "agent" });
   const readOnly = tokens.issue({ projectId: "project-1", capabilities: ["browser.read"] });
   const mcp = await mcpClient(t, { baseUrl, tokenFile: await tokenFileFor(dir, readOnly.token) });
@@ -614,9 +627,12 @@ test("#703 explicit deny/ask, unknown policy shapes and policy errors never fall
   const thrown = decideBrowserAction({ record, type: "click", decide: decide(() => { throw new Error("policy file broken"); }) });
   assert.equal(thrown.decision, "deny");
   assert.equal(thrown.code, "policy_error");
-  // Only an explicit no-match falls back to the defaults.
-  assert.equal(decideBrowserAction({ record, type: "click", decide: decide({ decision: "ask", matched: false }) }).decision, "allow");
-  assert.equal(decideBrowserAction({ record, type: "click", decide: decide(null) }).decision, "allow");
+  // AC-1: a no-match and a null (no-policy) result deny by default.
+  // Only an explicit matching allow rule allows.
+  assert.equal(decideBrowserAction({ record, type: "click", decide: decide({ decision: "ask", matched: false }) }).decision, "deny");
+  assert.equal(decideBrowserAction({ record, type: "click", decide: decide({ decision: "ask", matched: false }) }).code, "policy_default_deny");
+  assert.equal(decideBrowserAction({ record, type: "click", decide: decide(null) }).decision, "deny");
+  assert.equal(decideBrowserAction({ record, type: "click", decide: decide(null) }).code, "policy_default_deny");
   assert.equal(decideBrowserAction({ record, type: "click", decide: decide({ decision: "allow" }) }).decision, "allow");
 });
 
