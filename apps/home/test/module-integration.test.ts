@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ModuleIntegrationManifest } from "@devmoter/contracts";
 import { createModuleRegistry, type ModuleDefinition } from "@devmoter/module-registry";
-import { createModuleIntegrationGateway, integrationReportPayload } from "../server/module-integration.ts";
+import { createModuleIntegrationGateway, integrationReportPayload, upstreamModuleError } from "../server/module-integration.ts";
 import { parseNdjsonEvents, parseSseEvents } from "../server/module-events.ts";
 import type { Fetcher } from "../server/module-status.ts";
 import { HOME_SERVICE_TOKEN_FILE_ENV, readHomeServiceToken } from "../server/service-token.ts";
@@ -169,6 +169,21 @@ function json(value: unknown, status = 200): Response {
 function gatewayFor(root: string, definitions: ModuleDefinition[], env: NodeJS.ProcessEnv, fetch: Fetcher, now?: () => Date) {
   return createModuleIntegrationGateway({ root, registry: createModuleRegistry(definitions), env, fetch, statusTtlMs: 1000, timeoutMs: 80, now });
 }
+
+test("secret-shaped upstream error text is rejected instead of exposed by HOME", () => {
+  const secret = "ghp_Zx9Yw8Vu7Ts6Rq5Po4Nm";
+  const leaked = upstreamModuleError({
+    error: { code: "unavailable", message: `upstream authorization failed with ${secret}`, retryable: true }
+  }, 503, "fast", endpoint("/v1/integration/summary"));
+  assert.ok(leaked);
+  assert.equal(leaked.code, "dependency_unavailable");
+  assert.doesNotMatch(leaked.message, new RegExp(secret));
+  const assigned = upstreamModuleError({
+    error: { code: "unavailable", message: "unavailable", details: { cause: "password=correct-horse-1" } }
+  }, 503, "fast", endpoint("/v1/integration/summary"));
+  assert.equal(assigned?.code, "dependency_unavailable");
+  assert.doesNotMatch(assigned?.message ?? "", /correct-horse/);
+});
 
 const fastDependsOnSecurity: ModuleIntegrationManifest["dependencies"] = [{ module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["countermeasures"] }];
 

@@ -28,6 +28,7 @@ export function FastWorkspace() {
   const [state, setState] = useState<State>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
   const [filter, setFilter] = useState<string>("all");
+  const [search, setSearch] = useState("");
   const [thread, setThread] = useState<string | null>(null);
   useEffect(() => {
     const controller = new AbortController();
@@ -55,13 +56,16 @@ export function FastWorkspace() {
     return () => { disposed = true; clearTimeout(timeout); controller.abort(); };
   }, [revision]);
   const data = state.kind === "ready" ? state.data : null;
-  const sessions = data?.sessions.filter(s => filter === "all" || s.backend === filter) ?? [];
+  const query = search.trim().toLowerCase();
+  const sessions = (data?.sessions.filter(s =>
+    (filter === "all" || s.backend === filter) &&
+    (!query || (s.title ?? s.id).toLowerCase().includes(query) || s.id.toLowerCase().includes(query) || s.backend.toLowerCase().includes(query))
+  ) ?? []).slice(0, 3);
   return <section className="dm-card" aria-labelledby="fast-workspace-title">
     <div className="dm-card-title-row">
       <h2 id="fast-workspace-title">{t("workspace.fast.title")}</h2>
       <button type="button" className="dm-button" onClick={() => { setState({ kind: "loading" }); setRevision(n => n + 1); }}>{t("workspace.fast.refresh")}</button>
     </div>
-    <p className="dm-muted">{t(data?.chat?.sendEnabled ? "workspace.fast.chatConfigured" : "workspace.fast.readOnly")}</p>
     {state.kind !== "ready" ? <p role="status">{t(`workspace.fast.${state.kind}` as MessageKey)}</p> : null}
     {data ? <>
       <div className="dm-operation__metrics">
@@ -70,17 +74,20 @@ export function FastWorkspace() {
           <small>{b.available === true ? t("workspace.fast.available") : b.available === false ? t("workspace.fast.unavailable") : t("integration.unknownShort")}</small>
         </div>)}
       </div>
-      <p className="dm-muted">{t("workspace.fast.limit", { shown: data.sessions.length, total: data.total ?? "—" })}</p>
-      <label>{t("workspace.fast.backend")} <select value={filter} onChange={e => setFilter(e.target.value)}>
-        <option value="all">{t("workspace.fast.all")}</option>
-        {BACKENDS.map(id => <option key={id} value={id}>{id}</option>)}
-      </select></label>
+      <div className="dm-card-title-row">
+        <input type="search" value={search} onChange={e => setSearch(e.target.value)} placeholder={t("workspace.fast.searchPlaceholder")} aria-label={t("workspace.fast.searchPlaceholder")} />
+        <label>{t("workspace.fast.backend")} <select value={filter} onChange={e => setFilter(e.target.value)}>
+          <option value="all">{t("workspace.fast.all")}</option>
+          {BACKENDS.map(id => <option key={id} value={id}>{id}</option>)}
+        </select></label>
+      </div>
       {sessions.length ? <ul className="dm-entity-list">
         {sessions.map(s => <li key={s.backend + ":" + s.id}>
           <span>{s.backend === "codex" && data.chat?.historyEnabled === true && /^[A-Za-z0-9_-]{1,128}$/.test(s.id) ? <button type="button" className="dm-button" onClick={() => setThread(s.id)}>{s.title ?? s.id}</button> : s.title ?? s.id} <small className="dm-muted">{s.backend}</small></span>
           <span className="dm-muted">{s.active === true ? t("integration.active") : ""} {s.updatedAt ? formatTime(s.updatedAt) : "—"}</span>
         </li>)}
       </ul> : <p>{t("workspace.fast.noSessions")}</p>}
+      <p className="dm-muted"><a href="#/activity">{t("workspace.fast.viewActivity")}</a></p>
       {thread && data.chat?.historyEnabled ? <ThreadHistory key={thread} threadId={thread} sendEnabled={data.chat.sendEnabled} interruptEnabled={data.chat.interruptEnabled === true} declineEnabled={data.chat.declineEnabled === true} acceptEnabled={data.chat.acceptEnabled === true} onClose={() => setThread(null)} /> : null}
     </> : null}
   </section>;

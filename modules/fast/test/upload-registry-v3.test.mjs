@@ -27,3 +27,20 @@ test("upload registry evicts old entries and rejects unknown IDs", () => {
   assert.equal(registry.get(third).path, "/private/three");
   assert.throws(() => registry.get("missing"), /unavailable|expired/i);
 });
+
+test("upload registry removes entries, expires after ttl, and does not persist across restarts", async () => {
+  const registry = createUploadRegistry({ maxEntries: 5, ttlMs: 20 });
+  const id = registry.add({ path: "/private/temp.txt", name: "temp.txt", size: 4 });
+  assert.equal(registry.get(id).name, "temp.txt");
+
+  registry.remove(id);
+  assert.throws(() => registry.get(id), /unavailable|expired/i);
+
+  const expiring = registry.add({ path: "/private/expiring.txt", name: "expiring.txt", size: 4 });
+  await new Promise(resolve => setTimeout(resolve, 35));
+  assert.throws(() => registry.get(expiring), /unavailable|expired/i);
+
+  const restarted = createUploadRegistry({ maxEntries: 5, ttlMs: 60_000 });
+  const persisted = registry.add({ path: "/private/other.txt", name: "other.txt", size: 4 });
+  assert.throws(() => restarted.get(persisted), /unavailable|expired/i);
+});

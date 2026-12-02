@@ -34,7 +34,7 @@ function mount(t, fetch, initialStorage = {}) {
   w.exports = {};
   w.eval(editorJs);
   const editorModule = w.exports;
-  w.require = (name) => (name === "./api-model-label.mjs" ? apiModelLabelModule : name === "./office-editor" ? editorModule : name === "./i18n" ? jaI18n : {});
+  w.require = (name) => (name === "./home-mount-paths.mjs" ? { fastAppPath: path => path } : name === "./api-model-label.mjs" ? apiModelLabelModule : name === "./office-editor" ? editorModule : name === "./i18n" ? jaI18n : {});
   w.exports = {};
   w.fetch = fetch;
   w.confirm = () => true;
@@ -275,6 +275,12 @@ test("Office without AI shows exactly one button to the AI settings", async (t) 
   const visibleButtons = [...ai.querySelectorAll("button")].filter((b) => !b.closest("[hidden]"));
   assert.deepEqual(visibleButtons.map((b) => b.textContent), ["AI設定を開く"]);
   assert.equal(ai.querySelector("[data-ai-form]").hidden, true);
+  const createAi = dom.window.document.querySelector("[data-create-ai]");
+  assert.equal(createAi.disabled, true);
+  assert.equal(dom.window.document.querySelector("[data-toolbar]").hidden, true);
+  assert.ok([...dom.window.document.querySelectorAll("[data-tool]")].every(tool => tool.disabled));
+  createAi.click();
+  assert.equal(api.calls.some(call => call.method === "POST"), false);
   visibleButtons[0].click();
   await tick();
   assert.equal(configured, 1);
@@ -330,6 +336,7 @@ test("Office model list shows Gemini ids without the models/ prefix but sends th
   assert.match(q("[data-provider-notice]").textContent, /Google Gemini \/ gemini-2\.5-flash$/);
   assert.equal(q("[data-ai-form]").hidden, false);
   assert.equal(q("[data-ai-unconfigured]").hidden, true);
+  assert.equal(q("[data-create-ai]").disabled, false);
 });
 
 test("Office zero-document empty state shows icon and CTAs, hides history and AI form, and updates on create/delete", async (t) => {

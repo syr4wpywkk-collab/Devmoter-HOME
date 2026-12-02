@@ -48,3 +48,13 @@ function isBrowserLoopback(host: string): boolean {
   return host === "localhost" || host === "[::1]" || host === "::1" ||
     /^127(?:\.(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)){3}$/.test(host);
 }
+
+/** Only pre-existing, same-origin workspace mounts; never use a reported URL here. */
+export function moduleWorkspaceHref(id: string, nav: NavSection): string {
+  switch (id) {
+    case "fast": return "/apps/fast/";
+    case "devagent": return "/apps/agent/";
+    case "wrapper": return "/apps/wrapper/";
+    default: return routeHref(nav);
+  }
+}

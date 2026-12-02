@@ -61,6 +61,7 @@ class RunIdempotencyStore:
 
     RETENTION_SECONDS = 24 * 60 * 60
     ACKNOWLEDGED_RETENTION_SECONDS = 24 * 60 * 60
+    MAX_ROWS = 10_000
 
     @property
     def durable(self) -> bool:
@@ -134,6 +135,39 @@ class RunIdempotencyStore:
                 self._conn.rollback()
                 raise
 
+    def _row_count_locked(self) -> int:
+        return int(self._conn.execute("SELECT COUNT(*) FROM run_idempotency").fetchone()[0])
+
+    def _evict_terminal_for_capacity_locked(self, needed: int) -> int:
+        """Evict the oldest terminal replay rows for capacity; active reservations are never dropped."""
+        evicted = 0
+        rows = self._conn.execute(
+            "SELECT scope, idempotency_key, fingerprint, status_json "
+            "FROM run_idempotency ORDER BY updated_at ASC"
+        ).fetchall()
+        for scope, key, fingerprint, status_json in rows:
+            if evicted >= needed:
+                break
+            if fingerprint == _CLOSED_FINGERPRINT:
+                continue
+            try:
+                terminal = json.loads(status_json).get("status") in TERMINAL_STATUSES
+            except Exception:
+                terminal = False
+            if terminal:
+                self._conn.execute(
+                    "DELETE FROM run_idempotency WHERE scope=? AND idempotency_key=?", (scope, key))
+                evicted += 1
+        return evicted
+
+    def _make_capacity_locked(self) -> bool:
+        """Open one row, evicting terminal replay state in oldest-first order when necessary."""
+        count = self._row_count_locked()
+        if count < self.MAX_ROWS:
+            return True
+        evicted = self._evict_terminal_for_capacity_locked(count - self.MAX_ROWS + 1)
+        return count - evicted < self.MAX_ROWS
+
     def reserve(self, scope: str, key: str, fingerprint: str, run_id: str, status: dict[str, Any], *,
                 owner_pid: int = 0, owner_started: int = 0, retention_until: float = 0):
         """Atomically reserve a key; return ``(outcome, stored_record)``."""
@@ -148,6 +182,9 @@ class RunIdempotencyStore:
                     self._conn.execute(_EXTEND_RETENTION_BY_KEY, (retention_until, scope, key, fingerprint))
                 self._conn.commit()
                 return _outcome(row, fingerprint)
+            if not self._make_capacity_locked():
+                self._conn.commit()
+                return "capacity", None
             self._conn.execute(
                 "INSERT INTO run_idempotency("
                 "scope,idempotency_key,fingerprint,run_id,status_json,"
@@ -182,6 +219,9 @@ class RunIdempotencyStore:
             self._prune_stale_terminal_locked(now)
             row = self._conn.execute(_SELECT_BY_KEY, (scope, key)).fetchone()
             if row is None:
+                if not self._make_capacity_locked():
+                    self._conn.commit()
+                    return "capacity", None
                 self._conn.execute(
                     "INSERT INTO run_idempotency(scope,idempotency_key,fingerprint,run_id,status_json,"
                     "retention_until,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",

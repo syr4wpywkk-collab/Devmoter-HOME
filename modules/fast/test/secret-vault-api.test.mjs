@@ -186,3 +186,32 @@ test("Secret Vault API rejects oversized bodies and does not return passphrases"
   await api.handle(request("PUT", JSON.stringify({ value: "x".repeat(300_000) })), oversized, url("/api/secrets"));
   assert.equal(oversized.status, 413);
 });
+
+test("Secret Vault update and unlock failures never echo submitted secrets", async () => {
+  const secret = "sk-live-value-with-quote-\"-and-newline\nsuffix";
+  const passphrase = "vault-passphrase-with-secret-material";
+  const api = createSecretVaultApi({
+    store: {
+      list: async () => [],
+      set: async () => { throw new Error(`store failed while saving ${secret} and ${JSON.stringify(secret)}`); },
+      unlock: async () => { throw new Error(`unlock failed with ${passphrase}`); }
+    },
+    authenticateDevice: async () => ({ id: "paired-device-1" }),
+    resolveProject: async () => ({ id: "project-1" })
+  });
+
+  const updated = response();
+  await api.handle(request("PUT", JSON.stringify({
+    provider: "openai", name: "main", value: secret, projectIds: ["project-1"]
+  })), updated, url("/api/secrets"));
+  assert.equal(updated.status, 400);
+  assert.equal(JSON.stringify(updated.body).includes(secret), false);
+  assert.equal(JSON.stringify(updated.body).includes(JSON.stringify(secret).slice(1, -1)), false);
+  assert.match(updated.body.error, /\[REDACTED\]/);
+
+  const unlocked = response();
+  await api.handle(request("POST", JSON.stringify({ passphrase })), unlocked, url("/api/secrets/unlock"));
+  assert.equal(unlocked.status, 400);
+  assert.equal(JSON.stringify(unlocked.body).includes(passphrase), false);
+  assert.match(unlocked.body.error, /\[REDACTED\]/);
+});

@@ -202,6 +202,124 @@ test("GitHub polling obeys server interval and slow_down", async t => {
   assert.ok(slowed.retryAfterMs >= before + 5_000);
 });
 
+test("GitHub cancel invalidates the server-side device flow and clears its browser cookie", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-auth-cancel-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let tokenPolls = 0;
+  const auth = new ExternalAuth({
+    configDir: dir,
+    githubClientId: "client-id",
+    fetchImpl: async url => {
+      if (String(url).endsWith("/login/device/code")) {
+        return jsonResponse({
+          device_code: "cancelled-device-secret",
+          user_code: "CODE-3333",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5
+        });
+      }
+      if (String(url).endsWith("/login/oauth/access_token")) {
+        tokenPolls += 1;
+        return jsonResponse({ access_token: "gho_cancelled_token" });
+      }
+      throw new Error("unexpected URL");
+    }
+  });
+
+  const start = await auth.startGithub(request(), { bootstrapAuthorized: true });
+  assert.throws(
+    () => auth.cancelGithub(request(), start.flowId),
+    error => error?.status === 403 && /browser changed/.test(error.message)
+  );
+  assert.equal(auth.githubFlows.has(start.flowId), true, "a cross-browser cancellation attempt must not delete the flow");
+
+  const result = auth.cancelGithub(request({ cookie: start.flowCookie.split(";", 1)[0] }), start.flowId);
+  assert.equal(result.ok, true);
+  assert.match(result.clearCookie, new RegExp(`^devmoter_github_${start.flowId}=`));
+  assert.match(result.clearCookie, /Max-Age=0/);
+  assert.equal(auth.githubFlows.has(start.flowId), false);
+
+  await assert.rejects(
+    () => auth.pollGithub(request({ cookie: start.flowCookie.split(";", 1)[0] }), start.flowId),
+    error => error?.status === 404
+  );
+  assert.equal(tokenPolls, 0);
+});
+
+test("GitHub cancellation wins over an in-flight token exchange", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-auth-cancel-race-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  let finishTokenExchange = null;
+  const auth = new ExternalAuth({
+    configDir: dir,
+    githubClientId: "client-id",
+    fetchImpl: async url => {
+      if (String(url).endsWith("/login/device/code")) {
+        return jsonResponse({
+          device_code: "race-device-secret",
+          user_code: "CODE-4444",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5
+        });
+      }
+      if (String(url).endsWith("/login/oauth/access_token")) {
+        return new Promise(resolve => {
+          finishTokenExchange = () => resolve(jsonResponse({ access_token: "gho_race_token" }));
+        });
+      }
+      throw new Error("unexpected URL");
+    }
+  });
+
+  const start = await auth.startGithub(request(), { bootstrapAuthorized: true });
+  auth.githubFlows.get(start.flowId).nextPollAt = 0;
+  const browserRequest = () => request({ cookie: start.flowCookie.split(";", 1)[0] });
+  const poll = auth.pollGithub(browserRequest(), start.flowId);
+  assert.equal(typeof finishTokenExchange, "function");
+  auth.cancelGithub(browserRequest(), start.flowId);
+  finishTokenExchange();
+
+  await assert.rejects(poll, error => error?.status === 401 && /cancelled/.test(error.message));
+  assert.equal(auth.githubFlows.has(start.flowId), false);
+});
+
+test("GitHub terminal denial is one-use and clears the flow cookie", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "devmoter-auth-denied-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+
+  const auth = new ExternalAuth({
+    configDir: dir,
+    githubClientId: "client-id",
+    fetchImpl: async url => {
+      if (String(url).endsWith("/login/device/code")) {
+        return jsonResponse({
+          device_code: "denied-device-secret",
+          user_code: "CODE-5555",
+          verification_uri: "https://github.com/login/device",
+          expires_in: 900,
+          interval: 5
+        });
+      }
+      if (String(url).endsWith("/login/oauth/access_token")) return jsonResponse({ error: "access_denied" });
+      throw new Error("unexpected URL");
+    }
+  });
+
+  const start = await auth.startGithub(request(), { bootstrapAuthorized: true });
+  auth.githubFlows.get(start.flowId).nextPollAt = 0;
+  const browserRequest = () => request({ cookie: start.flowCookie.split(";", 1)[0] });
+  await assert.rejects(
+    () => auth.pollGithub(browserRequest(), start.flowId),
+    error => error?.status === 401 && /denied/.test(error.message) && /Max-Age=0/.test(error.clearCookie || "")
+  );
+  assert.equal(auth.githubFlows.has(start.flowId), false);
+  await assert.rejects(() => auth.pollGithub(browserRequest(), start.flowId), error => error?.status === 404);
+});
+
 test("#321: owner sessions and their assurance survive a server restart until logout", async t => {
   const dir = await mkdtemp(join(tmpdir(), "devmoter-auth-persist-"));
   t.after(() => rm(dir, { recursive: true, force: true }));

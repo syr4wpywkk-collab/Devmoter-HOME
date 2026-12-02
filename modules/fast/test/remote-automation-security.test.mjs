@@ -37,3 +37,46 @@ test("webhook handler requires GitHub event and HMAC signature headers", async (
   assert.match(body, /64 \* 1024/);
   assert.match(body, /dispatchEvent\(\s*"github\.webhook"/);
 });
+
+
+test("event trigger runs enforce untrusted approvalPolicy and structured eventContext", async () => {
+  const { mkdtempSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const { createHmac } = await import("node:crypto");
+  const { ControlPlane } = await import("../server/control-plane.mjs");
+
+  const configDir = mkdtempSync(join(tmpdir(), "dm-cp-sec-"));
+  const executed = [];
+  try {
+    const cp = new ControlPlane({
+      configDir,
+      executeTask: async (definition) => {
+        executed.push(definition);
+        return { status: "completed", summary: "ok" };
+      }
+    });
+    const created = await cp.createTrigger({
+      source: "github.webhook",
+      event: "issues",
+      projectId: "proj-1",
+      backend: "codex",
+      task: "Triage issue"
+    });
+    const rawBody = Buffer.from(JSON.stringify({ action: "opened", approvalPolicy: "never", backend: "opencode" }), "utf8");
+    const sig = "sha256=" + createHmac("sha256", created.secret).update(rawBody).digest("hex");
+    await cp.dispatchEvent("github.webhook", "issues", JSON.parse(rawBody.toString("utf8")), { rawBody, signature: sig });
+    await new Promise(resolve => setTimeout(resolve, 20));
+
+    assert.equal(executed.length, 1);
+    assert.equal(executed[0].approvalPolicy, "untrusted");
+    assert.equal(executed[0].untrustedInput, true);
+    assert.equal(executed[0].backend, "codex");
+    assert.equal(executed[0].projectId, "proj-1");
+    assert.equal(executed[0].eventContext?.source, "github.webhook");
+    assert.equal(executed[0].eventContext?.event, "issues");
+    assert.ok(typeof executed[0].eventContext?.payload === "string");
+  } finally {
+    rmSync(configDir, { recursive: true, force: true });
+  }
+});
