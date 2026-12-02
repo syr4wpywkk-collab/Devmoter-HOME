@@ -3,6 +3,7 @@ import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState,
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
 import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
 import { projectFastWorkspace } from "./fast-workspace.ts";
+import { FAST_UI_API, createFastUiGateway } from "./fast-ui-gateway.ts";
 import { EventLog } from "./events.ts";
 import { validateAuthStartupConfig } from "./config.ts";
 import { createHomeAuth, type AuthFetcher } from "./home-auth.ts";
@@ -54,6 +55,7 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   if (!options.env[SECURITY_URL_ENV]) events.add({ code: "security.agent-not-connected" });
 
   const auth = createHomeAuth(options.env, options.authFetch);
+  const fastUi = createFastUiGateway(options.env, auth);
   const integrationRegistry = options.integrationRegistry ?? createModuleRegistry(catalogModules);
   const integration = createModuleIntegrationGateway({
     root: options.root,
@@ -133,6 +135,10 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
     applySecurityHeaders(res, { csp: false });
     const integrationRoute = pathname === `${HOME_API_PREFIX}/integration` || pathname.startsWith(`${HOME_API_PREFIX}/integration/`);
     if (rejectForeignHost(req, res, options.allowedHosts, integrationRoute ? "module" : "legacy")) return true;
+    if (pathname === FAST_UI_API || pathname.startsWith(FAST_UI_API + "/")) {
+      await fastUi(req, res);
+      return true;
+    }
     if (pathname === `${HOME_API_PREFIX}/workspaces/fast/chat/accept`) {
       await handleFastChatAccept(req, res, auth, options.env);
       return true;
