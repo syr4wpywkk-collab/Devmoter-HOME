@@ -291,6 +291,9 @@ fn run(args: Vec<String>) -> Result<(), String> {
     match args.first().map(String::as_str) {
         Some("scan") => {
             let root = flag(&args, "--root").map(PathBuf::from).unwrap_or_else(|| PathBuf::from("."));
+            let root = root.canonicalize().map_err(|e| format!("{}: {e}", root.display()))?;
+            println!("scan target: {}", root.display());
+            let started = std::time::Instant::now();
             let report = scan(&root)?;
             for s in &report.scans {
                 let cov = serde_json::to_value(s.coverage).unwrap();
@@ -302,6 +305,24 @@ fn run(args: Vec<String>) -> Result<(), String> {
                     s.note.as_ref().map(|n| format!(" ({n})")).unwrap_or_default()
                 );
             }
+            let scanned = report.scans.iter().filter(|s| s.coverage == Coverage::Scanned).count();
+            let failed = report.scans.iter().filter(|s| s.coverage == Coverage::Failed).count();
+            let not_scanned = report.scans.iter().filter(|s| s.coverage == Coverage::NotScanned).count();
+            let findings: usize = report.scans.iter().map(|s| s.findings.len()).sum();
+            let truncated = report.scans.iter().filter(|s| s.truncated).count();
+            let elapsed = started.elapsed();
+            println!(
+                "scan completed at {} in {}.{:03}s: {} scanners ({} scanned, {} failed, {} not scanned), {} findings, {} truncated",
+                supply::rfc3339(report.generated_at_ms),
+                elapsed.as_secs(),
+                elapsed.subsec_millis(),
+                report.scans.len(),
+                scanned,
+                failed,
+                not_scanned,
+                findings,
+                truncated
+            );
             Ok(())
         }
         Some("serve") => {

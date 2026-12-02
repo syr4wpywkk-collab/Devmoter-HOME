@@ -5,11 +5,13 @@ import {
   isModuleHealthReport,
   isModuleOperationalSummary,
   isModuleReadinessReport,
+  normalizeModuleError,
   normalizeModuleHealthReport,
   validateModuleIntegrationManifest,
   hasSecretLikeKey,
   issue as contractIssue,
   type CapabilityDiscoveryReport,
+  type ModuleEndpointRef,
   type ContractIssue,
   type ModuleIntegrationManifest,
   type ModuleOperationalSummary,
@@ -32,6 +34,7 @@ import type {
   IntegrationEndpointReport,
   IntegrationEventEndpointReport,
   IntegrationHealthPayload,
+  IntegrationProbeError,
   IntegrationIssue,
   IntegrationManifestReport
 } from "./integration-types.ts";
@@ -353,9 +356,47 @@ function fallbackSnapshot(loaded: LoadedModule, now: () => Date): HomeModuleInte
   };
 }
 
+function endpointStatus<T>(endpoint: IntegrationEndpointReport<T>) {
+  const errorCode = endpoint.error?.code;
+  return {
+    state: endpoint.state,
+    auth: endpoint.auth,
+    ...(typeof errorCode === "string" && /^[a-z][a-z0-9_]{0,79}$/.test(errorCode) ? { errorCode } : {}),
+    ...(typeof endpoint.error?.status === "number" && Number.isInteger(endpoint.error.status) && endpoint.error.status >= 400 && endpoint.error.status <= 599 ? { status: endpoint.error.status } : {}),
+    ...(endpoint.error?.retryable === true ? { retryable: true } : {})
+  };
+}
+
+/**
+ * Maps an upstream module error to HOME's fixed dependency error.
+ * Upstream free text is never echoed: it may carry secret-shaped material
+ * (tokens, passwords), so the message is fixed and only the module,
+ * endpoint and retryability are preserved.
+ */
+export function upstreamModuleError(
+  value: unknown,
+  status: number,
+  moduleId: string,
+  endpoint: ModuleEndpointRef | null
+): IntegrationProbeError {
+  const normalized = normalizeModuleError(value);
+  return integrationError("dependency_unavailable", `Module ${moduleId} is unavailable`, {
+    status,
+    retryable: normalized?.retryable ?? status >= 500,
+    details: { module: moduleId, ...(endpoint?.path ? { endpoint: endpoint.path } : {}) }
+  });
+}
+
 /** Canonical payloads safe to expose as the additive `ModuleStatusReport.integration` extension. */
 export function integrationReportPayload(snapshot: HomeModuleIntegrationSnapshot): HomeModuleIntegrationReports {
-  const reports: HomeModuleIntegrationReports = {};
+  const reports: HomeModuleIntegrationReports = {
+    endpointStates: {
+      health: endpointStatus(snapshot.endpoints.health),
+      readiness: endpointStatus(snapshot.endpoints.readiness),
+      capabilities: endpointStatus(snapshot.endpoints.capabilities),
+      summary: endpointStatus(snapshot.endpoints.summary)
+    }
+  };
   const health = snapshot.endpoints.health.report;
   if (snapshot.endpoints.health.state === "available" && health?.format === "current" && health.report) reports.health = health.report;
   if (snapshot.endpoints.readiness.state === "available" && snapshot.endpoints.readiness.report) reports.readiness = snapshot.endpoints.readiness.report;

@@ -34,11 +34,12 @@ const api = createHomeApi({
   allowedHosts
 });
 const serveStatic = createStaticHandler(distDir, { allowedHosts });
+const serveAgent = createStaticHandler(path.join(repoRoot, "apps/agent/dist"), { allowedHosts, agentMount: true });
 
 const server = createServer((req, res) => {
   api
     .handle(req, res)
-    .then((handled) => (handled ? undefined : serveStatic(req, res)))
+    .then((handled) => (handled ? undefined : (req.url ?? "").startsWith("/apps/agent/") ? serveAgent(req, res) : serveStatic(req, res)))
     .catch(() => {
       if (!res.headersSent) res.statusCode = 500;
       res.end();

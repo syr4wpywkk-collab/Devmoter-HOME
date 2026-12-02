@@ -67,6 +67,16 @@ Do not place OpenCode, Codex, GitHub, provider, or DevMoter credentials in front
 
 The generated DevMoter password file and OpenCode password file are host-side secrets. Keep their filesystem permissions restricted and rotate them if they are disclosed.
 
+## Chat draft and attachment retention
+
+Unsent chat drafts are stored only in the browser tab's `sessionStorage`, scoped by provider and project, capped at 20,000 characters, and expire 24 hours after their last edit. Attachments and context references are not persisted in draft storage. Signing out clears draft storage in the current tab, broadcasts a content-free deletion generation to other open tabs, and the sign-in page removes residual draft keys before a new session can use them.
+
+Codex/OpenCode staging uploads are regular files created with owner-only permissions, opaque server-generated names, a 15MB per-file decoder limit, a one-hour retention limit, at most 500 retained server-generated files, and at most 512MiB of retained payload bytes. Removing an unsent attachment asks the server to discard it immediately; expiry, count/byte pressure, startup, post-upload, and periodic sweeps remove staged files oldest-first. Files whose names do not match the server-generated upload shape are left untouched because the upload directory path is operator-configurable.
+
+API Chat image attachments accept only JPEG, PNG, WebP, and GIF, with a 15MB per-file limit, 24-hour retention, at most 128 live attachments, and at most 256MiB of live image payload bytes. Image bytes and metadata are written through private temporary files and renamed only after both writes complete. Failed writes, malformed metadata, size mismatches, expired records, and orphaned same-ID files are removed by the read/admission/periodic cleanup path. Cleanup runs at startup, after every upload, and at least every 15 minutes.
+
+These are local data-retention bounds, not multi-user isolation or a guarantee about data already transmitted to a model provider or coding agent.
+
 ## MCP configuration privacy
 
 DevMoter's MCP management responses mask all non-empty configured environment values, regardless of variable name. A masked value is a keep-existing marker for that same server and key, not a new credential. Empty values remain empty. This protects configuration responses; it is not encrypted storage, an MCP tool authorization mechanism, or an operating-system sandbox. Treat configured MCP processes as privileged host integrations and grant only the credentials they require.

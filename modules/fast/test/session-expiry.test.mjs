@@ -109,6 +109,42 @@ test("#322: a non-modal open dialog does not capture the banner", () => {
   assert.equal(showSessionExpiredBanner(dom.window.document).parentElement, dom.window.document.body);
 });
 
+test("#322: a banner shown before a modal opens moves into that dialog and back out when it closes", async () => {
+  const dom = new JSDOM("<!doctype html><body></body>", { url: "https://devmoter.test/" });
+  const { document, Event } = dom.window;
+  const dialog = document.createElement("dialog");
+  document.body.append(dialog);
+  const matches = dialog.matches.bind(dialog);
+  dialog.matches = selector => selector === ":modal" || matches(selector);
+
+  const banner = showSessionExpiredBanner(document);
+  assert.equal(banner.parentElement, document.body);
+  dialog.setAttribute("open", "");
+  await new Promise(resolve => setTimeout(resolve, 0));
+  assert.equal(banner.parentElement, dialog, "the late-opened modal must not leave the sign-in action inert behind it");
+
+  dialog.removeAttribute("open");
+  dialog.dispatchEvent(new Event("close"));
+  assert.equal(banner.parentElement, document.body);
+});
+
+test("#322: a modal inserted already-open after expiry still captures the banner", async () => {
+  const dom = new JSDOM("<!doctype html><body></body>", { url: "https://devmoter.test/" });
+  const { document } = dom.window;
+  const banner = showSessionExpiredBanner(document);
+  assert.equal(banner.parentElement, document.body);
+
+  const dialog = document.createElement("dialog");
+  dialog.setAttribute("open", "");
+  const matches = dialog.matches.bind(dialog);
+  dialog.matches = selector => selector === ":modal" || matches(selector);
+  document.body.append(dialog);
+  await new Promise(resolve => setTimeout(resolve, 0));
+
+  assert.equal(banner.parentElement, dialog);
+  assert.equal(banner.querySelector("a")?.closest("dialog"), dialog, "the sign-in link stays keyboard reachable in the active dialog");
+});
+
 test("#322: banner text keeps the theme's primary text color instead of the global paragraph gray", async () => {
   const css = await readFile(new URL("../src/styles/base.css", import.meta.url), "utf8");
   assert.match(css, /\.dm-session-expired p \{[^}]*color: var\(--text-primary\);/);

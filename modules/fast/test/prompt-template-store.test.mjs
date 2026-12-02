@@ -44,6 +44,43 @@ test("templates are saved, reloaded from disk, edited one at a time and deleted"
   assert.equal((await reopened.list()).length, 1);
 });
 
+test("a stale simultaneous edit conflicts without changing the stored template", async t => {
+  const { store } = await fixture(t);
+  const original = await store.create({ name: "Review", body: "original" });
+  const first = await store.update(original.id, { body: "first editor", baseUpdatedAt: original.updatedAt });
+  assert.equal((await store.read(original.id)).body, "first editor");
+
+  await assert.rejects(
+    store.update(original.id, { body: "second editor", baseUpdatedAt: original.updatedAt }),
+    { status: 409, message: "Template changed since editing started" }
+  );
+  assert.equal((await store.read(original.id)).body, "first editor", "the failed save must not overwrite the newer version");
+
+  const second = await store.update(original.id, { body: "second editor", baseUpdatedAt: first.updatedAt });
+  assert.equal(second.body, "second editor");
+  await assert.rejects(store.update(original.id, { body: "bad", baseUpdatedAt: "not-a-time" }), { status: 400 });
+  assert.equal((await store.read(original.id)).body, "second editor");
+});
+
+test("the edit revision changes even when serialized saves share one clock timestamp", async t => {
+  const { rootDir, projects } = await fixture(t);
+  const fixed = "2026-01-01T00:00:00.000Z";
+  const store = createPromptTemplateStore({
+    rootDir,
+    getProjectById: async id => projects.has(id) ? { id } : null,
+    now: () => fixed
+  });
+  const original = await store.create({ name: "Review", body: "original" });
+  const first = await store.update(original.id, { body: "first editor", baseUpdatedAt: original.updatedAt });
+  assert.notEqual(first.updatedAt, original.updatedAt, "a same-millisecond save still creates a new revision token");
+
+  await assert.rejects(
+    store.update(original.id, { body: "stale overwrite", baseUpdatedAt: original.updatedAt }),
+    { status: 409 }
+  );
+  assert.equal((await store.read(original.id)).body, "first editor");
+});
+
 test("invalid input is rejected without changing the store", async t => {
   const { store } = await fixture(t);
   await assert.rejects(store.create({ name: "", body: "x" }));

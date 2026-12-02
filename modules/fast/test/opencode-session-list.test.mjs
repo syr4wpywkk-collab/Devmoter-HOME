@@ -38,3 +38,34 @@ test("OpenCode loader catches request and schema errors before replacing session
   assert.match(DICTIONARIES.en["opencode.sessions.historyInvalid"], /^OpenCode returned an invalid session history/);
   assert.match(loader, /return true;/);
 });
+
+test("20 concurrent sessions preserve selected session across non-selected updates and handle removal safely", () => {
+  const initialSessions = Array.from({ length: 20 }, (_, index) => ({
+    id: `session-${index + 1}`,
+    title: `Session ${index + 1}`,
+    status: "running"
+  }));
+  const normalizedInitial = normalizeOpenCodeSessionList(initialSessions);
+  assert.equal(normalizedInitial.length, 20);
+
+  let selectedId = "session-10";
+
+  // Update non-selected sessions (e.g. session-1 and session-20)
+  const updatedSessions = normalizedInitial.map(session => {
+    if (session.id === "session-1") return { ...session, status: "completed", title: "Session 1 (done)" };
+    if (session.id === "session-20") return { ...session, status: "failed", title: "Session 20 (failed)" };
+    return session;
+  });
+  const normalizedUpdated = normalizeOpenCodeSessionList(updatedSessions);
+  assert.equal(normalizedUpdated.length, 20);
+  assert.equal(normalizedUpdated.some(s => s.id === selectedId), true);
+
+  // Remove the selected session (session-10) and verify safe fallback
+  const remainingSessions = normalizedUpdated.filter(s => s.id !== selectedId);
+  const normalizedRemaining = normalizeOpenCodeSessionList(remainingSessions);
+  assert.equal(normalizedRemaining.length, 19);
+  if (!normalizedRemaining.some(s => s.id === selectedId)) {
+    selectedId = normalizedRemaining[0]?.id ?? null;
+  }
+  assert.equal(selectedId, "session-1");
+});

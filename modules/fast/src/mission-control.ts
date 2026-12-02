@@ -5,7 +5,13 @@ import { createSheetHeader } from "./sheet-header.mjs";
 
 type Json = Record<string, unknown>;
 type SourceKey = "agents" | "sessions" | "host" | "projects";
-type SourceState = { ok: boolean; data: unknown; error: string | null; deviceAuth?: boolean };
+type SourceState = {
+  ok: boolean;
+  data: unknown;
+  error: string | null;
+  deviceAuth?: boolean;
+  authRejected?: boolean;
+};
 
 type MissionState = Record<SourceKey, SourceState> & {
   loadedAt: number | null;
@@ -13,6 +19,8 @@ type MissionState = Record<SourceKey, SourceState> & {
 
 const ACTIVE_AGENT_STATES = new Set(["starting", "running", "waiting_for_approval"]);
 const TERMINAL_SESSION_STATES = new Set(["completed", "failed", "cancelled", "closed", "done"]);
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const CAPABILITY_REASON_PATTERN = /^[a-z][a-z0-9_]{0,63}$/;
 
 function objectValue(value: unknown): Json {
   return value && typeof value === "object" && !Array.isArray(value) ? value as Json : {};
@@ -32,7 +40,27 @@ function numberValue(value: unknown, fallback = 0) {
   return Number.isFinite(parsed) ? parsed : fallback;
 }
 
+function projectDisplayName(project: Json) {
+  const id = stringValue(project.id, "");
+  const name = stringValue(project.name, "");
+
+  if (name && name !== id && !UUID_PATTERN.test(name)) {
+    return name;
+  }
+
+  const path = stringValue(project.path, "");
+  const basename = path.split(/[\\/]+/).filter(Boolean).pop() || "";
+
+  if (basename && basename !== id && !UUID_PATTERN.test(basename)) {
+    return basename;
+  }
+
+  return t("mission.unnamedProject");
+}
+
 function formatTime(value: unknown) {
+  if (value === null || value === undefined || value === "") return "";
+
   const numeric = Number(value);
   const date = Number.isFinite(numeric)
     ? new Date(numeric)
@@ -73,7 +101,9 @@ async function getJson(path: string) {
     if (!response.ok) {
       const raw = stringValue(objectValue(payload).error, "");
       const message = raw ? translateServerMessage(raw) : t("common.httpError", { status: response.status });
-      throw responseError(response.status, message);
+      throw Object.assign(responseError(response.status, message), {
+        status: response.status
+      });
     }
     return payload;
   } finally {
@@ -85,11 +115,16 @@ async function loadSource(path: string): Promise<SourceState> {
   try {
     return { ok: true, data: await getJson(path), error: null };
   } catch (error) {
+    const status = error && typeof error === "object" && "status" in error
+      ? Number(error.status)
+      : 0;
+
     return {
       ok: false,
       data: null,
       error: error instanceof Error ? translateServerMessage(error.message) : t("mission.unavailable"),
-      deviceAuth: isDeviceAuthError(error)
+      deviceAuth: isDeviceAuthError(error),
+      authRejected: status === 401 || status === 403
     };
   }
 }
@@ -107,7 +142,11 @@ function element<K extends keyof HTMLElementTagNameMap>(
 
 function statusBadge(value: unknown) {
   const status = stringValue(value, "unknown").toLowerCase();
-  const display = KNOWN_MISSION_STATUSES.has(status) ? t(`mission.status.${status}`) : status.replaceAll("_", " ");
+  const display = status === "idle"
+    ? t("sessionControl.status.idle")
+    : KNOWN_MISSION_STATUSES.has(status)
+      ? t(`mission.status.${status}`)
+      : status.replaceAll("_", " ");
   const badge = element("span", "dm-mission-status", display);
   badge.dataset.state = status;
   return badge;
@@ -277,16 +316,40 @@ export function mountMissionControl() {
       sessionsNode.append(emptyState(t("mission.empty.sessions")));
       return;
     }
-    const projectNames = new Map(readProjects(state.projects).map(project => [stringValue(project.id, ""), stringValue(project.name, "")] as const));
+
+    const projectsById = new Map(
+      readProjects(state.projects)
+        .filter(project => stringValue(project.id, ""))
+        .map(project => [stringValue(project.id, ""), project] as const)
+    );
+
     for (const session of sessions.slice(0, 6)) {
       const projectId = stringValue(session.projectId, "");
-      const meta = [projectNames.get(projectId) || projectId, formatTime(session.updatedAt)].filter(Boolean).join(" · ");
-      sessionsNode.append(dataRow(
+      const project = projectsById.get(projectId);
+      const projectName = project
+        ? projectDisplayName(project)
+        : projectId
+          ? t(state.projects.ok ? "mission.unnamedProject" : "mission.notLoaded")
+          : "";
+
+      const meta = [
+        projectName,
+        formatTime(session.updatedAt)
+      ].filter(Boolean).join(" · ");
+
+      const row = dataRow(
         stringValue(session.title, t("mission.untitledSession")),
         `${stringValue(session.backend, t("common.unknown"))} · ${stringValue(session.agent, "agent")}`,
-        session.status,
+        stringValue(session.status, "unknown"),
         meta
-      ));
+      );
+
+      if (projectId) {
+        const metaNode = row.querySelector<HTMLElement>(".dm-mission-row-meta");
+        if (metaNode) metaNode.title = projectId;
+      }
+
+      sessionsNode.append(row);
     }
   }
 
@@ -301,20 +364,44 @@ export function mountMissionControl() {
     const capabilities = objectValue(payload.capabilities);
     const capabilityEntries = Object.entries(capabilities).map(([id, value]) => [id, objectValue(value)] as const);
     const available = capabilityEntries.filter(([, value]) => stringValue(value.state, "") === "available").length;
+
+    const hostStatus = !capabilityEntries.length
+      ? "unknown"
+      : available === capabilityEntries.length
+        ? "available"
+        : "degraded";
+
     hostNode.append(dataRow(
       stringValue(host.platform, t("mission.unknownHost")),
       `${stringValue(host.runtime, t("common.unknown"))} · ${stringValue(host.architecture, t("mission.unknownArch"))}`,
-      available === capabilityEntries.length && capabilityEntries.length ? "available" : "degraded",
+      hostStatus,
       t("mission.capabilitiesMeta", { available: formatNumber(available), total: formatNumber(capabilityEntries.length) })
     ));
+
     const caps = element("div", "dm-mission-capabilities");
+    const restrictedRows: HTMLElement[] = [];
+
     for (const [id, value] of capabilityEntries) {
+      const capabilityState = stringValue(value.state, "unknown");
+      const rawReason = stringValue(value.reason, "");
+      const reason = CAPABILITY_REASON_PATTERN.test(rawReason)
+        ? rawReason.replaceAll("_", " ")
+        : t("common.unknown");
+
       const chip = element("span", "dm-mission-capability", id);
-      chip.dataset.state = stringValue(value.state, "unknown");
-      chip.title = stringValue(value.reason, "");
+      chip.dataset.state = capabilityState;
+      chip.title = capabilityState === "available" ? "" : reason;
       caps.append(chip);
+
+      if (capabilityState !== "available") {
+        const detail = dataRow(id, reason, capabilityState);
+        detail.dataset.missionCapabilityReason = id;
+        restrictedRows.push(detail);
+      }
     }
-    hostNode.append(caps);
+
+    if (capabilityEntries.length) hostNode.append(caps);
+    hostNode.append(...restrictedRows);
   }
 
   function renderProjects() {
@@ -330,12 +417,22 @@ export function mountMissionControl() {
       projectsNode.append(emptyState(t("mission.empty.projects")));
       return;
     }
+
     for (const project of projects.slice(0, 6)) {
-      projectsNode.append(dataRow(
-        stringValue(project.name, t("mission.unnamedProject")),
-        stringValue(project.path, stringValue(project.id, "-")),
+      const id = stringValue(project.id, "");
+      const path = stringValue(project.path, "");
+      const row = dataRow(
+        projectDisplayName(project),
+        path && path !== id && !UUID_PATTERN.test(path) ? path : "",
         project.available === true ? "available" : "unavailable"
-      ));
+      );
+
+      if (id) {
+        const label = row.querySelector<HTMLElement>(".dm-mission-row-copy strong");
+        if (label) label.title = id;
+      }
+
+      projectsNode.append(row);
     }
   }
 
@@ -370,12 +467,16 @@ export function mountMissionControl() {
     refreshTimer = window.setInterval(() => void refresh(), 10_000);
   }
 
-  async function refresh() {
+  async function refresh(auto = true) {
     if (refreshInFlight) return refreshInFlight;
     refreshButton.disabled = true;
     refreshInFlight = (async () => {
       const [agents, sessions, host, projects] = await Promise.all([
-        loadSource("/api/agent-runs"),
+        // Keep the registration gate visible without repeatedly sending
+        // authenticated agent requests after a 401/403.
+        auto && state.agents.authRejected
+          ? Promise.resolve(state.agents)
+          : loadSource("/api/agent-runs"),
         loadSource("/api/automation/sessions"),
         loadSource("/api/host"),
         loadSource("/api/projects")
@@ -391,7 +492,7 @@ export function mountMissionControl() {
 
   function open() {
     if (opened) {
-      void refresh();
+      void refresh(false);
       return;
     }
     opened = true;
@@ -399,7 +500,7 @@ export function mountMissionControl() {
     modal.classList.remove("hidden");
     document.body.classList.add("dm-mission-open");
     syncAutoRefresh();
-    void refresh();
+    void refresh(false);
     window.requestAnimationFrame(() => closeButton.focus({ preventScroll: true }));
   }
 
@@ -412,7 +513,7 @@ export function mountMissionControl() {
     if (restoreFocus) lastFocus?.focus?.();
   }
 
-  refreshButton.addEventListener("click", () => void refresh());
+  refreshButton.addEventListener("click", () => void refresh(false));
   closeButton.addEventListener("click", () => close());
 
   root.querySelectorAll<HTMLButtonElement>("[data-open-app]").forEach(button => {
@@ -434,9 +535,19 @@ export function mountMissionControl() {
   window.addEventListener("devmoter:close-mission-control", () => close(false));
   window.addEventListener("devmoter:surface-changed", () => close(false));
   window.addEventListener("online", () => { if (opened) void refresh(); });
+  window.addEventListener("devmoter:device-trust-changed", event => {
+    const detail = (event as CustomEvent<{ trusted?: boolean }>).detail;
+    if (!opened || detail?.trusted !== true) return;
+    void (async () => {
+      await refreshInFlight?.catch(() => {});
+      if (opened && document.visibilityState === "visible") {
+        await refresh(false);
+      }
+    })().catch(() => {});
+  });
   document.addEventListener("visibilitychange", () => {
     syncAutoRefresh();
-    if (opened && document.visibilityState === "visible") void refresh();
+    if (opened && document.visibilityState === "visible") void refresh(false);
   });
   document.addEventListener("keydown", event => {
     if (opened && event.key === "Escape") close();

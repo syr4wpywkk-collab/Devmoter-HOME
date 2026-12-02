@@ -148,47 +148,96 @@ export function PermissionCenter() {
             </details>
           ))}
           <h3>{t("perm.add")}</h3>
-          <div className="dm-perm__form">
-            <label className="dm-field">
+          <div className="dm-perm__form dm-perm__pickers">
+            <div className="dm-field">
               <span>{t("perm.subject")}</span>
-              <span className="dm-perm__pair">
-                <select value={subjectKind} onChange={(e) => setSubjectKind(e.target.value)} aria-label={t("perm.subjectKind")}>
-                  {PRINCIPAL_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                </select>
-                <input value={subjectId} maxLength={128} placeholder="fast/coder-1" onChange={(e) => setSubjectId(e.target.value)} aria-label={t("perm.subjectId")} />
-              </span>
-            </label>
-            <label className="dm-field">
+              <div className="dm-picker" role="radiogroup" aria-label={t("perm.subjectKind")}>
+                {PRINCIPAL_KINDS.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={subjectKind === k}
+                    className={`dm-picker__chip${subjectKind === k ? " is-selected" : ""}`}
+                    onClick={() => setSubjectKind(k)}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+              <input value={subjectId} maxLength={128} placeholder="fast/coder-1" onChange={(e) => setSubjectId(e.target.value)} aria-label={t("perm.subjectId")} />
+            </div>
+            <div className="dm-field">
               <span>{t("perm.resource")}</span>
-              <span className="dm-perm__pair">
-                <select value={resourceKind} onChange={(e) => setResourceKind(e.target.value)} aria-label={t("perm.resourceKind")}>
-                  {RESOURCE_KINDS.map((k) => <option key={k} value={k}>{k}</option>)}
-                </select>
-                <input value={resourceId} maxLength={128} onChange={(e) => setResourceId(e.target.value)} aria-label={t("perm.resourceId")} />
-              </span>
-            </label>
-            <fieldset className="dm-perm__actions">
-              <legend>{t("perm.actions")}</legend>
-              {ACTIONS.map((a) => (
-                <label key={a} className="dm-check">
-                  <input type="checkbox" checked={actions.includes(a)} onChange={() => toggle(a)} />
-                  <span>{a}</span>
-                </label>
-              ))}
-            </fieldset>
-            <label className="dm-field">
+              <div className="dm-picker" role="radiogroup" aria-label={t("perm.resourceKind")}>
+                {RESOURCE_KINDS.map((k) => (
+                  <button
+                    key={k}
+                    type="button"
+                    role="radio"
+                    aria-checked={resourceKind === k}
+                    className={`dm-picker__chip${resourceKind === k ? " is-selected" : ""}`}
+                    onClick={() => setResourceKind(k)}
+                  >
+                    {k}
+                  </button>
+                ))}
+              </div>
+              <input value={resourceId} maxLength={128} onChange={(e) => setResourceId(e.target.value)} aria-label={t("perm.resourceId")} />
+            </div>
+            <div className="dm-field">
+              <span>{t("perm.actions")}</span>
+              <div className="dm-picker" role="group" aria-label={t("perm.actions")}>
+                {ACTIONS.map((a) => {
+                  const selected = actions.includes(a);
+                  return (
+                    <button
+                      key={a}
+                      type="button"
+                      aria-pressed={selected}
+                      className={`dm-picker__chip${selected ? " is-selected" : ""}`}
+                      onClick={() => toggle(a)}
+                    >
+                      {a}
+                    </button>
+                  );
+                })}
+              </div>
+            </div>
+            <div className="dm-field">
               <span>{t("perm.duration")}</span>
-              <select value={duration} onChange={(e) => setDuration(e.target.value)}>
-                {DURATIONS.map((d) => <option key={d.key} value={d.key}>{t(`perm.duration.${d.key}` as MessageKey)}</option>)}
-              </select>
-            </label>
-            <label className="dm-field">
+              <div className="dm-picker" role="radiogroup" aria-label={t("perm.duration")}>
+                {DURATIONS.map((d) => (
+                  <button
+                    key={d.key}
+                    type="button"
+                    role="radio"
+                    aria-checked={duration === d.key}
+                    className={`dm-picker__chip${duration === d.key ? " is-selected" : ""}`}
+                    onClick={() => setDuration(d.key)}
+                  >
+                    {t(`perm.duration.${d.key}` as MessageKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="dm-field">
               <span>{t("perm.effect")}</span>
-              <select value={effect} onChange={(e) => setEffect(e.target.value === "deny" ? "deny" : "allow")}>
-                <option value="allow">{t("perm.allow")}</option>
-                <option value="deny">{t("perm.deny")}</option>
-              </select>
-            </label>
+              <div className="dm-picker" role="radiogroup" aria-label={t("perm.effect")}>
+                {(["allow", "deny"] as const).map((eff) => (
+                  <button
+                    key={eff}
+                    type="button"
+                    role="radio"
+                    aria-checked={effect === eff}
+                    className={`dm-picker__chip${effect === eff ? " is-selected" : ""}`}
+                    onClick={() => setEffect(eff)}
+                  >
+                    {t(eff === "allow" ? "perm.allow" : "perm.deny")}
+                  </button>
+                ))}
+              </div>
+            </div>
           </div>
           <div className="dm-auth__add">
             <button type="button" className="dm-button" disabled={!subjectId.trim() || !resourceId.trim() || actions.length === 0} onClick={grant}>{t("perm.grant")}</button>

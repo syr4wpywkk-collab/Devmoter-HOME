@@ -30,6 +30,8 @@ test("a valid sandbox state is parsed, newest run first, unknown fields ignored"
   assert.deepEqual(s.backends[0]!.enforces, ["network", "filesystem", "memory"], "unknown confinement is never claimed");
   assert.deepEqual(s.backends[1], { backend: "gvisor", available: false, version: null, enforces: [], note: "runsc not found" });
   assert.equal(s.verification?.passed, true);
+  assert.equal(s.verification?.arch, null, "older state without platform metadata is explicit, not guessed");
+  assert.equal(s.verification?.os, null);
   assert.deepEqual(s.runs.map((r) => r.id), ["run-2", "run-1"]);
   assert.deepEqual(s.runs[1], { id: "run-1", agent: "devv", backend: "bubblewrap", command: ["npm", "test"], startedAt: "2026-11-30T00:53:20.000Z", finishedAt: "2026-11-30T00:53:21.200Z", network: "none", outcome: "ok", exitCode: 0, staging: "committed", detail: null });
   assert.equal(s.runs[0]!.staging, "rolled_back");
@@ -70,6 +72,7 @@ test("anything malformed rejects the whole state", () => {
   bad((v) => ({ ...v, verification: { ...v.verification, passed: "yes" } }));
   bad((v) => ({ ...v, verification: { ...v.verification, checks: [{ id: "x", passed: true }] } }));
   bad((v) => ({ ...v, verification: { ...v.verification, checked_at: "yesterday" } }));
+  bad((v) => ({ ...v, verification: { ...v.verification, arch: 64 } }));
   bad((v) => ({ ...v, backends: [{ ...v.backends[0], backend: "chroot" }] }));
   bad((v) => ({ ...v, backends: [{ ...v.backends[0], enforces: "all" }] }));
   bad((v) => ({ ...v, runs: [run("a", { outcome: "maybe" })] }));

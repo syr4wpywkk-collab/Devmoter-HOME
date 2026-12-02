@@ -1,4 +1,5 @@
 import { t, translateServerMessage } from "./i18n";
+import { fastAppPath } from "./home-mount-paths.mjs";
 
 export type GuardFinding = {
   code: string;
@@ -44,7 +45,7 @@ export type PermissionScope = {
 };
 
 async function postJson<T>(path: string, body: unknown): Promise<T> {
-  const response = await fetch(path, {
+  const response = await fetch(fastAppPath(path), {
     method: "POST",
     headers: {
       "content-type": "application/json"
@@ -97,7 +98,7 @@ export async function rememberPermission(
   scope: PermissionScope,
   options: { dangerous?: boolean; note?: string; ttlMs?: number } = {}
 ): Promise<void> {
-  const response = await fetch("/api/safety/permissions", {
+  const response = await fetch(fastAppPath("/api/safety/permissions"), {
     method: "POST",
     headers: {
       "content-type": "application/json",
