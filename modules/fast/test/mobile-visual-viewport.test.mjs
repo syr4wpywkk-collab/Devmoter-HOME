@@ -51,7 +51,7 @@ test("chat and Settings fixed layers are bound to the visual viewport and safe a
 
   assert.ok(main.includes("startViewportSync(window)"), "the shared listener is installed once at startup");
   assert.match(apiCss, /\.api-app\s*\{[^}]*height: var\(--dm-viewport-height, 100dvh\)/s);
-  assert.match(apiCss, /\.api-app\s*\{[^}]*inset: var\(--dm-viewport-offset-top, 0px\) 0 auto 0/s);
+  assert.match(apiCss, /\.api-app\s*\{[^}]*inset: var\(--dm-viewport-offset-top, 0px\) 0 0 0/s);
   assert.match(apiCss, /\.api-app \.api-transcript\s*\{[^}]*scroll-padding-bottom: calc\(var\(--api-composer-height, 250px\) \+ 24px\)/s);
   assert.match(legacyChatCss, /\.api-composer-wrap\s*\{[^}]*left: 0;[^}]*right: 0;[^}]*bottom: var\(--dm-keyboard-inset, 0px\);/s);
   assert.match(settingsCss, /\.devmoter-settings-modal\s*\{[^}]*inset: var\(--dm-viewport-offset-top, 0px\) 0 auto 0/s);

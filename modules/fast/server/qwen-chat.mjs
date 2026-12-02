@@ -235,16 +235,43 @@ export function runQwenChat({
   });
 }
 
-// One running turn per resume id, plus Stop by run id.
+// One running turn per resume id, plus Stop by run id. Stop is not complete
+// when the abort signal is sent: qwen still has to cancel tools, write the
+// interrupted turn to its project-scoped JSONL session and exit. The registry
+// therefore keeps the dynamically announced session id and a completion
+// promise so the cancel endpoint can report a resumable id only after that
+// settlement (or an explicit timeout), and briefly after the stream has ended.
+const QWEN_CANCEL_WAIT_MS = 6_000;
+const QWEN_CANCEL_RESULT_TTL_MS = 30_000;
+
 export function createQwenRunRegistry() {
   const runs = new Map();
+  const completed = new Map();
+
+  function remember(runId, outcome) {
+    completed.set(runId, outcome);
+    const timer = setTimeout(() => completed.delete(runId), QWEN_CANCEL_RESULT_TTL_MS);
+    timer.unref?.();
+  }
+
   return {
     begin(runId, sessionId, controller) {
       if (runs.has(runId)) throw new QwenChatError("同じ実行が進行中です", 409, "busy");
       if (sessionId && [...runs.values()].some(run => run.sessionId === sessionId)) {
         throw new QwenChatError("このチャットはまだ応答中です", 409, "busy");
       }
-      runs.set(runId, { sessionId, controller });
+      let settle;
+      const completion = new Promise(resolve => { settle = resolve; });
+      const run = { sessionId: sessionId || null, controller, completion, settle };
+      runs.set(runId, run);
+      completed.delete(runId);
+      return run;
+    },
+    noteSession(runId, sessionId) {
+      const run = runs.get(runId);
+      if (!run || !isQwenId(sessionId)) return false;
+      if (!run.sessionId) run.sessionId = sessionId;
+      return run.sessionId === sessionId;
     },
     cancel(runId) {
       const run = runs.get(runId);
@@ -252,8 +279,38 @@ export function createQwenRunRegistry() {
       run.controller.abort();
       return true;
     },
-    end(runId) {
+    async cancelAndWait(runId, timeoutMs = QWEN_CANCEL_WAIT_MS) {
+      const run = runs.get(runId);
+      if (!run) {
+        const outcome = completed.get(runId);
+        return {
+          cancelled: false,
+          settled: Boolean(outcome),
+          sessionId: outcome?.sessionId ?? null
+        };
+      }
+      run.controller.abort();
+      const timeoutToken = Symbol("qwen-cancel-timeout");
+      let timer = null;
+      const timeout = new Promise(resolve => {
+        timer = setTimeout(() => resolve(timeoutToken), Math.max(1, Number(timeoutMs) || QWEN_CANCEL_WAIT_MS));
+        timer.unref?.();
+      });
+      const outcome = await Promise.race([run.completion, timeout]);
+      if (timer) clearTimeout(timer);
+      return {
+        cancelled: true,
+        settled: outcome !== timeoutToken,
+        sessionId: outcome?.sessionId ?? run.sessionId ?? null
+      };
+    },
+    end(runId, outcome = {}) {
+      const run = runs.get(runId);
       runs.delete(runId);
+      if (!run) return;
+      const final = { sessionId: outcome.sessionId ?? run.sessionId ?? null };
+      remember(runId, final);
+      run.settle(final);
     },
     get size() {
       return runs.size;
@@ -281,10 +338,14 @@ export async function handleQwenChatRequest({ res, payload, cwd, registry, redac
   const secret = selection?.secret ? String(selection.secret) : "";
   const redact = secret ? value => baseRedact(value).split(secret).join("[REDACTED]") : baseRedact;
   const controller = new AbortController();
-  registry.begin(runId, sessionId, controller);
+  const registration = registry.begin(runId, sessionId, controller);
   const write = event => {
     if (res.writableEnded || res.destroyed) return;
     res.write(`${JSON.stringify(event, (_key, value) => (typeof value === "string" ? redact(value) : value))}\n`);
+  };
+  const relay = event => {
+    if (event?.type === "session") registry.noteSession(runId, event.sessionId);
+    write(event);
   };
   const onClose = () => {
     if (!res.writableFinished) controller.abort();
@@ -298,15 +359,18 @@ export async function handleQwenChatRequest({ res, payload, cwd, registry, redac
   write({ type: "start", runId });
   const heartbeat = setInterval(() => write({ type: "ping" }), heartbeatMs);
   heartbeat.unref?.();
+  let finalSessionId = sessionId;
   try {
-    const reply = await run({ prompt: payload.prompt, sessionId, modelArgs, cwd, signal: controller.signal, onEvent: write });
+    const reply = await run({ prompt: payload.prompt, sessionId, modelArgs, cwd, signal: controller.signal, onEvent: relay });
+    finalSessionId = reply.sessionId || registration.sessionId || sessionId;
     write({ type: "done", text: reply.text, sessionId: reply.sessionId });
   } catch (error) {
+    finalSessionId = registration.sessionId || sessionId;
     const safe = publicQwenChatError(error);
     write({ type: "error", error: safe.error, code: safe.code });
   } finally {
     clearInterval(heartbeat);
-    registry.end(runId);
+    registry.end(runId, { sessionId: finalSessionId || null });
     res.off?.("close", onClose);
     if (!res.writableEnded && !res.destroyed) res.end();
   }

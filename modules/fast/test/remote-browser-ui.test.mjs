@@ -11,6 +11,7 @@ async function loadModule(file, cssPattern) {
   const clean = source
     .replace(cssPattern, "")
     .replace(/from "\.\/i18n";/g, `from ${i18nCore};`)
+    .replace(/from "\.\/reconnect-policy\.mjs";/g, `from ${JSON.stringify(new URL("../src/reconnect-policy.mjs", import.meta.url).href)};`)
     .replace(/from "\.\/feature-flags\.mjs";/g, `from ${JSON.stringify(new URL("../src/feature-flags.mjs", import.meta.url).href)};`);
   const { code } = await transform(clean, { loader: "ts", format: "esm", target: "es2022" });
   return import("data:text/javascript;base64," + Buffer.from(code).toString("base64") + "#" + Math.random());
@@ -398,7 +399,14 @@ test("#712 reconnect keeps retrying after failed refreshes, then offers a manual
     backend.sockets[1].close(1006);
     await sleep(200);
     assert.equal(refreshes, 8, "attempts are bounded");
-    assert.deepEqual(timers.filter(ms => ms >= 500), [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000]);
+    // The shared policy jitters each delay into [0.5 * capped, capped], so the
+    // first delay can fall below 500ms; assert the ladder shape, not exact values.
+    const capped = [500, 1000, 2000, 4000, 8000, 8000, 8000, 8000];
+    const delays = timers.filter(ms => ms >= 250);
+    assert.equal(delays.length, 8, "attempts are bounded");
+    delays.forEach((ms, i) => {
+      assert.ok(ms >= capped[i] / 2 && ms <= capped[i], `jittered delay ${i} stays within [${capped[i] / 2}, ${capped[i]}]`);
+    });
     assert.equal(doc.querySelector("[data-rb-retry]").hidden, false);
     assert.doesNotMatch(doc.querySelector("[data-rb-status]").textContent, /再接続/, "no reconnecting status once automatic retries stop");
     env.dom.window.setTimeout = realSetTimeout;
@@ -524,4 +532,58 @@ test("remote browser copy exists in every locale", async () => {
     const dictionary = Object.values(await import(new URL(`../src/locales/${locale}.mjs`, import.meta.url)))[0];
     for (const key of keys) assert.ok(dictionary[key], `${locale} has ${key}`);
   }
+});
+
+test("#155 late driver errors and old hello snapshots cannot replace newer takeover state", async () => {
+  const env = installDom();
+  const backend = fakeBackend({ holder: null, generation: 3 });
+  let destroy;
+  try {
+    env.dom.window.localStorage.setItem("opencode-pocket-project", "/projects/demo");
+    const { openRemoteBrowser, destroyRemoteBrowser } = await loadRemoteBrowser();
+    destroy = destroyRemoteBrowser;
+    openRemoteBrowser();
+    await sleep(20);
+    const doc = env.dom.window.document;
+    let answer;
+    backend.override = (path, _method, json) => path.endsWith("/driver")
+      ? new Promise(resolve => { answer = () => resolve(json(409, { error: "old driver request" })); }) : null;
+    doc.querySelector("[data-rb-takeover]").click();
+    await sleep(10);
+    const ws = backend.sockets[0];
+    ws.emit({ t: "driver", holder: "agent", generation: 5 });
+    const status = doc.querySelector("[data-rb-status]").textContent;
+    ws.emit({ t: "hello", session: backend.session });
+    answer();
+    await sleep(20);
+    assert.equal(doc.querySelector("[data-rb-driver]").dataset.holder, "agent");
+    assert.equal(doc.querySelector("[data-rb-status]").textContent, status);
+  } finally { destroy?.(); env.restore(); }
+});
+
+test("#154 a frame decoded after the browser panel closes is never drawn or acknowledged", async () => {
+  const env = installDom();
+  const backend = fakeBackend();
+  let destroy;
+  try {
+    env.dom.window.localStorage.setItem("opencode-pocket-project", "/projects/demo");
+    const { openRemoteBrowser, closeRemoteBrowser, destroyRemoteBrowser } = await loadRemoteBrowser();
+    destroy = destroyRemoteBrowser;
+    openRemoteBrowser();
+    await sleep(20);
+    const canvas = env.dom.window.document.querySelector("canvas");
+    let draws = 0, closes = 0, finish;
+    canvas.getContext = () => ({ drawImage() { draws += 1; } });
+    globalThis.createImageBitmap = () => new Promise(resolve => { finish = resolve; });
+    const ws = backend.sockets[0];
+    ws.emit(frameBuffer(1));
+    await sleep(10);
+    assert.equal(typeof finish, "function");
+    closeRemoteBrowser();
+    finish({ width: 390, height: 844, close() { closes += 1; } });
+    await sleep(10);
+    assert.equal(draws, 0);
+    assert.equal(closes, 1);
+    assert.equal(ws.sent.some(message => message.t === "ack"), false);
+  } finally { destroy?.(); env.restore(); }
 });

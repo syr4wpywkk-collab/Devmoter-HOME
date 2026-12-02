@@ -10,6 +10,7 @@ const COOKIE_NAME = "devmoter_session";
 const FLOW_MAX_TTL_MS = 20 * 60 * 1000;
 const MIN_POLL_INTERVAL_MS = 5_000;
 const MAX_GITHUB_FLOWS = 128;
+const GITHUB_FLOW_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
 const sha256 = value => createHash("sha256").update(value).digest("hex");
 const authError = (message, status = 400) => Object.assign(new Error(message), { status });
 const firstHeader = (req, name) => String(req?.headers?.[name] || "").split(",", 1)[0].trim();
@@ -149,9 +150,32 @@ export class ExternalAuth {
         flowCookie: cookie(req, binding, expiresIn, this.publicOrigin, `devmoter_github_${id}`) };
     } finally { this.githubStarts--; }
   }
+  githubFlowCookie(req, id) {
+    if (!GITHUB_FLOW_ID.test(String(id || ""))) throw authError("Invalid GitHub login flow id");
+    return cookie(req, "", 0, this.publicOrigin, `devmoter_github_${id}`);
+  }
+  terminalGithubError(req, id, message, status = 400) {
+    const error = authError(message, status);
+    error.clearCookie = this.githubFlowCookie(req, id);
+    return error;
+  }
+  cancelGithub(req, flowId) {
+    this.cleanup(); const id = String(flowId || "");
+    if (!GITHUB_FLOW_ID.test(id)) throw authError("Invalid GitHub login flow id");
+    const flow = this.githubFlows.get(id);
+    if (flow) {
+      const binding = readCookie(req, `devmoter_github_${id}`);
+      if (!binding || sha256(binding) !== flow.bindingHash || this.host(req) !== flow.host) throw authError("GitHub login browser changed", 403);
+      flow.cancelled = true;
+    }
+    this.githubFlows.delete(id);
+    return { ok: true, clearCookie: this.githubFlowCookie(req, id) };
+  }
   async pollGithub(req, flowId) {
-    this.cleanup(); const id = String(flowId || ""); const flow = this.githubFlows.get(id);
-    if (!flow) throw authError("GitHub login flow expired or is unknown");
+    this.cleanup(); const id = String(flowId || "");
+    if (!GITHUB_FLOW_ID.test(id)) throw authError("Invalid GitHub login flow id");
+    const flow = this.githubFlows.get(id);
+    if (!flow) throw authError("GitHub login flow expired or is unknown", 404);
     const binding = readCookie(req, `devmoter_github_${id}`);
     if (!binding || sha256(binding) !== flow.bindingHash || this.host(req) !== flow.host) throw authError("GitHub login browser changed", 403);
     if (flow.polling || Date.now() < flow.nextPollAt) return { status: "pending", retryAfterMs: Math.max(1000, flow.nextPollAt - Date.now()) };
@@ -162,24 +186,26 @@ export class ExternalAuth {
         body: new URLSearchParams({ client_id: this.githubClientId, device_code: flow.deviceCode, grant_type: "urn:ietf:params:oauth:grant-type:device_code" })
       });
       const payload = await response.json().catch(() => ({}));
+      // Cancellation must win even if a provider token exchange was already in flight.
+      if (!this.githubFlows.has(id)) throw authError("GitHub login was cancelled", 401);
       if (payload.error === "authorization_pending") return { status: "pending", retryAfterMs: flow.intervalMs };
       if (payload.error === "slow_down") { flow.intervalMs += 5000; flow.nextPollAt = Date.now() + flow.intervalMs; return { status: "pending", retryAfterMs: flow.intervalMs }; }
       this.githubFlows.delete(id); // Every terminal result is one-use, including verification failures.
-      if (payload.error) throw authError(payload.error === "access_denied" ? "GitHub login was denied" : "GitHub login failed", 401);
+      if (payload.error) throw this.terminalGithubError(req, id, payload.error === "access_denied" ? "GitHub login was denied" : "GitHub login failed", 401);
       const accessToken = String(payload.access_token || "");
-      if (!response.ok || !accessToken) throw authError("GitHub login token exchange failed", 502);
+      if (!response.ok || !accessToken) throw this.terminalGithubError(req, id, "GitHub login token exchange failed", 502);
       const identityResponse = await this.fetchGithub("https://api.github.com/user", { headers: { accept: "application/vnd.github+json", authorization: `Bearer ${accessToken}`, "user-agent": "DevMoter-FAST", "x-github-api-version": "2022-11-28" } });
       const value = await identityResponse.json().catch(() => ({}));
-      if (!identityResponse.ok || !Number.isSafeInteger(value.id) || value.id <= 0 || typeof value.login !== "string" || !value.login) throw authError("GitHub identity lookup failed", 502);
+      if (!identityResponse.ok || !Number.isSafeInteger(value.id) || value.id <= 0 || typeof value.login !== "string" || !value.login) throw this.terminalGithubError(req, id, "GitHub identity lookup failed", 502);
       const identity = { provider: "github", subject: String(value.id), login: value.login, name: String(value.name || value.login), avatarUrl: String(value.avatar_url || "") };
       if (flow.intent === "link") {
-        if (flow.sessionId && !await this.sessionById(flow.ownerId, flow.sessionId, flow.host)) throw authError("Owner session expired before GitHub linking", 401);
+        if (flow.sessionId && !await this.sessionById(flow.ownerId, flow.sessionId, flow.host)) throw this.terminalGithubError(req, id, "Owner session expired before GitHub linking", 401);
         const current = await this.load();
-        if (current.providers.github && current.providers.github.subject !== identity.subject) throw authError("This GitHub account is not the bound DevMoter owner", 403);
+        if (current.providers.github && current.providers.github.subject !== identity.subject) throw this.terminalGithubError(req, id, "This GitHub account is not the bound DevMoter owner", 403);
         await this.identities.bindProvider("github", identity, { ownerId: flow.ownerId });
-      } else if (!await this.identities.findOwner("github", identity.subject)) throw authError("This GitHub account is not the bound DevMoter owner", 403);
+      } else if (!await this.identities.findOwner("github", identity.subject)) throw this.terminalGithubError(req, id, "This GitHub account is not the bound DevMoter owner", 403);
       const session = await this.createSession(req, identity, { ownerId: flow.ownerId });
-      return { status: "complete", identity: session.identity, cookie: [session.cookie, cookie(req, "", 0, this.publicOrigin, `devmoter_github_${id}`)] };
+      return { status: "complete", identity: session.identity, cookie: [session.cookie, this.githubFlowCookie(req, id)] };
     } finally { flow.polling = false; }
   }
   async acceptOidc(req, result) {

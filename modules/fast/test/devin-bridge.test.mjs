@@ -369,3 +369,201 @@ test("Devin bridge leaves non-permission client requests to -32601 rejection", a
 
   bridge.close();
 });
+
+test("Devin bridge cleans up pending permissions on non-zero exit and recovers on retry", async () => {
+  let spawnCount = 0;
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    spawnImpl: () => {
+      spawnCount += 1;
+      if (spawnCount === 1) {
+        const child = fakeAcpChild((msg, respond) => {
+          if (msg.method === "initialize") {
+            respond({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "devin", version: "1.0" } } });
+          } else if (msg.method === "session/new") {
+            respond({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "crash-session" } });
+          } else if (msg.method === "session/prompt") {
+            respond({
+              jsonrpc: "2.0",
+              id: "agent-req-crash",
+              method: "session/request_permission",
+              params: {
+                sessionId: "crash-session",
+                toolCall: { title: "Dangerous op", kind: "execute" },
+                options: [{ optionId: "allow-once-opt", kind: "allow_once" }]
+              }
+            });
+            setTimeout(() => {
+              child.stdout.push('{"jsonrpc":"2.0","truncated":');
+              child.emit("exit", 1, null);
+              child.emit("close", 1, null);
+            }, 20);
+          }
+        });
+        return child;
+      }
+      return fakeAcpChild((msg, respond) => {
+        if (msg.method === "initialize") {
+          respond({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "devin", version: "1.0" } } });
+        } else if (msg.method === "session/new") {
+          respond({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "recovered-session" } });
+        } else if (msg.method === "session/prompt") {
+          respond({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "end_turn" } });
+        }
+      });
+    }
+  });
+
+  let offlineCount = 0;
+  bridge.on("offline", () => {
+    offlineCount += 1;
+  });
+
+  const session1 = await bridge.request("session/new", { cwd: "/workspace", mcpServers: [] });
+  assert.equal(session1.sessionId, "crash-session");
+
+  await assert.rejects(
+    bridge.request("session/prompt", {
+      sessionId: session1.sessionId,
+      prompt: [{ type: "text", text: "trigger crash" }]
+    })
+  );
+
+  assert.equal(offlineCount, 1);
+  assert.equal(bridge.serverInfo, null);
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+
+  const session2 = await bridge.request("session/new", { cwd: "/workspace", mcpServers: [] });
+  assert.equal(session2.sessionId, "recovered-session");
+  const result2 = await bridge.request("session/prompt", {
+    sessionId: session2.sessionId,
+    prompt: [{ type: "text", text: "retry after crash" }]
+  });
+  assert.equal(result2.stopReason, "end_turn");
+  assert.equal(spawnCount, 2);
+
+  bridge.close();
+});
+
+test("Devin bridge cancel clears session pending permissions", async () => {
+  const captured = [];
+  const child = fakeAcpChild((msg, respond) => {
+    if (msg.method === "initialize") {
+      respond({ jsonrpc: "2.0", id: msg.id, result: { protocolVersion: 1, agentInfo: { name: "devin", version: "1.0" } } });
+    } else if (msg.method === "session/new") {
+      respond({ jsonrpc: "2.0", id: msg.id, result: { sessionId: "cancel-perm-session" } });
+    } else if (msg.method === "session/prompt") {
+      respond({
+        jsonrpc: "2.0",
+        id: "agent-req-cancel",
+        method: "session/request_permission",
+        params: {
+          sessionId: "cancel-perm-session",
+          toolCall: { title: "Pending op", kind: "execute" },
+          options: [{ optionId: "allow-once-opt", kind: "allow_once" }]
+        }
+      });
+      setTimeout(() => {
+        respond({ jsonrpc: "2.0", id: msg.id, result: { stopReason: "cancelled" } });
+      }, 40);
+    } else if (msg.id === "agent-req-cancel") {
+      captured.push(msg);
+    }
+  });
+
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    spawnImpl: () => child
+  });
+
+  const session = await bridge.request("session/new", { cwd: "/workspace", mcpServers: [] });
+  bridge.once("permission-request", () => {
+    assert.equal(bridge.pendingPermissionRequests().length, 1);
+    bridge.cancel(session.sessionId);
+    assert.equal(bridge.pendingPermissionRequests().length, 0);
+  });
+
+  const result = await bridge.request("session/prompt", {
+    sessionId: session.sessionId,
+    prompt: [{ type: "text", text: "run and cancel" }]
+  });
+  assert.equal(result.stopReason, "cancelled");
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+  assert.deepEqual(captured[0]?.result, { outcome: { outcome: "cancelled" } });
+
+  bridge.close();
+});
+
+test("Devin bridge clears pending permissions on offline/exit and allows subsequent requests", async () => {
+  const seen = [];
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    permissionTimeoutMs: 5_000,
+    spawnImpl: () => standardFake(seen)
+  });
+
+  // Simulate an unresolved permission request while connected.
+  const permPromise = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: {
+      sessionId: "s-1",
+      toolCall: { title: "Run shell", kind: "execute" },
+      options: [{ kind: "allow_once", optionId: "once-1" }]
+    }
+  });
+  assert.equal(bridge.pendingPermissionRequests().length, 1);
+
+  // Adapter goes offline (abnormal exit / disconnect).
+  bridge.adapter.emit("offline", { code: 1, signal: null });
+  const outcome = await permPromise;
+  assert.deepEqual(outcome, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+  assert.equal(bridge.serverInfo, null);
+
+  // Bridge can still be reused for a new session after offline.
+  const session = await bridge.request("session/new", { cwd: "/workspace", mcpServers: [] });
+  assert.equal(session.sessionId, "happy-path words");
+  bridge.close();
+});
+
+test("Devin bridge cancel clears only the target session pending permissions", async () => {
+  const sent = [];
+  const bridge = new DevinBridge({
+    bin: "fake-devin",
+    cwd: "/workspace",
+    prepareCli: readyCli,
+    runAuthStatus: loggedInAuth,
+    permissionTimeoutMs: 5_000,
+    spawnImpl: () => standardFake(sent)
+  });
+  await bridge.connect();
+
+  const p1 = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: { sessionId: "s-a", toolCall: { title: "A" }, options: [{ kind: "allow_once", optionId: "o-a" }] }
+  });
+  const p2 = bridge.handleClientRequest({
+    method: "session/request_permission",
+    params: { sessionId: "s-b", toolCall: { title: "B" }, options: [{ kind: "allow_once", optionId: "o-b" }] }
+  });
+  assert.equal(bridge.pendingPermissionRequests().length, 2);
+
+  await bridge.cancel("s-a");
+  assert.deepEqual(await p1, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 1);
+  assert.equal(bridge.pendingPermissionRequests()[0].sessionId, "s-b");
+  assert.ok(sent.some(m => m.method === "session/cancel" && m.params?.sessionId === "s-a"));
+
+  bridge.close();
+  assert.deepEqual(await p2, { outcome: { outcome: "cancelled" } });
+  assert.equal(bridge.pendingPermissionRequests().length, 0);
+});

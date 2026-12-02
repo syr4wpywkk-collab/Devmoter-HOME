@@ -140,7 +140,6 @@ function Capabilities({ module, report }: { module: ModuleDefinition; report: Mo
         <h2>{t("integration.capabilities")}</h2>
         {module.kind === "library" ? <span className="dm-pill">{t("integration.libraryRuntime")}</span> : null}
       </div>
-      <p className="dm-muted">{t(module.kind === "library" ? "integration.libraryCapabilitiesNote" : "integration.capabilitiesNote")}</p>
       {module.kind !== "library" && !integration.capabilities && endpointDetail(integration, "capabilities", t) ? <p className="dm-muted">{endpointDetail(integration, "capabilities", t)}</p> : null}
       <ul className="dm-capability-list">
         {rows.map((row) => (
@@ -245,7 +244,6 @@ export function ModuleIntegrationPanel({ module, report, modules, reports, conne
       {includeOperations ? <OperationalSummary module={module} report={report} /> : null}
       <Capabilities module={module} report={report} />
       <ReadinessChecks report={report} />
-      <Dependencies module={module} modules={modules} reports={reports} />
     </>
   );
 }
