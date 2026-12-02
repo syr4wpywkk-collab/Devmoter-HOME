@@ -197,6 +197,8 @@ export function createApp(deps: AppDeps): Server {
     ['GET', /^\/api\/modes$/, async () => ({ data: Object.values(MODES).map(({ instructions: _i, ...m }) => m) })],
     ['GET', /^\/api\/settings$/, async () => deps.settings.get()],
     ['PUT', /^\/api\/settings$/, async ({ body }) => {
+      // Fail closed: a settings change must be auditable.
+      if (!deps.audit.isAvailable()) throw new HttpError(503, 'audit_unavailable', 'Audit log is unavailable; settings changes are blocked until it recovers');
       const patch = parse(Settings.partial().strict(), await body());
       deps.audit.record({ kind: 'settings.update', reason: Object.keys(patch).join(',') });
       return deps.settings.update(patch);

@@ -227,6 +227,8 @@ export class RunSupervisor {
   async start(input: Omit<StartRunInput, 'instructions'>, mode: ModePolicy, continuation?: () => Promise<boolean>): Promise<RunRecord> {
     if (this.closing) throw new RunError(503, 'shutting_down', 'DevMoter Agent is shutting down');
     if (!mode.available) throw new RunError(409, 'mode_unavailable', mode.unavailableReason ?? 'Mode is not available');
+    // Fail closed: starting agent work must be auditable.
+    if (!this.audit.isAvailable()) throw new RunError(503, 'audit_unavailable', 'Audit log is unavailable; runs are blocked until it recovers');
     for (const r of this.runs.values()) {
       if (r.sessionId === input.sessionId && !isTerminal(r.status)) {
         throw new RunError(409, 'session_busy', 'This session already has an active run');
@@ -337,6 +339,9 @@ export class RunSupervisor {
     if (!pending) throw new RunError(409, 'approval_not_pending', 'No matching approval request is pending');
     if (!pending.choices.includes(choice)) throw new RunError(400, 'approval_choice_not_allowed', 'Choice is not allowed for this request');
     if (choice !== 'deny') {
+      // Fail closed: granting a tool approval must be auditable. Denying
+      // stays permitted (fail-safe direction).
+      if (!this.audit.isAvailable()) throw new RunError(503, 'audit_unavailable', 'Audit log is unavailable; approval grants are blocked until it recovers');
       const decision = await this.security.authorize({
         action: choice === 'session' || choice === 'always' ? 'approval.widen' : 'approval.grant', tool: pending.tool, mode: run.mode.id, sessionId: run.sessionId, risk: classifyTool(pending.tool).risk,
       });
