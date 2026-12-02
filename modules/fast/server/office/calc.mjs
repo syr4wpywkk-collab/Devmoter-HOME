@@ -13,6 +13,7 @@ import {
   DEFAULT_RECALC_MAX_CELLS,
 } from "../../../office/packages/xlsx/src/calculation.ts";
 import { loadCalcEngine } from "./calc-engine.mjs";
+import { runOfficeTask } from "./office-task.mjs";
 
 let loadedEngine;
 const engine = () => (loadedEngine ??= loadCalcEngine());
@@ -79,13 +80,13 @@ function unavailable(reason, engineInterface) {
 }
 
 /**
- * Evaluate every stored cell of the workbook model.
+ * Evaluate every stored cell of the workbook model in-process.
  * Returns a structured status. `calculated` and `partial` include projected
  * sheet values; `partial` preserves cached values only for cells the engine
  * rejected or could not read. `unavailable`/`too_large` never pretend to be a
  * successful calculation.
  */
-export async function recalcWorkbook(workbook) {
+export async function recalcWorkbookInProcess(workbook) {
   let cells = 0;
   for (const sheet of workbook.sheets) cells += sheet.cells.size;
   if (cells > RECALC_MAX_CELLS) {
@@ -202,5 +203,58 @@ export async function recalcWorkbook(workbook) {
     } catch {
       // Teardown failure must not replace the calculation result.
     }
+  }
+}
+
+function serializeWorkbookForWorker(workbook) {
+  return {
+    ...workbook,
+    sheets: workbook.sheets.map((sheet) => ({
+      ...sheet,
+      cells: [...sheet.cells.entries()],
+    })),
+  };
+}
+
+function deserializeCalcResult(result) {
+  if (!result || !Array.isArray(result.sheets)) return result;
+  return {
+    ...result,
+    sheets: new Map(
+      result.sheets.map(([sheetName, entries]) => [sheetName, new Map(entries)]),
+    ),
+  };
+}
+
+/**
+ * Evaluate every stored cell of the workbook model in an isolated child-process
+ * worker (unless `options.inProcess` is true). Enforces cell count, timeout,
+ * memory, and AbortSignal cancellation limits.
+ */
+export async function recalcWorkbook(workbook, options = {}) {
+  let cells = 0;
+  for (const sheet of workbook.sheets) cells += sheet.cells.size;
+  if (cells > RECALC_MAX_CELLS) {
+    return { status: "too_large", cellCount: cells, maxCells: RECALC_MAX_CELLS, engineInterface: "unknown" };
+  }
+  if (options.inProcess) {
+    return recalcWorkbookInProcess(workbook);
+  }
+  try {
+    const raw = await runOfficeTask(
+      "calc:recalc",
+      { workbook: serializeWorkbookForWorker(workbook) },
+      {
+        timeoutMs: options.timeoutMs,
+        signal: options.signal,
+        maxOldSpaceMb: options.maxOldSpaceMb,
+      },
+    );
+    return deserializeCalcResult(raw);
+  } catch (err) {
+    if (err?.cancelled) return unavailable("cancelled", "unknown");
+    if (err?.timedOut) return unavailable("timeout", "unknown");
+    if (err?.crashed) return unavailable("worker_crashed", "unknown");
+    return unavailable("evaluation_failed", "unknown");
   }
 }

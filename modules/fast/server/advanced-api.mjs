@@ -10,7 +10,7 @@ import {
 } from "./attachments.mjs";
 import { createBrowserAutomation, browserAutomationPolicy } from "./browser-tool.mjs";
 import { createBrowserSessionManager } from "./browser-session.mjs";
-import { readListenerIdentity } from "./listener-identity.mjs";
+import { readListenerDetails, readListenerIdentity } from "./listener-identity.mjs";
 import { errorMessage } from "./error-message.mjs";
 import { readHandle, withOpenFile } from "./safe-file.mjs";
 import { CONTROL_CHARS, fullyDecodePath } from "./security-helpers.mjs";
@@ -672,7 +672,8 @@ export function createAdvancedApi({ homeDir, configDir, getProjectById, env = pr
               port,
               token: randomBytes(24).toString("hex"),
               startedAt: Date.now(),
-              listener: readPreviewListener(host, port)
+              listener: readPreviewListener(host, port),
+              listenerDetails: readListenerDetails(host, port)
             };
 
             // Do not publish until invalidation and cleanup have completed.

@@ -8,7 +8,8 @@ struct VTTerminalView: UIViewRepresentable {
     @ObservedObject var session: TerminalSession
 
     func makeUIView(context: Context) -> TerminalView {
-        let view = TerminalView(frame: .zero, font: .monospacedSystemFont(ofSize: 13, weight: .regular))
+        let font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont.monospacedSystemFont(ofSize: TerminalTheme.baseFontSize, weight: .regular))
+        let view = TerminalView(frame: .zero, font: font)
         view.nativeBackgroundColor = .black
         view.nativeForegroundColor = UIColor(white: 0.9, alpha: 1)
         view.terminalDelegate = context.coordinator

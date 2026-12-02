@@ -10,35 +10,13 @@ import { buildBubblewrapCommand, sandboxStatus } from "./advanced-features.mjs";
 import { SANDBOX_SYSTEM_MOUNTS as SYSTEM_MOUNTS, binaryGrant, browserAutomationStatus, sandboxedBinaryPath, browserProcessEnv, detectBrowserBinary, loopbackHost, resolveExecutable } from "./browser-tool.mjs";
 import { createCdpPipeConnection } from "./browser-cdp.mjs";
 import { listenerConnectHost, readListenerIdentity } from "./listener-identity.mjs";
+import { createPreviewRelayOwnershipGuard, startPreviewRelay } from "./browser-preview-relay.mjs";
+import { createBrowserProcessLifecycle, processAlive, processDescendants, readProcessTable } from "./browser-process-lifecycle.mjs";
+
+export { processDescendants, startPreviewRelay };
 
 const RELAY_SCRIPT = fileURLToPath(new URL("./browser-netns-relay.mjs", import.meta.url));
 const MAX_UNIX_SOCKET_PATH = 100;
-
-// Host end of the sandbox's network: each connection Chromium opens to the
-// preview address inside its empty network namespace arrives here, and is
-// forwarded only while the session is live and the same process still owns
-// the preview port.
-export async function startPreviewRelay({ socketPath, host, port, allow }) {
-  const targetHost = String(host).replace(/^\[|\]$/g, "");
-  const server = createNetServer(client => {
-    client.on("error", () => {});
-    if (!allow()) {
-      client.destroy();
-      return;
-    }
-    const upstream = connectTcp({ host: targetHost, port });
-    upstream.on("error", () => client.destroy());
-    client.on("error", () => upstream.destroy());
-    client.pipe(upstream).pipe(client);
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, resolve);
-  });
-  await chmod(socketPath, 0o600).catch(() => {});
-  server.unref();
-  return server;
-}
 
 const DEFAULT_LIMITS = Object.freeze({
   maxSessions: 2,
@@ -91,52 +69,6 @@ function httpError(message, statusCode, code) {
 // Hostile JSON such as {"toString": 1} must not turn validation into a TypeError.
 function stringField(value) {
   return typeof value === "string" ? value : "";
-}
-
-function processAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
-function readProcessTable() {
-  const table = [];
-  let entries = [];
-  try { entries = readdirSync("/proc"); } catch { return null; }
-  for (const name of entries) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = readFileSync("/proc/" + name + "/stat", "utf8");
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      const cmdline = readFileSync("/proc/" + name + "/cmdline", "utf8");
-      table.push({ pid: Number(name), ppid: Number(fields[1]), startTime: fields[19], cmdline });
-    } catch {
-      // The process exited while the table was being read.
-    }
-  }
-  return table;
-}
-
-/** Every descendant of `rootPid` (pid + start time, so a reused pid is never killed). */
-export function processDescendants(rootPid, table) {
-  if (!Number.isSafeInteger(rootPid) || !Array.isArray(table)) return [];
-  const children = new Map();
-  for (const entry of table) {
-    if (!children.has(entry.ppid)) children.set(entry.ppid, []);
-    children.get(entry.ppid).push(entry);
-  }
-  const result = [];
-  const queue = [rootPid];
-  while (queue.length) {
-    for (const entry of children.get(queue.shift()) || []) {
-      result.push({ pid: entry.pid, startTime: entry.startTime });
-      queue.push(entry.pid);
-    }
-  }
-  return result;
 }
 
 function positiveInt(value, fallback) {
@@ -414,6 +346,7 @@ export function createBrowserSessionManager({
     const screencast = session.screencast;
     if (screencast.running || !session.active || !session.cdp) return;
     screencast.running = true;
+    const epoch = ++screencast.epoch;
     try {
       await session.cdp.send("Page.startScreencast", {
         format: "jpeg",
@@ -423,24 +356,27 @@ export function createBrowserSessionManager({
         everyNthFrame: 1
       }, { sessionId: session.cdpSessionId });
     } catch {
-      screencast.running = false;
+      if (screencast.epoch === epoch) screencast.running = false;
     }
   }
 
   function stopScreencast(session) {
     const screencast = session.screencast;
-    if (!screencast.running) return;
+    const wasRunning = screencast.running;
     screencast.running = false;
+    screencast.epoch += 1;
+    screencast.latest = null;
     screencast.pendingAcks = [];
     clearTimeout(screencast.refreshTimer);
-    if (session.cdp && !session.cdp.closed) {
+    screencast.refreshTimer = null;
+    if (wasRunning && session.cdp && !session.cdp.closed) {
       void session.cdp.send("Page.stopScreencast", {}, { sessionId: session.cdpSessionId }).catch(() => {});
     }
   }
 
   function ackChromiumWhenDrained(session) {
     const screencast = session.screencast;
-    if (!screencast.pendingAcks.length) return;
+    if (!session.active || !screencast.running || !screencast.pendingAcks.length) return;
     for (const viewer of session.viewers) if (viewer.inflight !== null) return;
     const ackIds = screencast.pendingAcks;
     screencast.pendingAcks = [];
@@ -458,16 +394,18 @@ export function createBrowserSessionManager({
     const screencast = session.screencast;
     clearTimeout(screencast.refreshTimer);
     const seq = screencast.seq;
+    const epoch = screencast.epoch;
     screencast.refreshTimer = setTimeout(async () => {
       screencast.refreshTimer = null;
-      if (!session.active || !screencast.running || screencast.seq !== seq || !session.cdp || session.cdp.closed) return;
+      if (!session.active || !screencast.running || screencast.epoch !== epoch || screencast.seq !== seq || !session.cdp || session.cdp.closed) return;
       const { data = "" } = await session.cdp.send("Page.captureScreenshot", {
         format: "jpeg",
         quality: limits.screencastQuality,
         captureBeyondViewport: false
       }, { sessionId: session.cdpSessionId }).catch(() => ({}));
+      if (!session.active || !screencast.running || screencast.epoch !== epoch || screencast.seq !== seq) return;
       const bytes = Buffer.from(String(data), "base64");
-      if (!session.active || !screencast.running || screencast.seq !== seq || !bytes.length || bytes.length > limits.maxFrameBytes) return;
+      if (!bytes.length || bytes.length > limits.maxFrameBytes) return;
       screencast.latest = { seq: screencast.seq += 1, data: bytes, width: session.viewport.width, height: session.viewport.height };
       deliverFrame(session);
     }, SCREENCAST_REFRESH_MS);
@@ -570,6 +508,7 @@ export function createBrowserSessionManager({
       session.active = false;
       session.ready = false;
       session.cdp?.drain?.(["Browser.close", "Page.stopScreencast", "Page.screencastFrameAck"]);
+      stopScreencast(session);
       session.stoppedAt = session.stoppedAt || now();
       session.stopReason = session.stopReason || reason;
       if (sessions.get(session.projectId) === session) sessions.delete(session.projectId);
@@ -611,70 +550,13 @@ export function createBrowserSessionManager({
     return session.stopping;
   }
 
-  function alive({ pid, startTime }) {
-    const table = listProcesses();
-    if (!table) return false;
-    return table.some(entry => entry.pid === pid && entry.startTime === startTime);
-  }
-
-  // Renderer and zygote processes can outlive the browser process, so the
-  // tree captured before shutdown is killed and checked again.
-  async function killSurvivors(tree) {
-    let survivors = tree.filter(alive);
-    if (!survivors.length) return [];
-    for (const entry of survivors) {
-      try { killProcess(entry.pid, "SIGKILL"); } catch { /* Already gone. */ }
-    }
-    for (let attempt = 0; attempt < 10 && survivors.length; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      survivors = survivors.filter(alive);
-    }
-    return survivors;
-  }
-
-  // Retries deletion of profiles whose Chromium was still alive at stop.
-  async function retryRetainedProfiles() {
-    for (const [profileDir, retained] of [...retainedProfiles]) {
-      if (!retained.exited) {
-        try { retained.child?.kill?.("SIGKILL"); } catch { /* Already gone. */ }
-        continue;
-      }
-      retained.tree = await killSurvivors(retained.tree);
-      if (retained.tree.length) continue;
-      await rm(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
-      retainedProfiles.delete(profileDir);
-    }
-  }
-
-  // A previous server instance may have left Chromium processes and profiles
-  // behind (crash, SIGKILL). They are killed and deleted before any start.
-  // Profiles are named after the server pid that owns them, so a second
-  // server started on the same config dir leaves a live server's browsers alone.
-  const profilePrefix = join(profilesDir, "remote-");
-  const ownedByLiveServer = name => {
-    const owner = Number(/^remote-(\d+)-/.exec(name)?.[1]);
-    return Number.isInteger(owner) && owner > 0 && owner !== process.pid && isProcessAlive(owner);
-  };
-  async function reclaimOrphans() {
-    const table = listProcesses() || [];
-    const orphans = table.filter(entry => String(entry.cmdline || "").split("\0").some(arg => {
-      if (!arg.startsWith("--user-data-dir=" + profilePrefix)) return false;
-      return !ownedByLiveServer(arg.slice("--user-data-dir=".length + profilesDir.length + 1).split("/")[0]);
-    }));
-    const survivors = await killSurvivors(orphans.map(({ pid, startTime }) => ({ pid, startTime })));
-    let names = [];
-    try { names = await readdir(profilesDir); } catch { /* No profiles yet. */ }
-    const busy = new Set(survivors.map(entry => table.find(row => row.pid === entry.pid)?.cmdline || ""));
-    let removed = 0;
-    for (const name of names) {
-      if (!name.startsWith("remote-") || ownedByLiveServer(name)) continue;
-      const dir = join(profilesDir, name);
-      if ([...busy].some(cmdline => cmdline.includes("--user-data-dir=" + dir))) continue;
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
-      removed += 1;
-    }
-    return { killed: orphans.length - survivors.length, survivors: survivors.length, removedProfiles: removed };
-  }
+  const { killSurvivors, retryRetainedProfiles, reclaimOrphans } = createBrowserProcessLifecycle({
+    profilesDir,
+    listProcesses,
+    killProcess,
+    isProcessAlive,
+    retainedProfiles
+  });
   const reclaimed = reclaimOrphans().catch(() => ({ killed: 0, survivors: 0, removedProfiles: 0 }));
 
   function contextFor(project) {
@@ -835,7 +717,7 @@ export function createBrowserSessionManager({
     cdp.on("Page.loadEventFired", (_params, sessionId) => {
       if (!ownSession(sessionId)) return;
       void cdp.send("Runtime.evaluate", { expression: "document.title", returnByValue: true }, { sessionId })
-        .then(result => { session.title = String(result?.result?.value || "").slice(0, 300); })
+        .then(result => { if (session.active) session.title = String(result?.result?.value || "").slice(0, 300); })
         .catch(() => {});
     });
     cdp.onClose(reason => { void stopSession(session, "cdp_" + reason); });
@@ -1014,6 +896,14 @@ export function createBrowserSessionManager({
           host: previewConnectHost,
           port: policy.port,
           allow: () => {
+            // #161: the relay only serves while the approved listener owns the port.
+            if (!createPreviewRelayOwnershipGuard({
+              owner,
+              preview,
+              expectedListener: previewListener,
+              readPreviewListener
+            })()) return false;
+            // #166: the start ticket that authorized this relay must still be current.
             if (!owner.session?.active) return false;
             try {
               assertStartCurrent(startTicket, preview);
@@ -1022,6 +912,7 @@ export function createBrowserSessionManager({
               return false;
             }
           }
+
         });
       } catch (error) {
         await cleanupStartFiles();
@@ -1092,7 +983,7 @@ export function createBrowserSessionManager({
         targetId: null,
         listeners: new Set(),
         viewers: new Set(),
-        screencast: { running: false, latest: null, seq: 0, pendingAcks: [], refreshTimer: null },
+        screencast: { running: false, latest: null, seq: 0, epoch: 0, pendingAcks: [], refreshTimer: null },
         exited: null,
         cleanup: null,
         actionChain: Promise.resolve(),
@@ -1239,9 +1130,11 @@ export function createBrowserSessionManager({
   async function runAction(session, action, guard = () => {}) {
     // Re-checked before every CDP command, so a takeover, stop or preview
     // change between two input events stops the rest of the action.
-    const send = (method, params) => {
+    const send = async (method, params) => {
       guard();
-      return session.cdp.send(method, params, { sessionId: session.cdpSessionId });
+      const result = await session.cdp.send(method, params, { sessionId: session.cdpSessionId });
+      guard();
+      return result;
     };
     const { width, height } = session.viewport;
     switch (action.type) {
@@ -1329,7 +1222,7 @@ export function createBrowserSessionManager({
    * Runs one fixed-schema action. Mutating actions require the caller to hold
    * the current driver generation; reads only require an active session.
    */
-  async function act(sessionId, rawAction, { holder = "user", generation, deviceId, agentId, authorize = null } = {}) {
+  async function act(sessionId, rawAction, { holder = "user", generation, deviceId, agentId, authorize = null, signal = null } = {}) {
     const session = requireSession(sessionId, { deviceId, agentId });
     const action = normalizeBrowserAction(rawAction, limits);
     const mutating = BROWSER_ACT_ACTIONS.includes(action.type);
@@ -1340,6 +1233,7 @@ export function createBrowserSessionManager({
     };
     const guard = () => {
       assertAuthorized();
+      if (signal?.aborted) throw httpError("Browser action cancelled", 409, "action_cancelled");
       if (!session.active) throw httpError("Browser session not found", 404, "session_not_found");
       if (mutating) assertDriver(session, { holder, generation, deviceId });
     };
@@ -1358,10 +1252,15 @@ export function createBrowserSessionManager({
     let result;
     try {
       result = await run;
+    } catch (error) {
+      // A helper may translate a failed CDP lookup into a selector error.
+      // Cancellation and lost driver ownership must take precedence.
+      guard();
+      throw error;
     } finally {
       session.queuedActions -= 1;
     }
-    assertAuthorized();
+    guard();
     if (mutating) session.lastActivityAt = now();
     // Viewers show where an agent clicked or scrolled.
     if (holder === "agent" && Number.isFinite(result?.x) && Number.isFinite(result?.y)) {

@@ -76,8 +76,8 @@ export function installTerminalWebSocketEndpoint(
         return;
       }
       const afterValue = Number(url.searchParams.get("after") || 0);
-      const after = Number.isSafeInteger(afterValue) && afterValue > 0
-        ? Math.min(afterValue, session.seq)
+      const after = Number.isSafeInteger(afterValue) && afterValue > 0 && afterValue <= session.seq
+        ? afterValue
         : 0;
       webSockets.handleUpgrade(req, socket, head, webSocket => {
         terminal.attachSocket(session, webSocket, after);

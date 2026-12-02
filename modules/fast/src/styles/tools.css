@@ -332,8 +332,11 @@
 }
 
 .pocket-git-badge.staged { color: var(--status-success); border-color: var(--status-success-border); }
-.pocket-git-badge.modified { color: var(--status-warning); border-color: var(--status-warning-border); }
-.pocket-git-badge.untracked { color: var(--accent); border-color: var(--border-subtle); }
+.pocket-git-badge.modified,
+.pocket-git-badge.renamed { color: var(--status-warning); border-color: var(--status-warning-border); }
+.pocket-git-badge.untracked,
+.pocket-git-badge.added { color: var(--accent); border-color: var(--border-subtle); }
+.pocket-git-badge.deleted,
 .pocket-git-badge.conflict { color: var(--status-error); border-color: var(--status-error-border); }
 
 .pocket-git-files {

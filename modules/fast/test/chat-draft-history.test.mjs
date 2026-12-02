@@ -2,10 +2,17 @@ import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import test from "node:test";
 import {
+  CHAT_DRAFT_LOGOUT_GENERATION_KEY,
   CHAT_DRAFT_MAX_CHARS,
+  CHAT_DRAFT_PREFIX,
+  CHAT_DRAFT_TTL_MS,
   chatDraftKey,
+  clearChatDrafts,
   createChatDraftBinding,
+  markChatDraftsLoggedOut,
+  pruneChatDrafts,
   readChatDraft,
+  syncChatDraftLogout,
   writeChatDraft
 } from "../src/chat-draft.mjs";
 import { createHistoryRetryNotice, latestAssistantText } from "../src/chat-transcript-actions.mjs";
@@ -14,6 +21,8 @@ function memoryStorage() {
   const map = new Map();
   return {
     map,
+    get length() { return map.size; },
+    key: index => [...map.keys()][index] ?? null,
     getItem: key => (map.has(key) ? map.get(key) : null),
     setItem: (key, value) => void map.set(key, String(value)),
     removeItem: key => void map.delete(key)
@@ -60,6 +69,86 @@ test("blank and oversized drafts are removed, storage failures are contained", (
   assert.equal(writeChatDraft(broken, "codex", "p1", "text"), false);
   assert.equal(readChatDraft(broken, "codex", "p1"), "");
   assert.equal(readChatDraft(null, "codex", "p1"), "");
+});
+
+test("drafts expire after the documented retention period and legacy values migrate once", () => {
+  const storage = memoryStorage();
+  const now = 1_000_000;
+  const key = chatDraftKey("codex", "p1");
+
+  writeChatDraft(storage, "codex", "p1", "time limited", now);
+  assert.notEqual(storage.getItem(key), "time limited");
+  assert.equal(readChatDraft(storage, "codex", "p1", now + CHAT_DRAFT_TTL_MS - 1), "time limited");
+  assert.equal(readChatDraft(storage, "codex", "p1", now + CHAT_DRAFT_TTL_MS), "");
+  assert.equal(storage.getItem(key), null);
+
+  storage.setItem(key, "legacy draft");
+  assert.equal(readChatDraft(storage, "codex", "p1", now), "legacy draft");
+  assert.match(storage.getItem(key), /^\{"v":1/);
+
+  storage.setItem(key, "{malformed envelope");
+  assert.equal(readChatDraft(storage, "codex", "p1", now), "");
+  assert.equal(storage.getItem(key), null);
+});
+
+test("draft pruning and explicit clearing only affect draft keys", () => {
+  const storage = memoryStorage();
+  const now = 1_000_000;
+  writeChatDraft(storage, "codex", "p1", "expired", now);
+  writeChatDraft(storage, "opencode", "p1", "current", now + CHAT_DRAFT_TTL_MS);
+  storage.setItem("unrelated", "keep");
+
+  assert.equal(pruneChatDrafts(storage, now + CHAT_DRAFT_TTL_MS), 1);
+  assert.equal(readChatDraft(storage, "opencode", "p1", now + CHAT_DRAFT_TTL_MS - 1), "current");
+  assert.equal(storage.getItem("unrelated"), "keep");
+
+  assert.equal(clearChatDrafts(storage), 1);
+  assert.equal(storage.getItem("unrelated"), "keep");
+  assert.equal([...storage.map.keys()].some(key => key.startsWith(CHAT_DRAFT_PREFIX)), false);
+});
+
+test("logout generation clears drafts in this tab and synchronizes another tab storage", () => {
+  const firstTab = memoryStorage();
+  const secondTab = memoryStorage();
+  const logoutMarker = memoryStorage();
+  writeChatDraft(firstTab, "codex", "p1", "first secret");
+  writeChatDraft(secondTab, "qwen", "chat", "second secret");
+
+  assert.equal(markChatDraftsLoggedOut(firstTab, logoutMarker, 1_000_000), true);
+  assert.equal(readChatDraft(firstTab, "codex", "p1"), "");
+  assert.ok(Number(logoutMarker.getItem(CHAT_DRAFT_LOGOUT_GENERATION_KEY)) >= 1_000_000);
+
+  assert.equal(syncChatDraftLogout(secondTab, logoutMarker), true);
+  assert.equal(readChatDraft(secondTab, "qwen", "chat"), "");
+  assert.equal(syncChatDraftLogout(secondTab, logoutMarker), false);
+});
+
+test("binding clears a visible composer when another tab broadcasts logout", () => {
+  const storage = memoryStorage();
+  const logoutMarker = memoryStorage();
+  const listeners = new Map();
+  const view = {
+    localStorage: logoutMarker,
+    addEventListener: (type, handler) => listeners.set(type, handler)
+  };
+  const input = {
+    value: "visible draft",
+    ownerDocument: { defaultView: view },
+    addEventListener() {}
+  };
+  writeChatDraft(storage, "codex", "p1", "visible draft");
+  createChatDraftBinding({
+    provider: "codex",
+    input,
+    storage,
+    logoutStorage: logoutMarker,
+    getProjectId: () => "p1"
+  });
+
+  logoutMarker.setItem(CHAT_DRAFT_LOGOUT_GENERATION_KEY, "100");
+  listeners.get("storage")?.({ key: CHAT_DRAFT_LOGOUT_GENERATION_KEY });
+  assert.equal(input.value, "");
+  assert.equal(readChatDraft(storage, "codex", "p1"), "");
 });
 
 test("binding restores after reload and swaps drafts and attachments on project change", () => {
@@ -182,4 +271,19 @@ test("chat surfaces wire drafts, latest-answer copy and history retry without se
   assert.match(opencodeFailure, /if \(unloadedSwitchSessionId === sessionId\) \{\s*transcript\.replaceChildren\(\);/);
   assert.match(codex, /if \(activeThreadId !== thread\.id\) unloadedSwitchThreadId = thread\.id;/);
   assert.match(opencode, /if \(activeSession\?\.id !== session\.id\) unloadedSwitchSessionId = session\.id;/);
+});
+
+test("all logout entry points clear chat drafts and the login page removes residual tab drafts", async () => {
+  const [settings, systemPanel, remoteControl, login] = await Promise.all([
+    readFile(new URL("../src/settings.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/system-panel.ts", import.meta.url), "utf8"),
+    readFile(new URL("../src/remote-control.ts", import.meta.url), "utf8"),
+    readFile(new URL("../public/login.js", import.meta.url), "utf8")
+  ]);
+
+  for (const source of [settings, systemPanel, remoteControl]) {
+    assert.match(source, /markChatDraftsLoggedOut\(window\.sessionStorage, window\.localStorage\)/);
+  }
+  assert.match(login, /devmoter-chat-draft:v1:/);
+  assert.match(login, /sessionStorage\.removeItem\(key\)/);
 });

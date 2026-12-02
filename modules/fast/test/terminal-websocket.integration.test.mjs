@@ -117,6 +117,34 @@ test("WebSocket PTY requires same Origin and a single-use authenticated ticket",
 
     const replay = await openSocket(url, freshTicket, origin);
     assert.equal(await waitForRejectedSocket(replay), 403);
+
+    const resetTicketResponse = response();
+    await terminal.issueSocketTicket(request({ origin, "x-devmoter-terminal-token": created.token }), resetTicketResponse, id);
+    const resetTicket = JSON.parse(resetTicketResponse.body).ticket;
+    const resetSocket = await openSocket(`ws://127.0.0.1:${address.port}/api/terminal/sessions/${id}/socket?after=99`, resetTicket, origin);
+    const resetMessages = [];
+    resetSocket.on("message", data => resetMessages.push(JSON.parse(data.toString("utf8"))));
+    await once(resetSocket, "open");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(resetMessages.map(item => item.seq), [1, 2], "a cursor ahead of the server sequence falls back to full resynchronization");
+    const resetClosed = once(resetSocket, "close");
+    resetSocket.close();
+    await resetClosed;
+    // #116: Reconnecting with a fresh ticket syncs rotated/resized dimensions to PTY and rejects out-of-range sizes
+    const reconnectTicketResponse = response();
+    await terminal.issueSocketTicket(request({ origin, "x-devmoter-terminal-token": created.token }), reconnectTicketResponse, id);
+    const reconnectTicket = JSON.parse(reconnectTicketResponse.body).ticket;
+    const reconnected = await openSocket(url, reconnectTicket, origin);
+    await once(reconnected, "open");
+    reconnected.send(JSON.stringify({ type: "resize", cols: 48, rows: 92 }));
+    await new Promise(resolve => setTimeout(resolve, 20));
+    assert.deepEqual(child.size, { cols: 48, rows: 92 });
+
+    const invalidClosed = once(reconnected, "close");
+    reconnected.send(JSON.stringify({ type: "resize", cols: 0, rows: 24 }));
+    const [closeCode] = await invalidClosed;
+    assert.equal(closeCode, 1008);
+    assert.deepEqual(child.size, { cols: 48, rows: 92 });
   } finally {
     terminal.shutdown();
     endpoint.close();

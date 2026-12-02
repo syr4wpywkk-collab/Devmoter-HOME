@@ -17,6 +17,12 @@ const ACTION_CLASS = new Map([
   ...BROWSER_ACT_ACTIONS.map(type => [type, "browser.act"])
 ]);
 
+const AUDIT_PRESS_KEYS = new Set([
+  "Enter", "Tab", "Backspace", "Delete", "Escape",
+  "ArrowLeft", "ArrowUp", "ArrowRight", "ArrowDown",
+  "Home", "End", "PageUp", "PageDown"
+]);
+
 // Built-in decisions used when no workspace policy rule matches.
 const DEFAULT_DECISIONS = Object.freeze({
   "browser.read": "allow",
@@ -158,11 +164,11 @@ export function createBrowserAgentTokens({ now = Date.now, maxLive = MAX_LIVE_TO
   };
 }
 
-// Paths can carry tokens (/reset/<token>, /s/<signed-id>), so the audit keeps
-// only their shape: segment count and whether a query or fragment was present.
+// Paths can carry secrets. Keep structural information only.
 function safePath(url) {
+  if (typeof url !== "string" || url.length > 2048) return null;
   try {
-    const parsed = new URL(typeof url === "string" ? url : "", "http://preview.invalid");
+    const parsed = new URL(url, "http://preview.invalid");
     return {
       segments: parsed.pathname.split("/").filter(Boolean).length,
       query: parsed.search.length > 1,
@@ -174,20 +180,43 @@ function safePath(url) {
 }
 
 /**
- * The only action fields that reach the audit log. Typed text, selectors,
- * query strings and fragments can carry passwords or tokens and are never
- * recorded; only their shape is.
+ * The only action fields that reach the audit log.
+ * Never record unknown action names, arbitrary keys, typed text,
+ * selectors, URL paths, queries or fragments.
  */
 export function auditActionDetail(action) {
-  if (!action || typeof action !== "object") return {};
-  const type = typeof action.type === "string" ? action.type.slice(0, 40) : "invalid";
+  if (!action || typeof action !== "object" || Array.isArray(action)) return {};
+
+  const type = typeof action.type === "string" && ACTION_CLASS.has(action.type)
+    ? action.type
+    : "invalid";
+
   switch (type) {
-    case "navigate": return { type, target: safePath(action.url) };
-    case "click": return { type, by: action.selector ? "selector" : "point" };
-    case "type": return { type, length: typeof action.text === "string" ? action.text.length : 0 };
-    case "press": return { type, key: typeof action.key === "string" && /^[A-Za-z]{1,20}$/.test(action.key) ? action.key : "other" };
-    case "scroll": return { type };
-    default: return { type };
+    case "navigate":
+      return { type, target: safePath(action.url) };
+    case "click":
+      return {
+        type,
+        by: typeof action.selector === "string" && action.selector
+          ? "selector"
+          : "point"
+      };
+    case "type":
+      return {
+        type,
+        length: typeof action.text === "string" ? action.text.length : 0
+      };
+    case "press":
+      return {
+        type,
+        key: typeof action.key === "string" && AUDIT_PRESS_KEYS.has(action.key)
+          ? action.key
+          : "other"
+      };
+    case "scroll":
+      return { type };
+    default:
+      return { type };
   }
 }
 
@@ -195,23 +224,39 @@ export function auditActionDetail(action) {
 export function createBrowserAudit({ filePath, now = Date.now, onError = () => {} } = {}) {
   let chain = Promise.resolve();
   const ALLOWED = ["actor", "event", "projectId", "sessionId", "deviceId", "tokenId", "runId", "capability", "decision", "ok", "code", "driverGeneration", "reason", "transport"];
+
   function record(entry = {}) {
     const line = { at: now() };
+
     for (const key of ALLOWED) {
       const value = entry[key];
       if (value === undefined || value === null) continue;
-      line[key] = typeof value === "string" ? value.slice(0, 120) : value;
+
+      if (typeof value === "string") {
+        line[key] = value.slice(0, 120);
+      } else if (
+        typeof value === "boolean" ||
+        (typeof value === "number" && Number.isFinite(value))
+      ) {
+        line[key] = value;
+      }
     }
+
     if (entry.action) line.action = auditActionDetail(entry.action);
     if (!filePath) return Promise.resolve();
+
     chain = chain
       .then(async () => {
         await mkdir(join(filePath, ".."), { recursive: true, mode: 0o700 });
         await appendFile(filePath, JSON.stringify(line) + "\n", { mode: 0o600 });
       })
-      .catch(error => onError(error));
+      .catch(error => {
+        try { onError(error); } catch { /* The audit chain must remain usable. */ }
+      });
+
     return chain;
   }
+
   return { record, flush: () => chain };
 }
 
@@ -405,11 +450,33 @@ export async function handleBrowserAgentRequest(req, res, url, { manager, tokens
       sendJson(res, 403, { error: "Browser agent access is host-local only", code: "agent_not_local" });
       return true;
     }
-    const record = tokens.verify(bearerToken(req));
+    const token = bearerToken(req);
+    const record = tokens.verify(token);
     if (!record) {
       sendJson(res, 401, { error: "A valid browser agent token is required", code: "agent_token_invalid" });
       return true;
     }
+
+    // #163: a credential must still refer to the same live grant.
+    // Never retain a successful authorization as a permanent decision.
+    const assertTokenCurrent = () => {
+      if (tokens.verify(token) !== record) {
+        throw httpError("A valid browser agent token is required", 401, "agent_token_invalid");
+      }
+    };
+
+    // The session manager invokes authorize before individual CDP commands,
+    // when a queued action starts, and before returning the action result.
+    // Throwing preserves the policy-specific status and error code.
+    const assertActionAuthorized = type => {
+      assertTokenCurrent();
+      const decision = decideBrowserAction({ record, type, decide });
+      if (decision.decision !== "allow") {
+        throw httpError(decision.reason, 403, decision.code);
+      }
+      return true;
+    };
+
     const base = { projectId: record.projectId, tokenId: record.id, runId: record.runId };
     const deviceId = record.deviceId ?? null;
     const agentId = browserAgentOwner(record);
@@ -449,10 +516,7 @@ export async function handleBrowserAgentRequest(req, res, url, { manager, tokens
     }
     const payload = await readJson(req);
     // The token may have been revoked while the body was arriving.
-    if (!tokens.verify(bearerToken(req))) {
-      sendJson(res, 401, { error: "A valid browser agent token is required", code: "agent_token_invalid" });
-      return true;
-    }
+    assertTokenCurrent();
 
     if (path === BROWSER_AGENT_PATH + "/open") {
       const decision = decideBrowserAction({ record, type: "navigate", decide });
@@ -463,11 +527,18 @@ export async function handleBrowserAgentRequest(req, res, url, { manager, tokens
       let { session } = current();
       if (!session) {
         const started = await manager.start(record.projectId, { viewport: payload.viewport, ...owner, driver: "agent", tokenId: record.id });
-        if (!tokens.verify(bearerToken(req))) {
-          await manager.stop(started.session.id, "agent_revoked").catch(() => {});
-          sendJson(res, 401, { error: "A valid browser agent token is required", code: "agent_token_invalid" });
-          return true;
+
+        // #163: both the grant and policy can change while Chromium starts.
+        // A newly created session must not be returned as authorized.
+        try {
+          assertActionAuthorized("navigate");
+        } catch (error) {
+          const reason = error.code === "agent_token_invalid" ? "agent_revoked" : "policy_changed";
+          await manager.stop(started.session.id, reason, owner).catch(() => {});
+          log({ ...base, event: "open", capability: decision.capability, decision: "deny", ok: false, code: error.code });
+          throw error;
         }
+
         session = started.session;
         record.startedSessionId = session.id;
         record.generation = session.driver.generation;
@@ -519,12 +590,49 @@ export async function handleBrowserAgentRequest(req, res, url, { manager, tokens
       }
       const session = requireOpen();
       try {
-        const result = await manager.act(session.id, action, { holder: "agent", generation: record.generation ?? -1, ...owner, authorize: () => Boolean(tokens.verify(bearerToken(req))) });
-        log({ ...base, event: "action", sessionId: session.id, action, capability: decision.capability, decision: "allow", ok: result.ok !== false, code: result.ok === false ? String(result.error || "") : undefined, driverGeneration: record.generation });
+        // #163: re-evaluate the current policy at every existing guard
+        // checkpoint, not merely when the HTTP request is admitted.
+        const result = await manager.act(session.id, action, { holder: "agent", generation: record.generation ?? -1, ...owner, authorize: () => assertActionAuthorized(action.type) });
+
+        // Defense in depth at the transport boundary. Never serialize
+        // page content obtained under an authorization that has expired
+        // or changed while manager.act was pending.
+        assertActionAuthorized(action.type);
+
+        // Chromium may return page-dependent error text. Do not copy it
+        // into the persistent audit log (#156).
+        const auditCode = result.ok === false
+          ? result.error === "no_history_entry"
+            ? "no_history_entry"
+            : "action_failed"
+          : undefined;
+
+        log({
+          ...base,
+          event: "action",
+          sessionId: session.id,
+          action,
+          capability: decision.capability,
+          decision: "allow",
+          ok: result.ok !== false,
+          code: auditCode,
+          driverGeneration: record.generation
+        });
+
+
         if (Buffer.isBuffer(result.data)) result.data = result.data.toString("base64");
         sendJson(res, 200, result);
       } catch (error) {
-        log({ ...base, event: "action", sessionId: session.id, action, capability: decision.capability, decision: "allow", ok: false, code: error?.code || "action_failed" });
+        const authorizationDenied = [
+          "agent_token_invalid",
+          "action_denied",
+          "capability_denied",
+          "policy_denied",
+          "approval_unavailable",
+          "policy_invalid",
+          "policy_error"
+        ].includes(error?.code);
+        log({ ...base, event: "action", sessionId: session.id, action, capability: decision.capability, decision: authorizationDenied ? "deny" : "allow", ok: false, code: error?.code || "action_failed" });
         throw error;
       }
       return true;
@@ -583,15 +691,28 @@ export function createBrowserAgentLauncher({ tokens, stateDir, baseUrl, cliPath,
     // A Run queued before its device was revoked must not get a token in that device's name.
     if (deviceId && isDeviceActive && !await isDeviceActive(deviceId)) return null;
     const { token, record } = tokens.issue({ projectId, capabilities, runId, deviceId, ttlMs, label: "agent-run" });
-    await mkdir(tokenDir, { recursive: true, mode: 0o700 });
     const file = join(tokenDir, record.id + ".token");
     try {
+      await mkdir(tokenDir, { recursive: true, mode: 0o700 });
+
+      // #163: the Run or device may have been revoked during mkdir.
+      if (!tokens.verify(token)) return null;
+
       await writeFile(file, token + "\n", { mode: 0o600, flag: "wx" });
+
+      // A revoke listener may have run before the file was registered.
+      // Re-check after writing and remove any stale credential file.
+      files.set(record.id, file);
+      if (!tokens.verify(token)) {
+        files.delete(record.id);
+        await rm(file, { force: true });
+        return null;
+      }
     } catch (error) {
       tokens.revoke(record.id);
+      files.delete(record.id);
       throw error;
     }
-    files.set(record.id, file);
     return {
       tokenId: record.id,
       capabilities: record.capabilities,

@@ -582,25 +582,33 @@ pub fn check_from(defense: &std::path::Path, query: &str) -> Response {
     }
 }
 
-/// Reads the API token from `<state>/api-token`, creating it (0600) once.
+/// Reads the API token from `<state>/api-token`, creating it atomically (0600) once.
 pub fn ensure_token(state: &std::path::Path) -> std::io::Result<String> {
+    std::fs::create_dir_all(state)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(state, std::fs::Permissions::from_mode(0o700))?;
+    }
     let path = state.join("api-token");
-    if let Ok(t) = std::fs::read_to_string(&path) {
-        if t.trim().len() >= 32 {
-            return Ok(t.trim().to_string());
+    if let Ok(meta) = std::fs::symlink_metadata(&path) {
+        if !meta.file_type().is_file() {
+            return Err(std::io::Error::other("api-token is not a regular file"));
+        }
+        let stored = std::fs::read_to_string(&path)?;
+        let trimmed = stored.trim();
+        if (32..=128).contains(&trimmed.len()) && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                if meta.permissions().mode() & 0o077 != 0 {
+                    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600))?;
+                }
+            }
+            return Ok(trimmed.to_string());
         }
     }
-    std::fs::create_dir_all(state)?;
     let token = dsa_core::crypto::hex(&dsa_core::crypto::random_bytes::<32>().map_err(|e| std::io::Error::other(e.to_string()))?);
-    let tmp = state.join(format!("api-token.{}.tmp", std::process::id()));
-    {
-        let mut opts = std::fs::OpenOptions::new();
-        opts.write(true).create_new(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut opts, 0o600);
-        let mut f = opts.open(&tmp)?;
-        f.write_all(token.as_bytes())?;
-    }
-    std::fs::rename(tmp, &path)?;
+    dsa_core::defense::write_durable(&path, token.as_bytes(), 0o600)?;
     Ok(token)
 }

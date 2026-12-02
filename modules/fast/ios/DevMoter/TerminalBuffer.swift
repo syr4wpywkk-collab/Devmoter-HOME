@@ -185,9 +185,25 @@ final class TerminalBuffer {
 enum TerminalTheme {
     static let background = UIColor(red: 0.07, green: 0.08, blue: 0.09, alpha: 1)
     static let foreground = UIColor(red: 0.85, green: 0.86, blue: 0.84, alpha: 1)
-    static let fontSize: CGFloat = 13
-    static let regular = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .regular)
-    static let bold = UIFont.monospacedSystemFont(ofSize: fontSize, weight: .bold)
+    static let baseFontSize: CGFloat = 13
+    private static var cachedFonts: (category: UIContentSizeCategory, regular: UIFont, bold: UIFont)?
+
+    static var fontSize: CGFloat { regular.pointSize }
+    static var regular: UIFont { fonts.regular }
+    static var bold: UIFont { fonts.bold }
+
+    private static var fonts: (category: UIContentSizeCategory, regular: UIFont, bold: UIFont) {
+        let category = UIApplication.shared.preferredContentSizeCategory
+        if let cached = cachedFonts, cached.category == category { return cached }
+        let metrics = UIFontMetrics(forTextStyle: .body)
+        let fonts = (
+            category: category,
+            regular: metrics.scaledFont(for: UIFont.monospacedSystemFont(ofSize: baseFontSize, weight: .regular)),
+            bold: metrics.scaledFont(for: UIFont.monospacedSystemFont(ofSize: baseFontSize, weight: .bold))
+        )
+        cachedFonts = fonts
+        return fonts
+    }
 
     static func attributes(_ style: TermStyle) -> [NSAttributedString.Key: Any] {
         var color = style.foreground?.uiColor ?? foreground

@@ -8,6 +8,7 @@ import { createSheetHeader } from "./sheet-header.mjs";
 import {
   createNdjsonReader,
   createQwenChat,
+  isQwenSessionId,
   loadQwenChats,
   mergeStoredQwenChats,
   QWEN_CHATS_KEY,
@@ -39,6 +40,7 @@ type LiveRun = {
   tool: string;
   startedAt: number;
   stopped: boolean;
+  sessionIdAtStart: string | null;
 };
 
 export type QwenChatOptions = {
@@ -310,9 +312,11 @@ export function mountQwenChat(root: HTMLElement, options: QwenChatOptions = {}):
       const seconds = Math.max(0, Math.floor((Date.now() - live.startedAt) / 1000));
       const what = !runningHere
         ? t("qwen.chat.otherChatReplying")
-        : live.tool
-          ? t("qwen.chat.runningTool", { tool: live.tool })
-          : t("qwen.chat.replying");
+        : live.stopped
+          ? t("qwen.chat.stopping")
+          : live.tool
+            ? t("qwen.chat.runningTool", { tool: live.tool })
+            : t("qwen.chat.replying");
       status.textContent = t("qwen.chat.statusWithSeconds", { what, seconds: formatNumber(seconds) });
     } else {
       status.textContent = notice;
@@ -478,11 +482,41 @@ export function mountQwenChat(root: HTMLElement, options: QwenChatOptions = {}):
     if (!run || run.stopped) return;
     run.stopped = true;
     run.controller.abort();
-    // Closing the stream already stops qwen; the explicit cancel also covers
-    // proxies that keep the upstream request open.
-    void fetch("/api/qwen/chat/cancel", { method: "POST", headers: requestHeaders(), body: JSON.stringify({ runId: run.runId }) }).catch(() => {});
-    const partial: QwenChatMessage[] = run.text ? [{ role: "assistant", text: run.text }] : [];
-    finishRun(run, [...partial, { role: "error", text: t("qwen.chat.stoppedMessage"), code: "cancelled" }]);
+    renderStatus();
+    void (async () => {
+      // Closing the stream already stops qwen; the explicit cancel also covers
+      // proxies that keep the upstream request open. The server answers after
+      // the child has finished writing its interrupted-turn record (or after a
+      // bounded wait). Keep this run live until then so a follow-up cannot
+      // resume a half-written session.
+      let payload: { settled?: boolean; sessionId?: unknown } | null = null;
+      try {
+        const cancellation = fetch("/api/qwen/chat/cancel", {
+          method: "POST",
+          headers: requestHeaders(),
+          body: JSON.stringify({ runId: run.runId })
+        }).then(async res => (res.ok ? await res.json().catch(() => null) : null)).catch(() => null);
+        const timeout = new Promise<null>(resolve => window.setTimeout(() => resolve(null), 8_000));
+        payload = await Promise.race([cancellation, timeout]);
+      } catch {
+        payload = null;
+      }
+
+      const chat = chats.find(item => item.id === run.chatId);
+      if (chat) {
+        if (payload?.settled === true && isQwenSessionId(payload.sessionId)) {
+          chat.sessionId = payload.sessionId;
+        } else if (chat.sessionId !== run.sessionIdAtStart) {
+          // A session id observed only on the abandoned stream is speculative
+          // until cancellation settlement confirms it. Do not resume a record
+          // whose final state is unknown; an already established session keeps
+          // its prior id because qwen updates that same record in place.
+          chat.sessionId = run.sessionIdAtStart;
+        }
+      }
+      const partial: QwenChatMessage[] = run.text ? [{ role: "assistant", text: run.text }] : [];
+      finishRun(run, [...partial, { role: "error", text: t("qwen.chat.stoppedMessage"), code: "cancelled" }]);
+    })();
   }
 
   async function submit() {
@@ -522,7 +556,7 @@ export function mountQwenChat(root: HTMLElement, options: QwenChatOptions = {}):
     drafts.sync();
     resizeInput();
 
-    const run: LiveRun = { chatId: chat.id, runId: newId(), controller: new AbortController(), text: "", tool: "", startedAt: Date.now(), stopped: false };
+    const run: LiveRun = { chatId: chat.id, runId: newId(), controller: new AbortController(), text: "", tool: "", startedAt: Date.now(), stopped: false, sessionIdAtStart: chat.sessionId ?? null };
     live = run;
     tick = window.setInterval(renderStatus, 1000);
     render();

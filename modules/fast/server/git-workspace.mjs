@@ -38,15 +38,29 @@ function splitZero(value) {
   return String(value || "").split("\0").filter(Boolean);
 }
 
+function quoteDiffPath(path) {
+  const raw = String(path);
+  const escaped = raw.replace(/["\\\x00-\x1f\x7f]/g, char => {
+    if (char === "\\") return "\\\\";
+    if (char === "\"") return "\\\"";
+    if (char === "\n") return "\\n";
+    if (char === "\r") return "\\r";
+    if (char === "\t") return "\\t";
+    return "\\" + char.charCodeAt(0).toString(8).padStart(3, "0");
+  });
+  return escaped === raw && !/\s/.test(raw) ? raw : `"${escaped}"`;
+}
+
 function safeRelativePath(root, input) {
-  const raw = String(input || "").replaceAll("\\", "/");
+  const inputPath = String(input || "");
+  const raw = process.platform === "win32" ? inputPath.replaceAll("\\", "/") : inputPath;
   if (!raw || raw.includes("\0") || isAbsolute(raw)) throw new Error("Invalid Git path");
   const target = resolve(root, raw);
   const rel = relative(root, target);
   if (!rel || rel.startsWith("..") || isAbsolute(rel)) {
     throw new Error("Git path must stay inside the active project");
   }
-  return rel.split("\\").join("/");
+  return process.platform === "win32" ? rel.split("\\").join("/") : rel;
 }
 
 async function isGitRepository(projectPath) {
@@ -78,11 +92,15 @@ async function nameSet(projectPath, args) {
   return new Set(splitZero(result.stdout));
 }
 
-function statusFor(path, sets) {
+function statusFor(path, sets, details) {
   const labels = [];
+  const detail = details?.get(path);
   if (sets.conflicts.has(path)) labels.push("conflict");
-  if (sets.staged.has(path)) labels.push("staged");
-  if (sets.modified.has(path)) labels.push("modified");
+  if (detail?.kind === "renamed") labels.push("renamed");
+  else if (detail?.kind === "deleted") labels.push("deleted");
+  else if (detail?.kind === "added") labels.push("added");
+  if (sets.staged.has(path) && !labels.includes("renamed") && !labels.includes("deleted") && !labels.includes("added")) labels.push("staged");
+  if (sets.modified.has(path) && !labels.length) labels.push("modified");
   if (sets.untracked.has(path)) labels.push("untracked");
   return labels;
 }
@@ -97,23 +115,87 @@ async function collectSets(projectPath) {
   return { staged, modified, untracked, conflicts };
 }
 
-async function numstatMap(projectPath) {
-  const result = await runGit(projectPath, ["diff", "--relative", "--numstat", "HEAD", "--", "."], { allowFailure: true });
-  const map = new Map();
-  if (!result.ok) return map;
-  for (const line of result.stdout.split("\n")) {
-    if (!line) continue;
-    const first = line.indexOf("\t");
-    const second = first === -1 ? -1 : line.indexOf("\t", first + 1);
-    if (first === -1 || second === -1) continue;
-    const addRaw = line.slice(0, first);
-    const delRaw = line.slice(first + 1, second);
-    const path = line.slice(second + 1);
-    map.set(path, {
+function zeroTokens(output) {
+  const tokens = output.split("\0");
+  if (tokens[tokens.length - 1] === "") tokens.pop();
+  return tokens;
+}
+
+function parseNameStatusZero(output) {
+  const tokens = zeroTokens(output);
+  const entries = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const status = tokens[index];
+    if (!status) continue;
+    const code = status[0];
+    if (code === "R" || code === "C") {
+      const originalPath = tokens[index + 1];
+      const path = tokens[index + 2];
+      index += 2;
+      if (!originalPath || !path) continue;
+      entries.push({ status, path, originalPath });
+    } else {
+      const path = tokens[index + 1];
+      index += 1;
+      if (!path) continue;
+      entries.push({ status, path, originalPath: null });
+    }
+  }
+  return entries;
+}
+
+function parseNumstatZero(output) {
+  const tokens = zeroTokens(output);
+  const entries = [];
+  for (let index = 0; index < tokens.length; index += 1) {
+    const parts = tokens[index].split("\t");
+    if (parts.length < 3) continue;
+    const addRaw = parts.shift();
+    const delRaw = parts.shift();
+    let path = parts.join("\t");
+    let originalPath = null;
+    if (!path) {
+      originalPath = tokens[index + 1] || null;
+      path = tokens[index + 2] || "";
+      index += 2;
+    }
+    if (!path) continue;
+    entries.push({
+      path,
+      originalPath,
       additions: addRaw === "-" ? null : Number(addRaw),
       deletions: delRaw === "-" ? null : Number(delRaw),
       binary: addRaw === "-" || delRaw === "-"
     });
+  }
+  return entries;
+}
+
+async function diffDetailMap(projectPath) {
+  const [names, stats] = await Promise.all([
+    runGit(projectPath, ["diff", "--relative", "--name-status", "-z", "--find-renames", "HEAD", "--", "."], { allowFailure: true }),
+    runGit(projectPath, ["diff", "--relative", "--numstat", "-z", "--find-renames", "HEAD", "--", "."], { allowFailure: true })
+  ]);
+  const map = new Map();
+  if (stats.ok) {
+    for (const stat of parseNumstatZero(stats.stdout)) {
+      map.set(stat.path, stat);
+    }
+  }
+  if (names.ok) {
+    for (const entry of parseNameStatusZero(names.stdout)) {
+      const existing = map.get(entry.path) || {};
+      const kind = entry.status[0] === "R" ? "renamed"
+        : entry.status[0] === "D" ? "deleted"
+          : entry.status[0] === "A" ? "added"
+            : "modified";
+      map.set(entry.path, {
+        ...existing,
+        path: entry.path,
+        originalPath: entry.originalPath || existing.originalPath || null,
+        kind
+      });
+    }
   }
   return map;
 }
@@ -161,22 +243,24 @@ export async function listChangedFiles(projectPath, { limit = DEFAULT_FILE_LIMIT
 
   const boundedLimit = Math.max(1, Math.min(MAX_FILE_LIMIT, Number(limit) || DEFAULT_FILE_LIMIT));
   const boundedOffset = Math.max(0, Number(offset) || 0);
-  const [sets, stats] = await Promise.all([collectSets(root), numstatMap(root)]);
+  const [sets, details] = await Promise.all([collectSets(root), diffDetailMap(root)]);
   const paths = [...new Set([
     ...sets.conflicts,
     ...sets.staged,
     ...sets.modified,
-    ...sets.untracked
+    ...sets.untracked,
+    ...details.keys()
   ])].sort((a, b) => a.localeCompare(b));
 
   const files = paths.slice(boundedOffset, boundedOffset + boundedLimit).map(path => {
-    const stat = stats.get(path) || {};
+    const detail = details.get(path) || {};
     return {
       path,
-      status: statusFor(path, sets),
-      additions: stat.additions ?? null,
-      deletions: stat.deletions ?? null,
-      binary: Boolean(stat.binary)
+      originalPath: detail.originalPath || null,
+      status: statusFor(path, sets, details),
+      additions: detail.additions ?? null,
+      deletions: detail.deletions ?? null,
+      binary: Boolean(detail.binary)
     };
   });
 
@@ -212,6 +296,9 @@ function boundDiff(text) {
 async function untrackedDiff(projectPath, path) {
   const root = await realpath(projectPath);
   const full = resolve(root, path);
+  const oldPath = quoteDiffPath("a/" + path);
+  const newPath = quoteDiffPath("b/" + path);
+  const diffHeader = "diff --git " + oldPath + " " + newPath;
   let content;
   try {
     const lexical = relative(root, full);
@@ -226,34 +313,37 @@ async function untrackedDiff(projectPath, path) {
     }
     const read = await withOpenFile(actual, { noFollow: true }, async (handle, info) => {
       if (!info.isFile() || info.size > MAX_DIFF_BYTES) return null;
-      return readHandle(handle, MAX_DIFF_BYTES, "utf8");
+      return readHandle(handle, MAX_DIFF_BYTES);
     });
     if (read === null) {
-      return "diff --git a/" + path + " b/" + path + "\nnew file mode 100644\nUntracked file is too large or not a regular file\n";
+      return { text: diffHeader + "\nnew file mode 100644\nUntracked file is too large or not a regular file\n", binary: false };
     }
     content = read;
   } catch {
-    return "diff --git a/" + path + " b/" + path + "\nnew file mode 100644\nBinary or unreadable untracked file\n";
+    return { text: diffHeader + "\nnew file mode 100644\nBinary or unreadable untracked file\n", binary: false };
   }
-  if (content.includes("\0")) {
-    return "diff --git a/" + path + " b/" + path + "\nnew file mode 100644\nBinary file\n";
+  if (content.subarray(0, Math.min(content.length, 8000)).includes(0)) {
+    return { text: diffHeader + "\nnew file mode 100644\nBinary file\n", binary: true };
   }
 
-  const normalized = content.replace(/\r\n/g, "\n");
+  const normalized = content.toString("utf8").replace(/\r\n/g, "\n");
   const lines = normalized.split("\n");
   const endsWithNewline = normalized.endsWith("\n");
   if (endsWithNewline || normalized.length === 0) lines.pop();
   const header = [
-    "diff --git a/" + path + " b/" + path,
+    diffHeader,
     "new file mode 100644",
     "--- /dev/null",
-    "+++ b/" + path
+    "+++ " + newPath
   ];
-  if (!lines.length) return header.join("\n") + "\n";
+  if (!lines.length) return { text: header.join("\n") + "\n", binary: false };
   const body = lines.map(line => "+" + line).join("\n");
   const missingNewlineNotice = endsWithNewline ? "" : "\\ No newline at end of file\n";
-  return [...header, "@@ -0,0 +1," + lines.length + " @@", body].join("\n") +
-    "\n" + missingNewlineNotice;
+  return {
+    text: [...header, "@@ -0,0 +1," + lines.length + " @@", body].join("\n") +
+      "\n" + missingNewlineNotice,
+    binary: false
+  };
 }
 
 export async function getFileDiff(projectPath, inputPath, { scope = "all" } = {}) {
@@ -263,16 +353,26 @@ export async function getFileDiff(projectPath, inputPath, { scope = "all" } = {}
   }
 
   const path = safeRelativePath(root, inputPath);
-  const sets = await collectSets(root);
+  const [sets, details] = await Promise.all([collectSets(root), diffDetailMap(root)]);
+  const detail = details.get(path);
   let text = "";
+  let binary = Boolean(detail?.binary);
 
   if (sets.untracked.has(path)) {
-    text = await untrackedDiff(root, path);
+    const untracked = await untrackedDiff(root, path);
+    text = untracked.text;
+    binary = untracked.binary;
   } else {
-    const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--relative", "--unified=3"];
+    const args = ["diff", "--no-ext-diff", "--no-textconv", "--no-color", "--relative", "--unified=3", "--find-renames"];
     if (scope === "staged") args.push("--cached");
     else args.push("HEAD");
-    args.push("--", path);
+    // Rename detection needs both sides in scope: with only the new path
+    // git cannot see the deleted original and renders a plain new-file diff.
+    if (detail?.originalPath && detail.originalPath !== path) {
+      args.push("--", ":(literal)" + detail.originalPath, ":(literal)" + path);
+    } else {
+      args.push("--", ":(literal)" + path);
+    }
     const result = await runGit(root, args, { maxBuffer: 8 * 1024 * 1024 });
     text = result.stdout || "";
   }
@@ -281,9 +381,11 @@ export async function getFileDiff(projectPath, inputPath, { scope = "all" } = {}
   return {
     isGit: true,
     path,
+    originalPath: detail?.originalPath || null,
     scope: scope === "staged" ? "staged" : "all",
     diff: bounded.diff,
     truncated: bounded.truncated,
-    status: statusFor(path, sets)
+    binary,
+    status: statusFor(path, sets, details)
   };
 }

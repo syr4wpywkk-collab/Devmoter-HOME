@@ -270,6 +270,16 @@ describe('units', () => {
     expect(registry).not.toContain('SLOW');
     expect(statSync(join(dir, 'runs.json')).mode & 0o777).toBe(0o600);
   });
+
+  it('starts cleanly when the local run registry is torn or unreadable', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dm-agent-registry-corrupt-'));
+    writeFileSync(join(dir, 'runs.json'), '{"version":1,"runs":[{"runId":"truncated"');
+    const audit = new AuditLog(null);
+    const runs = new RunSupervisor(new MockEngine(), new UnconfiguredSecurityAgent(), audit, async () => {}, dir);
+    expect(runs.all()).toEqual([]);
+    expect(audit.recent.some((entry) => entry.kind === 'run.registry_error')).toBe(true);
+  });
+
   it('fails closed when the Security Agent is unreachable', async () => {
     const sa = new HttpSecurityAgent('http://127.0.0.1:1', 'service-token', fetch, 300);
     expect((await sa.authorize({ action: 'tool.execute', tool: 'terminal', mode: 'agent', sessionId: null, risk: 'critical' })).allow).toBe(false);

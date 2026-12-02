@@ -33,6 +33,21 @@ export function readinessTone(status: ReadinessReportStatus | null | undefined):
   return "muted";
 }
 
+export type SimplifiedReadinessKind = "normal" | "unconfigured" | "failed" | "optional";
+
+export function simplifyReadinessStatus(status: ReadinessReportStatus | null | undefined): SimplifiedReadinessKind {
+  if (status === "ready") return "normal";
+  if (status === "not-ready") return "failed";
+  return "unconfigured";
+}
+
+export function simplifyReadinessCheck(status: "pass" | "fail" | "skipped", required: boolean): SimplifiedReadinessKind {
+  if (status === "pass") return "normal";
+  if (!required && status === "skipped") return "optional";
+  if (status === "fail") return "failed";
+  return "unconfigured";
+}
+
 export function dependencyTone(row: DependencyRow): StatusTone {
   if (row.availability === "satisfied") return "success";
   if (row.availability === "unknown") return "muted";

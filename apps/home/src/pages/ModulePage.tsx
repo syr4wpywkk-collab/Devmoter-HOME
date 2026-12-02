@@ -6,20 +6,21 @@ import type { MessageKey } from "../i18n/messages.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
 import { FastWorkspace } from "../features/integration/FastWorkspace.tsx";
 import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
-import { StartGuide } from "../features/launcher/StartGuide.tsx";
-import { localModuleLink } from "../hooks/route.ts";
+import { localModuleLink, nativeFastLink } from "../hooks/route.ts";
 import type { Connection } from "../hooks/useOverview.ts";
 
 export function ModulePage({ module, report, modules, reports, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; modules: readonly ModuleDefinition[]; reports: readonly ModuleStatusReport[] | undefined; connection: Connection }) {
-  const { t, text, formatTime } = useI18n();
+  const { t, text, formatTime, locale } = useI18n();
+  const isFast = module.id === "fast";
   const localUrl = localModuleLink(report?.openUrl, location.hostname);
+  const nativeUrl = isFast ? nativeFastLink(report, location.hostname) : null;
   return (
     <section className="dm-section" aria-labelledby="module-title">
       <div className="dm-page-head">
         <span className="dm-module-card__icon"><Icon name={module.icon} size={26} /></span>
         <div>
           <h1 id="module-title">{module.name}</h1>
-          <p className="dm-muted">{text(module.description)}</p>
+          {!isFast ? <p className="dm-muted">{text(module.description)}</p> : null}
         </div>
       </div>
       <div className="dm-card">
@@ -31,16 +32,22 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           </dd>
           <dt>{t("launcher.version")}</dt>
           <dd>{report?.version ?? t("launcher.versionUnknown")}</dd>
-          <dt>{t("module.kind")}</dt>
-          <dd>{t(`kind.${module.kind}` as MessageKey)}</dd>
+          {!isFast ? (
+            <>
+              <dt>{t("module.kind")}</dt>
+              <dd>{t(`kind.${module.kind}` as MessageKey)}</dd>
+            </>
+          ) : null}
           <dt>{t("module.directory")}</dt>
           <dd><code>{module.directory}</code></dd>
-          {report ? (<><dt>{t("module.checkedAt")}</dt><dd>{formatTime(report.checkedAt)}</dd></>) : null}
+          {!isFast && report ? (<><dt>{t("module.checkedAt")}</dt><dd>{formatTime(report.checkedAt)}</dd></>) : null}
         </dl>
         {module.id === "devagent" && report?.state === "running" ? (
           <p><a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a></p>
         ) : null}
-        {report?.state === "running" && localUrl ? (
+        {nativeUrl ? (
+          <a className="dm-button dm-button--primary" href={nativeUrl} target="_blank" rel="noopener noreferrer">{locale === "ja" ? "FAST 完全版を開く" : "Open full FAST"} <Icon name="external" size={16} /></a>
+        ) : report?.state === "running" && localUrl ? (
           <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
             {t("launcher.openLocal")} <Icon name="external" size={16} />
           </a>
@@ -50,7 +57,6 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
       </div>
       {module.id === "fast" ? <><p><a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a></p><FastWorkspace /></> : null}
       <ModuleIntegrationPanel module={module} report={report} modules={modules} reports={reports} connection={connection} />
-      <StartGuide module={module} />
     </section>
   );
 }

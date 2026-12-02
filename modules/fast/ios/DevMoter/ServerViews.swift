@@ -379,6 +379,8 @@ struct ChatView: View {
                     .glassSurface(cornerRadius: 20)
                 Button { Task { await send() } } label: {
                     Image(systemName: "arrow.up.circle.fill").font(.title2)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Circle())
                 }
                 .contextMenu {
                     Button("スクリーンショットから文字", systemImage: "text.viewfinder") { scanning = true }

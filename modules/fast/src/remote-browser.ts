@@ -1,6 +1,7 @@
 import { fastAppPath, fastWebSocketUrl } from "./home-mount-paths.mjs";
 import "./remote-browser.css";
 import { t } from "./i18n";
+import { reconnectDelay } from "./reconnect-policy.mjs";
 
 // Remote browser tab: shows the host Chromium session over the ticketed
 // devmoter-browser.v1 WebSocket and sends fixed-schema actions back. CDP never
@@ -192,8 +193,8 @@ function createRemoteBrowser() {
   let session: BrowserSession | null = null;
   let socket: WebSocket | null = null;
   let socketGeneration = 0;
+  let refreshSequence = 0;
   let reconnectTimer: number | null = null;
-  let reconnectDelay = RECONNECT_MIN_MS;
   let reconnectAttempts = 0;
   let keepStatusOnOpen = false;
   let nextActionId = 1;
@@ -227,8 +228,21 @@ function createRemoteBrowser() {
     if (!canDrive()) ime.blur();
   }
 
+  function clearCanvas() {
+    canvas.width = canvas.width;
+    drawing = Promise.resolve();
+  }
+
+  function acceptSession(next: BrowserSession) {
+    if (session?.id === next.id && next.driver.generation < session.driver.generation) {
+      next = { ...next, driver: session.driver };
+    }
+    session = next;
+  }
+
   function showEmpty(text: string, canStart: boolean, canRetry = false) {
     session = null;
+    clearCanvas();
     emptyText.textContent = text;
     startButton.hidden = !canStart;
     retryButton.hidden = !canRetry;
@@ -237,15 +251,18 @@ function createRemoteBrowser() {
 
   async function refresh({ reconnecting = false } = {}) {
     const id = projectId();
+    const epoch = socketGeneration;
+    const sequence = ++refreshSequence;
+    const current = () => isOpen && projectId() === id && socketGeneration === epoch && refreshSequence === sequence;
     if (!id) {
       showEmpty(t("remoteBrowser.selectProject"), false);
       return;
     }
     try {
       const data = await requestJson<BrowserStatus>("/api/browser?projectId=" + encodeURIComponent(id));
-      if (!isOpen) return;
+      if (!current()) return;
       if (data.session?.active) {
-        session = data.session;
+        acceptSession(data.session);
         render();
         connect();
       } else if (data.otherDeviceSession) {
@@ -256,7 +273,7 @@ function createRemoteBrowser() {
         showEmpty(t("remoteBrowser.idle"), true);
       }
     } catch (error) {
-      if (!isOpen) return;
+      if (!current()) return;
       // A refresh that fails mid-reconnect (network switch, host restart) keeps
       // retrying with backoff; after the last attempt the user retries by hand.
       if (reconnecting && reconnectAttempts < RECONNECT_MAX_ATTEMPTS) {
@@ -322,8 +339,11 @@ function createRemoteBrowser() {
 
   // Acquiring as the user is an immediate takeover; releasing lets an agent drive.
   async function setDriver(op: "acquire" | "release") {
-    if (!session) return;
+    if (!session || !isOpen) return;
     const id = session.id;
+    const epoch = socketGeneration;
+    const requestedGeneration = session.driver.generation;
+    const current = () => isOpen && socketGeneration === epoch && session?.id === id;
     try {
       const data = await requestJson<{ driver: Driver }>(
         "/api/browser/sessions/" + encodeURIComponent(id) + "/driver",
@@ -331,12 +351,12 @@ function createRemoteBrowser() {
       );
       // A takeover pushed over the socket while this request was in flight has
       // a newer generation; the older HTTP answer must not overwrite it.
-      if (session?.id !== id || Number(data.driver?.generation) < session.driver.generation) return;
+      if (!current() || !session || !Number.isSafeInteger(data.driver?.generation) || data.driver.generation < session.driver.generation) return;
       session.driver = data.driver;
       setStatus("");
       render();
     } catch (error) {
-      setStatus(errorText(error));
+      if (current() && session?.driver.generation === requestedGeneration) setStatus(errorText(error));
     }
   }
 
@@ -347,6 +367,7 @@ function createRemoteBrowser() {
     const current = socket;
     socket = null;
     resetActions();
+    clearCanvas();
     if (current && current.readyState < WebSocket.CLOSING) current.close(1000, "client_detached");
   }
 
@@ -360,8 +381,7 @@ function createRemoteBrowser() {
       return;
     }
     setStatus(t("remoteBrowser.reconnecting"));
-    const delay = reconnectDelay;
-    reconnectDelay = Math.min(RECONNECT_MAX_MS, reconnectDelay * 2);
+    const delay = reconnectDelay(reconnectAttempts, { baseMs: RECONNECT_MIN_MS, maxMs: RECONNECT_MAX_MS });
     reconnectAttempts += 1;
     reconnectTimer = window.setTimeout(() => {
       reconnectTimer = null;
@@ -401,7 +421,6 @@ function createRemoteBrowser() {
       let ended = false;
       ws.onopen = () => {
         if (ws !== socket) return;
-        reconnectDelay = RECONNECT_MIN_MS;
         reconnectAttempts = 0;
         if (keepStatusOnOpen) keepStatusOnOpen = false;
         else setStatus("");
@@ -423,6 +442,7 @@ function createRemoteBrowser() {
         if (ws !== socket) return;
         socket = null;
         resetActions();
+        clearCanvas();
         if (ended || FINAL_CLOSE_CODES.has(event.code)) {
           if (!ended) showEmpty(t("remoteBrowser.ended"), true);
           return;
@@ -435,7 +455,10 @@ function createRemoteBrowser() {
   function handleEvent(message: Record<string, unknown>) {
     switch (message.t) {
       case "hello":
-        if (message.session && typeof message.session === "object") session = message.session as BrowserSession;
+        if (message.session && typeof message.session === "object") {
+          const next = message.session as BrowserSession;
+          if (session?.id === next.id) acceptSession(next);
+        }
         render();
         break;
       case "meta":
@@ -443,8 +466,8 @@ function createRemoteBrowser() {
         render();
         break;
       case "driver": {
-        const generation = Number(message.generation) || 0;
-        if (!session || generation < session.driver.generation) break;
+        const generation = Number(message.generation);
+        if (!session || !Number.isSafeInteger(generation) || generation < session.driver.generation) break;
         session.driver = { holder: (message.holder as Driver["holder"]) ?? null, generation };
         if (session.driver.holder === "agent") setStatus(t("remoteBrowser.agentTookOver"));
         render();
@@ -470,19 +493,25 @@ function createRemoteBrowser() {
   }
 
   function drawFrame(ws: WebSocket, frame: BrowserFrame) {
+    const current = () => isOpen && Boolean(session?.active) && ws === socket && ws.readyState === WebSocket.OPEN;
     drawing = drawing.then(async () => {
+      if (!current()) return;
       try {
         const bitmap = await createImageBitmap(new Blob([frame.jpeg as BlobPart], { type: "image/jpeg" }));
-        if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
-          canvas.width = bitmap.width;
-          canvas.height = bitmap.height;
+        try {
+          if (!current()) return;
+          if (canvas.width !== bitmap.width || canvas.height !== bitmap.height) {
+            canvas.width = bitmap.width;
+            canvas.height = bitmap.height;
+          }
+          canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
+        } finally {
+          bitmap.close?.();
         }
-        canvas.getContext("2d")?.drawImage(bitmap, 0, 0);
-        bitmap.close?.();
       } catch {
         // A frame that cannot be decoded is skipped; the next one replaces it.
       }
-      if (ws === socket && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ t: "ack", seq: frame.seq }));
+      if (current()) ws.send(JSON.stringify({ t: "ack", seq: frame.seq }));
     });
   }
 
@@ -653,7 +682,6 @@ function createRemoteBrowser() {
   }
   startButton.addEventListener("click", () => void start());
   retryButton.addEventListener("click", () => {
-    reconnectDelay = RECONNECT_MIN_MS;
     reconnectAttempts = 0;
     void refresh();
   });
@@ -673,7 +701,6 @@ function createRemoteBrowser() {
     if (isOpen) return;
     isOpen = true;
     panel.hidden = false;
-    reconnectDelay = RECONNECT_MIN_MS;
     reconnectAttempts = 0;
     setStatus("");
     window.dispatchEvent(new window.CustomEvent("devmoter:workspace-panel-changed", { detail: { tab: "browser", open: true } }));

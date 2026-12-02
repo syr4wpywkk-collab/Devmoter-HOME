@@ -29,7 +29,8 @@ export type NavSection =
   | "security"
   | "projects"
   | "activity"
-  | "settings";
+  | "settings"
+  | "help";
 
 export type ModuleId = string;
 
@@ -41,6 +42,8 @@ export interface ModuleStatusReport {
   version: string | null;
   /** Loopback URL the user can open; only set while the module is running. */
   openUrl: string | null;
+  /** Explicit operator-configured HTTPS FAST native workspace; never a health probe target. */
+  nativeWorkspaceUrl?: string;
   checkedAt: string;
 }
 

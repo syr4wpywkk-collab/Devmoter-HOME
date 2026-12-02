@@ -44,6 +44,25 @@ check_target() {
   fi
 }
 
+install_owned_atomic() {
+  local target="$1" tmp rc
+  tmp="$(mktemp "${target%/*}/.devmoter-install.XXXXXX")" || return 1
+  cp "$staged" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$target"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then rm -f "$tmp"; fi
+  return "$rc"
+}
+
+install_root_atomic() {
+  local target="$1" tmp rc
+  tmp="$(sudo mktemp "${target%/*}/.devmoter-install.XXXXXX")" || return 1
+  [[ "$tmp" =~ ^/usr/local/bin/\.devmoter-install\.[A-Za-z0-9]+$ ]] || return 1
+  sudo cp "$staged" "$tmp" && sudo chmod 755 "$tmp" && sudo mv -f "$tmp" "$target"
+  rc=$?
+  if [ "$rc" -ne 0 ]; then sudo rm -f "$tmp" 2>/dev/null || true; fi
+  return "$rc"
+}
+
 installed=""
 install_system() {
   local use_sudo="$1"
@@ -52,9 +71,9 @@ install_system() {
   installed="$target"
   if cmp -s "$staged" "$target"; then echo "unchanged: $target"; return 0; fi
   if [ -w /usr/local/bin ]; then
-    install -m 755 "$staged" "$target"
+    install_owned_atomic "$target"
   elif [ "$use_sudo" = 1 ] && command -v sudo >/dev/null 2>&1; then
-    sudo install -m 755 "$staged" "$target"
+    install_root_atomic "$target"
   else
     installed=""
     return 1
@@ -68,7 +87,7 @@ install_user() {
   check_target "$target" || return 1
   mkdir -p "$dir"
   if cmp -s "$staged" "$target"; then echo "unchanged: $target"; else
-    install -m 755 "$staged" "$target"
+    install_owned_atomic "$target"
     echo "installed: $target"
   fi
   installed="$target"

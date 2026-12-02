@@ -2,6 +2,8 @@ import { fastAppPath } from "./home-mount-paths.mjs";
 import "./office.css";
 import { apiModelLabel } from "./api-model-label.mjs";
 import { formatDateTime, localeTag, t, translateServerMessage } from "./i18n";
+import { getFormatAiDefault, isFormatMismatch } from "./office-format-switch.mjs";
+import "./office-ai-conversation.css";
 import { createOfficeEditor, type EditorBlockData, type SaveInput } from "./office-editor";
 
 type SheetCell = {
@@ -198,7 +200,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     <p class="office-error" data-error role="alert" hidden></p>
     <div class="office-layout">
       <aside class="office-side" aria-label="${esc(t("office.sideAria"))}">
-        <section class="office-section"><div class="office-section-head"><h2>${esc(t("office.tab.list"))}</h2><button type="button" data-create-ai>${esc(t("office.createWithAi"))}</button><button type="button" data-upload-open>${esc(t("office.openFile"))}</button><input data-upload type="file" accept=".docx,.pptx,.xlsx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" hidden></div><select class="office-format-filter" data-format-filter aria-label="${esc(t("office.formatFilterAria"))}"><option value="">${esc(t("office.format.all"))}</option><option value="docx">${esc(t("office.format.docx"))}</option><option value="pptx">${esc(t("office.format.pptx"))}</option><option value="pdf">${esc(t("office.format.pdf"))}</option><option value="excel">${esc(t("office.format.excel"))}</option></select><ul class="office-library" data-library></ul></section>
+        <section class="office-section"><div class="office-section-head"><h2>${esc(t("office.tab.list"))}</h2><button type="button" data-create-ai disabled>${esc(t("office.createWithAi"))}</button><button type="button" data-upload-open>${esc(t("office.openFile"))}</button><input data-upload type="file" accept=".docx,.pptx,.xlsx,.pdf,application/vnd.openxmlformats-officedocument.wordprocessingml.document,application/vnd.openxmlformats-officedocument.presentationml.presentation,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/pdf" hidden></div><select class="office-format-filter" data-format-filter aria-label="${esc(t("office.formatFilterAria"))}"><option value="">${esc(t("office.format.all"))}</option><option value="docx">${esc(t("office.format.docx"))}</option><option value="pptx">${esc(t("office.format.pptx"))}</option><option value="pdf">${esc(t("office.format.pdf"))}</option><option value="excel">${esc(t("office.format.excel"))}</option></select><ul class="office-library" data-library></ul></section>
         <details class="office-section office-history" data-history-section hidden><summary>${esc(t("office.historySummary"))}</summary><ul data-history></ul></details>
       </aside>
       <main class="office-main" aria-label="${esc(t("office.tab.editor"))}">
@@ -212,7 +214,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
         <h2>${esc(t("office.tab.ai"))}</h2>
         <div class="office-ai-empty" data-ai-empty hidden><p>${esc(t("office.aiRequiresDoc"))}</p></div>
         <div class="office-ai-setup" data-ai-unconfigured hidden><p>${esc(t("office.aiUnconfigured"))}</p><button type="button" data-configure>${esc(t("office.aiOpenSettings"))}</button></div>
-        <form data-ai-form hidden><label>${esc(t("office.aiModeLabel"))}<select data-ai-mode><option value="edit">${esc(t("office.aiMode.edit"))}</option><option value="shape">${esc(t("office.aiMode.shape"))}</option><option value="ask">${esc(t("office.aiMode.ask"))}</option><option value="generate">${esc(t("office.aiMode.generate"))}</option></select></label><label>${esc(t("office.aiGoalLabel"))}<textarea data-goal rows="3" placeholder="${esc(t("office.aiGoalPlaceholder"))}"></textarea></label><label data-ai-format-label hidden>${esc(t("office.aiFormatLabel"))}<select data-ai-format><option value="docx">DOCX</option><option value="pptx">PPTX</option><option value="pdf">PDF</option><option value="excel">XLSX</option></select></label><div class="office-ai-selectors" role="group" aria-label="${esc(t("office.aiSelectorGroupAria"))}"><label>${esc(t("office.aiProviderLabel"))}<select data-provider></select></label><label>${esc(t("office.aiModelLabel"))}<select data-model></select></label></div><details data-project-details hidden><summary>${esc(t("office.aiProjectLabel"))}</summary><label>${esc(t("office.aiProjectLabel"))}<select data-project></select></label></details><p class="office-quiet" data-provider-notice></p><p class="office-quiet office-ai-single-hint" data-ai-single-hint hidden>${esc(t("office.aiSingleOptionHint"))}</p><label class="office-consent"><input type="checkbox" data-share>${esc(t("office.aiConsent"))}</label><div class="office-ai-actions"><button data-ai-send>${esc(t("office.aiGenerate"))}</button><button type="button" data-stop hidden>${esc(t("common.stop"))}</button></div></form>
+        <form data-ai-form hidden><label>${esc(t("office.aiModeLabel"))}<select data-ai-mode><option value="edit">${esc(t("office.aiMode.edit"))}</option><option value="shape">${esc(t("office.aiMode.shape"))}</option><option value="ask">${esc(t("office.aiMode.ask"))}</option><option value="generate">${esc(t("office.aiMode.generate"))}</option></select></label><label>${esc(t("office.aiGoalLabel"))}<textarea data-goal rows="3" placeholder="${esc(t("office.aiGoalPlaceholder"))}"></textarea></label><label data-ai-format-label hidden>${esc(t("office.aiFormatLabel"))}<select data-ai-format><option value="docx">DOCX</option><option value="pptx">PPTX</option><option value="pdf">PDF</option><option value="excel">XLSX</option></select></label><div class="office-ai-selectors" role="group" aria-label="${esc(t("office.aiSelectorGroupAria"))}"><label>${esc(t("office.aiProviderLabel"))}<select data-provider></select></label><label>${esc(t("office.aiModelLabel"))}<select data-model></select></label></div><details data-project-details hidden><summary>${esc(t("office.aiProjectLabel"))}</summary><select data-project aria-label="${esc(t("office.aiProjectLabel"))}"></select></details><p class="office-quiet" data-provider-notice></p><p class="office-quiet office-ai-single-hint" data-ai-single-hint hidden>${esc(t("office.aiSingleOptionHint"))}</p><label class="office-consent"><input type="checkbox" data-share>${esc(t("office.aiConsent"))}</label><div class="office-ai-actions"><button data-ai-send>${esc(t("office.aiGenerate"))}</button><button type="button" data-stop hidden>${esc(t("common.stop"))}</button></div></form>
         <p class="office-quiet" data-ai-status role="status" aria-live="polite"></p><div data-proposal></div>
       </aside>
     </div>`;
@@ -945,6 +947,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     get<HTMLButtonElement>("[data-upload-open]").disabled = busy;
     get<HTMLButtonElement>("[data-empty-new]").disabled = busy;
     get<HTMLButtonElement>("[data-empty-open]").disabled = busy;
+    get<HTMLButtonElement>("[data-create-ai]").disabled = busy || !aiLoaded || !aiReady();
     get<HTMLButtonElement>("[data-download]").disabled = busy || !doc;
     get<HTMLButtonElement>("[data-ai-send]").disabled =
       busy || (!doc && aiMode.value !== "generate") || !aiReady() || !selectedProvider() || !model.value || ["planning", "stop_requested"].includes(run?.status || "");
@@ -1536,18 +1539,69 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
   });
 
   // ------------------------------------------------------------- shell ---
-  const createNewDocument = () =>
+  const createNewDocument = (format: OfficeFormat) =>
     void task(async () => {
       if (!(await settle())) return;
-      showDoc(await api<Doc>("/api/office/documents", "POST", { blank: true, name: t("office.untitledDocx") }));
+      const extension = format === "excel" ? "xlsx" : format;
+      const name = `${t("office.untitledDocx").replace(/\.docx$/i, "")}.${extension}`;
+      showDoc(await api<Doc>("/api/office/documents", "POST", { blank: true, name }));
+      if (formatFilter && formatFilter !== format) {
+        formatFilter = "";
+        get<HTMLSelectElement>("[data-format-filter]").value = "";
+      }
       setPane("editor");
       await library();
-      editor.focus();
+      if (format === "docx") editor.focus();
     });
+  const newPicker = document.createElement("dialog");
+  newPicker.id = "office-new-format";
+  newPicker.dataset.newFormatPicker = "";
+  newPicker.setAttribute("aria-label", t("office.aiFormatLabel"));
+  const pickerForm = document.createElement("form");
+  const formatLabel = node("label", t("office.aiFormatLabel"));
+  const formatSelect = document.createElement("select");
+  formatSelect.dataset.blankFormat = "";
+  for (const format of ["docx", "pptx", "pdf", "excel"] as const) {
+    const option = document.createElement("option");
+    option.value = format;
+    option.textContent = t(`office.format.${format}`);
+    formatSelect.append(option);
+  }
+  formatLabel.append(formatSelect);
+  const create = node("button", t("office.createNew"), "office-primary") as HTMLButtonElement;
+  create.type = "submit";
+  create.dataset.blankCreate = "";
+  const cancel = button(t("common.cancel"), () => newPicker.close());
+  cancel.dataset.blankCancel = "";
+  pickerForm.append(formatLabel, create, cancel);
+  pickerForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const format = formatSelect.value as OfficeFormat;
+    if (busy || !(["docx", "pptx", "pdf", "excel"] as const).includes(format)) return;
+    newPicker.close();
+    createNewDocument(format);
+  });
+  newPicker.append(pickerForm);
+  root.append(newPicker);
+  const openNewPicker = () => {
+    if (busy || newPicker.open) return;
+    formatSelect.value = "docx";
+    newPicker.showModal();
+  };
   const openDocxPicker = () => get<HTMLInputElement>("[data-upload]").click();
   get<HTMLSelectElement>("[data-format-filter]").addEventListener("change", (e) => {
-    formatFilter = (e.target as HTMLSelectElement).value as OfficeFormat | "";
-    void library();
+    const nextFilter = (e.target as HTMLSelectElement).value as OfficeFormat | "";
+    formatFilter = nextFilter;
+    if (nextFilter) {
+      get<HTMLSelectElement>("[data-ai-format]").value = getFormatAiDefault(nextFilter);
+    }
+    void task(async () => {
+      if (doc && isFormatMismatch(nextFilter, doc.format || "docx")) {
+        if (!(await settle())) return;
+        closeDocument();
+      }
+      await library();
+    });
   });
   for (const tab of root.querySelectorAll<HTMLElement>("[data-pane-tab]"))
     tab.addEventListener("click", () => setPane(tab.dataset.paneTab as Pane));
@@ -1556,14 +1610,19 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
   // "Create with AI" is the library's generation entry: jump to the AI pane
   // in generate mode — no document needed, consent still required.
   get("[data-create-ai]").addEventListener("click", () => {
+    if (busy || !aiLoaded || !aiReady()) return;
     aiMode.value = "generate";
     setPane("ai");
     renderAiSetup();
     controls();
     get<HTMLTextAreaElement>("[data-goal]").focus();
   });
-  get("[data-new]").addEventListener("click", createNewDocument);
-  get("[data-empty-new]").addEventListener("click", createNewDocument);
+  for (const selector of ["[data-new]", "[data-empty-new]"]) {
+    const trigger = get<HTMLButtonElement>(selector);
+    trigger.setAttribute("aria-haspopup", "dialog");
+    trigger.setAttribute("aria-controls", newPicker.id);
+    trigger.addEventListener("click", openNewPicker);
+  }
   get<HTMLInputElement>("[data-upload]").addEventListener("change", (e) =>
     void task(async () => {
       const input = e.target as HTMLInputElement;
@@ -1590,6 +1649,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     else void save();
   });
   root.addEventListener("close", () => {
+    if (newPicker.open) newPicker.close();
     pollGeneration++;
     if (poll) window.clearTimeout(poll);
     poll = undefined;

@@ -7,6 +7,7 @@ import UIKit
 /// re-laying out the whole log, so thousands of lines stay smooth.
 struct TerminalTextView: UIViewRepresentable {
     @ObservedObject var session: TerminalSession
+    @Environment(\.sizeCategory) private var sizeCategory
 
     func makeUIView(context: Context) -> UITextView {
         let view = SizingTextView(usingTextLayoutManager: true)
@@ -23,6 +24,7 @@ struct TerminalTextView: UIViewRepresentable {
     }
 
     func updateUIView(_ view: UITextView, context: Context) {
+        _ = sizeCategory
         context.coordinator.render(session.buffer, into: view)
     }
 
@@ -32,6 +34,7 @@ struct TerminalTextView: UIViewRepresentable {
         private var generation = -1
         private var dropped = 0
         private var lengths: [Int] = []
+        private var fontSize: CGFloat = 0
 
         func scrollViewDidScroll(_ scrollView: UIScrollView) {
             guard let view = scrollView as? SizingTextView, !view.isAdjusting,
@@ -41,15 +44,17 @@ struct TerminalTextView: UIViewRepresentable {
 
         func render(_ buffer: TerminalBuffer, into view: UITextView) {
             let storage = view.textStorage
+            let currentFontSize = TerminalTheme.regular.pointSize
             let nearBottom = (view as? SizingTextView)?.followsTail
                 ?? (view.contentOffset.y + view.bounds.height >= view.contentSize.height - 48)
             storage.beginEditing()
-            if generation != buffer.generation || buffer.dropped - dropped >= lengths.count {
+            if generation != buffer.generation || fontSize != currentFontSize || buffer.dropped - dropped >= lengths.count {
                 storage.setAttributedString(NSAttributedString())
                 (view as? SizingTextView)?.resumeFollowing()
                 lengths = []
                 generation = buffer.generation
                 dropped = buffer.dropped
+                fontSize = currentFontSize
             } else if buffer.dropped > dropped {
                 let count = buffer.dropped - dropped
                 let length = lengths.prefix(count).reduce(0, +)
@@ -90,7 +95,7 @@ final class SizingTextView: UITextView {
     private(set) var isAdjusting = false
     private var anchor: Int?
     private var lastSize = CGSize.zero
-    private static let cell = ("M" as NSString).size(withAttributes: [.font: TerminalTheme.regular])
+    private static var cell: CGSize { ("M" as NSString).size(withAttributes: [.font: TerminalTheme.regular]) }
 
     /// TextKit 2 only estimates the height of text it has not laid out, which put "bottom" and the
     /// reading position in old output. Lay out everything (incremental after the first pass) and
@@ -190,8 +195,10 @@ struct MetalTerminalView: View {
     @ObservedObject var session: TerminalSession
     @State private var scrollback = 0
     @State private var dragStart = 0
-    private let lineHeight: CGFloat = 16
-    private let font = Font.system(size: TerminalTheme.fontSize, design: .monospaced)
+    @ScaledMetric(relativeTo: .body) private var terminalFontSize = TerminalTheme.baseFontSize
+    private var lineHeight: CGFloat { (terminalFontSize * 1.24).rounded(.up) }
+    private var columnWidth: CGFloat { max(1, terminalFontSize * 0.6) }
+    private var font: Font { Font.system(size: terminalFontSize, design: .monospaced) }
 
     var body: some View {
         GeometryReader { proxy in
@@ -234,8 +241,9 @@ struct MetalTerminalView: View {
             .accessibilityElement()
             .accessibilityLabel("ターミナル出力")
             .accessibilityValue(visible.suffix(3).map { $0.map(\.text).joined() }.joined(separator: "\n"))
-            .onChange(of: proxy.size) { _, size in session.resize(cols: Int((size.width - 16) / 7.8), rows: rows) }
-            .onAppear { session.resize(cols: Int((proxy.size.width - 16) / 7.8), rows: rows) }
+            .onChange(of: proxy.size) { _, size in session.resize(cols: Int((size.width - 16) / columnWidth), rows: rows) }
+            .onChange(of: terminalFontSize) { _, _ in session.resize(cols: Int((proxy.size.width - 16) / columnWidth), rows: rows) }
+            .onAppear { session.resize(cols: Int((proxy.size.width - 16) / columnWidth), rows: rows) }
         }
     }
 }
@@ -250,7 +258,8 @@ struct TerminalInputField: UIViewRepresentable {
 
     func makeUIView(context: Context) -> UITextField {
         let field = UITextField()
-        field.font = UIFont.monospacedSystemFont(ofSize: 15, weight: .regular)
+        field.font = UIFontMetrics(forTextStyle: .body).scaledFont(for: UIFont.monospacedSystemFont(ofSize: 15, weight: .regular))
+        field.adjustsFontForContentSizeCategory = true
         field.autocorrectionType = .no
         field.autocapitalizationType = .none
         field.spellCheckingType = .no
@@ -351,7 +360,7 @@ struct TerminalScreen: View {
                 HStack(spacing: 8) {
                     Text(keyMode ? "⌨" : "$").font(.body.monospaced()).foregroundStyle(.secondary)
                     TerminalInputField(session: session, keyMode: $keyMode)
-                        .frame(height: 36)
+                        .frame(minHeight: 44)
                 }
                 .padding(.horizontal)
                 .padding(.vertical, 4)

@@ -100,6 +100,18 @@ function errorCode(error: unknown): string | undefined {
   return cause?.code ?? (error as { code?: string })?.code;
 }
 
+// This is a browser navigation target only. Never fetch or proxy it from HOME.
+export function configuredNativeWorkspace(value: string | undefined): string | undefined {
+  if (!value) return undefined;
+  try {
+    const url = new URL(value);
+    return url.protocol === "https:" && !url.username && !url.password &&
+      url.pathname === "/" && !url.search && !url.hash &&
+      /^(?:[a-z0-9-]+\.)+[a-z][a-z0-9-]*$/i.test(url.hostname)
+      ? url.href : undefined;
+  } catch { return undefined; }
+}
+
 export async function resolveModuleStatus(definition: ModuleDefinition, context: StatusContext): Promise<ModuleStatusReport> {
   const checkedAt = (context.now?.() ?? new Date()).toISOString();
   const report = (partial: Omit<ModuleStatusReport, "id" | "checkedAt" | "openUrl"> & { openUrl?: string | null }): ModuleStatusReport => ({
@@ -125,6 +137,8 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
   const target = new URL(definition.health.path, base);
   const openPath = definition.health.openPath;
   const openUrl = openPath?.startsWith("/") && !openPath.startsWith("//") ? new URL(openPath, base.origin).href : null;
+  const nativeWorkspaceUrl = definition.id === "fast" ? configuredNativeWorkspace(context.env.DEVMOTER_HOME_FAST_FULL_URL) : undefined;
+  const nativeWorkspace = nativeWorkspaceUrl ? { nativeWorkspaceUrl } : {};
   const fetcher: Fetcher = context.fetch ?? ((url, init) => fetch(url, init));
   try {
     const response = await fetcher(target, {
@@ -133,7 +147,7 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
       headers: { accept: "application/json" }
     });
     if (response.status === 401 || response.status === 403) {
-      return report({ state: "running", reason: "auth-required", version: manifestVersion, openUrl });
+      return report({ state: "running", reason: "auth-required", version: manifestVersion, openUrl, ...nativeWorkspace });
     }
     if (!response.ok) return report({ state: "error", reason: "bad-response", version: manifestVersion });
     const body = await readCapped(response);
@@ -146,13 +160,13 @@ export async function resolveModuleStatus(definition: ModuleDefinition, context:
       }
     }
     if (reported !== null) context.onRuntimeVersion?.(reported);
-    return report({ state: "running", reason: "healthy", version: reported ?? manifestVersion, openUrl });
+    return report({ state: "running", reason: "healthy", version: reported ?? manifestVersion, openUrl, ...nativeWorkspace });
   } catch (error) {
     const code = errorCode(error);
     if (code === "ECONNREFUSED") return report({ state: "stopped", reason: "connection-refused", version: manifestVersion });
     if ((error as Error)?.name === "TimeoutError" || code === "UND_ERR_CONNECT_TIMEOUT") {
       if (await (context.reachable ?? isListening)(base)) {
-        return report({ state: "running", reason: "health-slow", version: manifestVersion, openUrl });
+        return report({ state: "running", reason: "health-slow", version: manifestVersion, openUrl, ...nativeWorkspace });
       }
       return report({ state: "error", reason: "timeout", version: manifestVersion });
     }

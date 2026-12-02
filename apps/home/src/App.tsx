@@ -7,12 +7,13 @@ import { needsLogin, useAuth } from "./hooks/useAuth.ts";
 import { LoginScreen } from "./features/auth/LoginScreen.tsx";
 import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useRoute } from "./hooks/useRoute.ts";
+import { moduleWorkspaceHref, nativeFastLink, routeHref } from "./hooks/route.ts";
 import { Header } from "./layouts/Header.tsx";
 import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { ModulePage } from "./pages/ModulePage.tsx";
-import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { ActivityPage, HelpPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import type { Command } from "./features/command-palette/commands.ts";
 import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
@@ -27,7 +28,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; onAuthChanged: () => void }) {
-  const { t, text } = useI18n();
+  const { t, text, locale } = useI18n();
   const [route, navigate] = useRoute();
   const overview = useOverview(onAuthChanged);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -90,18 +91,37 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} modules={modules} reports={overview.data?.modules} connection={overview.connection} />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
   else if (route === "settings") {
-    const security = overview.data?.security;
-    const recovery = security?.agent === "connected" ? (security.report?.recovery ?? null) : null;
-    page = <SettingsPage preferences={preferences} update={update} auth={auth} recovery={recovery} onAuthChanged={onAuthChanged} />;
+    page = <SettingsPage preferences={preferences} update={update} auth={auth} onAuthChanged={onAuthChanged} />;
   }
+  else if (route === "help") page = <HelpPage />;
   else page = <HomePage overview={overview} modules={modules} />;
 
   return (
     <div className={`dm-app${preferences.sidebarCollapsed ? " is-collapsed" : ""}`}>
       <a className="dm-skip" href="#dm-main" onClick={(e) => { e.preventDefault(); document.getElementById("dm-main")?.focus(); }}>{t("app.skip")}</a>
-      <Header auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
+      <Header route={route} modules={modules} reports={overview.data?.modules} auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onSelectRoute={navigate} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
-      <main id="dm-main" className="dm-main" tabIndex={-1}>{page}</main>
+      <main id="dm-main" className="dm-main" tabIndex={-1}>
+        <nav className="dm-module-switcher" aria-label={locale === "ja" ? "モジュール切替" : "Switch modules"}>
+          <span className="dm-module-switcher__label">{locale === "ja" ? "モジュール切替" : "Switch modules"}</span>
+          <div className="dm-module-switcher__links">
+            <a className="dm-button" href={routeHref("home")} aria-current={route === "home" ? "page" : undefined}>HOME</a>
+            {modules.map((module) => {
+              const report = overview.data?.modules.find(r => r.id === module.id);
+              const native = module.id === "fast" ? nativeFastLink(report, location.hostname) : null;
+              const href = native ?? (module.id === "fast" || module.id === "wrapper" && report?.state !== "running" ? routeHref(module.nav) : moduleWorkspaceHref(module.id, module.nav));
+              const internal = href === routeHref(module.nav);
+              const suffix = module.id === "fast" ? (native ? (locale === "ja" ? "（完全版）" : " (full)") : (locale === "ja" ? "（管理）" : " (manage)")) :
+                module.kind === "library" || module.id === "base" || module.id === "security-agent" ? (locale === "ja" ? "（管理）" : " (manage)") : "";
+              return <a key={module.id} className="dm-button" href={href} {...(native ? { target: "_blank", rel: "noopener noreferrer" } : {})} aria-current={internal && route === module.nav ? "page" : undefined}>{module.name}{suffix}</a>;
+            })}
+          </div>
+          <p className="dm-muted dm-module-switcher__hint">{locale === "ja"
+            ? "FASTは完全版の接続先を優先します。未設定の場合は管理画面から試験版を選べます。"
+            : "FAST prefers its native workspace. If not configured, choose the experimental workspace from its management page."}</p>
+        </nav>
+        {page}
+      </main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />
       {palette !== null ? <CommandPalette commands={commands} initialQuery={palette} onClose={() => setPalette(null)} /> : null}
     </div>

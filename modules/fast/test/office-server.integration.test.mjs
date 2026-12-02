@@ -157,6 +157,32 @@ test("Office real HTTP: owner/origin gates, edits, provider adapter, download an
     assert.ok(!body.includes(home), "response must not expose the server home path");
     assert.deepEqual(JSON.parse(body), { error: "文書が見つかりません。" });
   }
+  // Use the real authenticated route and the real local engines. No AI call.
+  for (const [extension, format, mime] of [
+    ["pptx", "pptx", "presentationml"],
+    ["pdf", "pdf", "application/pdf"],
+    ["xlsx", "xlsx", "spreadsheetml"],
+  ]) {
+    const createdResponse = await request("/api/office/documents", "POST", {
+      blank: true, name: `Integration.${extension}`,
+    });
+    assert.equal(createdResponse.status, 201);
+    const created = await createdResponse.json();
+    assert.equal(created.format, format);
+    const reopened = await (await request(`/api/office/documents/${created.id}`)).json();
+    assert.equal(reopened.format, format);
+    if (format === "pptx") assert.equal(reopened.slides.length, 1);
+    if (format === "pdf") assert.equal(reopened.pageCount, 1);
+    if (format === "xlsx") assert.equal(reopened.sheets.length, 1);
+    const downloaded = await request(`/api/office/documents/${created.id}/download`);
+    assert.equal(downloaded.status, 200);
+    assert.ok(downloaded.headers.get("content-type").includes(mime));
+    const signature = Buffer.from(await downloaded.arrayBuffer()).subarray(0, 4);
+    assert.ok(signature.subarray(0, format === "pdf" ? 4 : 2).equals(Buffer.from(format === "pdf" ? "%PDF" : "PK")));
+    assert.equal((await request(`/api/office/documents/${created.id}`, "DELETE")).status, 200);
+  }
+  assert.equal((await request("/api/office/documents", "POST", { blank: true, name: "Invalid.txt" })).status, 400);
+  assert.deepEqual(await (await request("/api/office/documents")).json(), []);
   let response = await request("/api/office/documents", "POST", {
     blank: true,
     name: "Integration.docx",
