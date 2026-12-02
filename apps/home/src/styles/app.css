@@ -384,4 +384,3 @@ button { font: inherit; color: inherit; }
 .dm-module-switcher__links .dm-button { min-height: 44px; max-width: 100%; white-space: normal; overflow-wrap: anywhere; }
 .dm-module-switcher__links [aria-current="page"] { border-color: var(--accent); }
 .dm-module-switcher__hint { margin: 0; }
->>>>>>> main-current
