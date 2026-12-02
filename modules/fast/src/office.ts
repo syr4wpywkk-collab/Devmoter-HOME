@@ -2,6 +2,8 @@ import { fastAppPath } from "./home-mount-paths.mjs";
 import "./office.css";
 import { apiModelLabel } from "./api-model-label.mjs";
 import { formatDateTime, localeTag, t, translateServerMessage } from "./i18n";
+import { getFormatAiDefault, isFormatMismatch } from "./office-format-switch.mjs";
+import "./office-ai-conversation.css";
 import { createOfficeEditor, type EditorBlockData, type SaveInput } from "./office-editor";
 
 type SheetCell = {
@@ -212,7 +214,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
         <h2>${esc(t("office.tab.ai"))}</h2>
         <div class="office-ai-empty" data-ai-empty hidden><p>${esc(t("office.aiRequiresDoc"))}</p></div>
         <div class="office-ai-setup" data-ai-unconfigured hidden><p>${esc(t("office.aiUnconfigured"))}</p><button type="button" data-configure>${esc(t("office.aiOpenSettings"))}</button></div>
-        <form data-ai-form hidden><label>${esc(t("office.aiModeLabel"))}<select data-ai-mode><option value="edit">${esc(t("office.aiMode.edit"))}</option><option value="shape">${esc(t("office.aiMode.shape"))}</option><option value="ask">${esc(t("office.aiMode.ask"))}</option><option value="generate">${esc(t("office.aiMode.generate"))}</option></select></label><label>${esc(t("office.aiGoalLabel"))}<textarea data-goal rows="3" placeholder="${esc(t("office.aiGoalPlaceholder"))}"></textarea></label><label data-ai-format-label hidden>${esc(t("office.aiFormatLabel"))}<select data-ai-format><option value="docx">DOCX</option><option value="pptx">PPTX</option><option value="pdf">PDF</option><option value="excel">XLSX</option></select></label><div class="office-ai-selectors" role="group" aria-label="${esc(t("office.aiSelectorGroupAria"))}"><label>${esc(t("office.aiProviderLabel"))}<select data-provider></select></label><label>${esc(t("office.aiModelLabel"))}<select data-model></select></label></div><details data-project-details hidden><summary>${esc(t("office.aiProjectLabel"))}</summary><label>${esc(t("office.aiProjectLabel"))}<select data-project></select></label></details><p class="office-quiet" data-provider-notice></p><p class="office-quiet office-ai-single-hint" data-ai-single-hint hidden>${esc(t("office.aiSingleOptionHint"))}</p><label class="office-consent"><input type="checkbox" data-share>${esc(t("office.aiConsent"))}</label><div class="office-ai-actions"><button data-ai-send>${esc(t("office.aiGenerate"))}</button><button type="button" data-stop hidden>${esc(t("common.stop"))}</button></div></form>
+        <form data-ai-form hidden><label>${esc(t("office.aiModeLabel"))}<select data-ai-mode><option value="edit">${esc(t("office.aiMode.edit"))}</option><option value="shape">${esc(t("office.aiMode.shape"))}</option><option value="ask">${esc(t("office.aiMode.ask"))}</option><option value="generate">${esc(t("office.aiMode.generate"))}</option></select></label><label>${esc(t("office.aiGoalLabel"))}<textarea data-goal rows="3" placeholder="${esc(t("office.aiGoalPlaceholder"))}"></textarea></label><label data-ai-format-label hidden>${esc(t("office.aiFormatLabel"))}<select data-ai-format><option value="docx">DOCX</option><option value="pptx">PPTX</option><option value="pdf">PDF</option><option value="excel">XLSX</option></select></label><div class="office-ai-selectors" role="group" aria-label="${esc(t("office.aiSelectorGroupAria"))}"><label>${esc(t("office.aiProviderLabel"))}<select data-provider></select></label><label>${esc(t("office.aiModelLabel"))}<select data-model></select></label></div><details data-project-details hidden><summary>${esc(t("office.aiProjectLabel"))}</summary><select data-project aria-label="${esc(t("office.aiProjectLabel"))}"></select></details><p class="office-quiet" data-provider-notice></p><p class="office-quiet office-ai-single-hint" data-ai-single-hint hidden>${esc(t("office.aiSingleOptionHint"))}</p><label class="office-consent"><input type="checkbox" data-share>${esc(t("office.aiConsent"))}</label><div class="office-ai-actions"><button data-ai-send>${esc(t("office.aiGenerate"))}</button><button type="button" data-stop hidden>${esc(t("common.stop"))}</button></div></form>
         <p class="office-quiet" data-ai-status role="status" aria-live="polite"></p><div data-proposal></div>
       </aside>
     </div>`;
@@ -1547,8 +1549,18 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     });
   const openDocxPicker = () => get<HTMLInputElement>("[data-upload]").click();
   get<HTMLSelectElement>("[data-format-filter]").addEventListener("change", (e) => {
-    formatFilter = (e.target as HTMLSelectElement).value as OfficeFormat | "";
-    void library();
+    const nextFilter = (e.target as HTMLSelectElement).value as OfficeFormat | "";
+    formatFilter = nextFilter;
+    if (nextFilter) {
+      get<HTMLSelectElement>("[data-ai-format]").value = getFormatAiDefault(nextFilter);
+    }
+    void task(async () => {
+      if (doc && isFormatMismatch(nextFilter, doc.format || "docx")) {
+        if (!(await settle())) return;
+        closeDocument();
+      }
+      await library();
+    });
   });
   for (const tab of root.querySelectorAll<HTMLElement>("[data-pane-tab]"))
     tab.addEventListener("click", () => setPane(tab.dataset.paneTab as Pane));

@@ -1,6 +1,7 @@
 import { isIP } from "node:net";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
+import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
 import http from "node:http";
 import { accessSync, constants as fsConstants } from "node:fs";
 import { chmod, lstat, mkdir, open, readFile, readdir, realpath, rename, rm, stat, writeFile } from "node:fs/promises";
@@ -3823,9 +3824,30 @@ const server = http.createServer(async (req, res) => {
         if (restoreMatch && req.method === "POST") { const payload = await readJson(req, 1000); json(res, 200, await officeStore.restore(restoreMatch[1], payload.revision, payload.target)); return; }
         const pdfOpMatch = path.match(/^\/api\/office\/documents\/([a-f0-9-]{36})\/pdf-op$/);
         if (pdfOpMatch && req.method === "POST") { const payload = await readJson(req, 512 * 1024); json(res, 200, await officeStore.pdfOp(pdfOpMatch[1], payload.revision, payload.op)); return; }
-        if (path === "/api/office/ai/runs" && req.method === "POST") { json(res, 202, await officeAi.start(await readJson(req, 8000), identity)); return; }
-        if (path === "/api/office/ai/ask" && req.method === "POST") { json(res, 202, await officeAi.ask(await readJson(req, 8000), identity)); return; }
-        if (path === "/api/office/ai/generate" && req.method === "POST") { json(res, 202, await officeAi.generate(await readJson(req, 8000), identity)); return; }
+        if (path === "/api/office/ai/runs" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.start(payload, identity));
+          return;
+        }
+        if (path === "/api/office/ai/ask" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.ask(payload, identity));
+          return;
+        }
+        if (path === "/api/office/ai/generate" && req.method === "POST") {
+          const payload = await readJson(req, 8000);
+          if (payload?.providerId && payload?.modelId && typeof toolsAiProvidersList === "function") {
+            validateOfficeReasoningRequest({ providers: await toolsAiProvidersList(), providerId: payload.providerId, modelId: payload.modelId });
+          }
+          json(res, 202, await officeAi.generate(payload, identity));
+          return;
+        }
         const aiMatch = path.match(/^\/api\/office\/ai\/runs\/([a-f0-9-]{36})(\/stop)?$/);
         if (aiMatch && req.method === "GET" && !aiMatch[2]) { json(res, 200, officeAi.get(aiMatch[1], identity)); return; }
         if (aiMatch && req.method === "POST" && aiMatch[2]) { json(res, 200, officeAi.stop(aiMatch[1], identity)); return; }
