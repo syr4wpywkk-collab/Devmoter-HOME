@@ -155,6 +155,7 @@ setup_base() {
 " || return 1
     log "created: $config"
   fi
+  node "$REPO/runtime/src/base-setup.ts" check-endpoint "$config" "$BASE_PORT" >&2 || return 1
   node "$REPO/runtime/src/base-setup.ts" ensure-config "$config" "$data" "$BASE_PORT" >&2 || return 1
 }
 
