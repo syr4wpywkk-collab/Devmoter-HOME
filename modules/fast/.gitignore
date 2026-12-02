@@ -1,5 +1,6 @@
 node_modules
 dist
+dist-home
 .env
 .env.*
 !.env.example

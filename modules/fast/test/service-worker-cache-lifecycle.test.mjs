@@ -5,361 +5,251 @@ import vm from "node:vm";
 
 const ORIGIN = "https://devmoter.test";
 const source = readFileSync(new URL("../public/sw.js", import.meta.url), "utf8");
+const PUBLIC = `${ORIGIN}/manifest.webmanifest`;
+const publicResponse = () => new Response("public", { headers: { "cache-control": "public, max-age=60" } });
 
-function loadWorker({ cacheNames = [], network, windows = [], matchFails = false } = {}) {
+function loadWorker({ cacheNames = [], network, windows = [], matchFails = false, openFails = false, keysFail = false, putFails = false } = {}) {
   const listeners = new Map();
   const stores = new Map(cacheNames.map(name => [name, new Map()]));
-  const deleted = [];
-  const fetchCalls = [];
-  const matchCalls = [];
-  const matchAllCalls = [];
-  const openWindowCalls = [];
+  const deleted = [], fetchCalls = [], matchCalls = [], matchAllCalls = [], openWindowCalls = [];
   const caches = {
     async open(name) {
+      if (openFails) throw new Error("cache open failed");
       if (!stores.has(name)) stores.set(name, new Map());
       const store = stores.get(name);
       return {
-        async addAll(urls) { for (const url of urls) { const href = new URL(String(url), ORIGIN).href; store.set(href, { url: href, shell: true }); } },
-        async put(request, response) { store.set(String(request.url ?? request), response); }
+        async addAll(urls) {
+          for (const url of urls) store.set(new URL(url, ORIGIN).href, publicResponse());
+        },
+        async put(request, response) {
+          if (putFails) throw new Error("cache put failed");
+          store.set(request.url, response);
+        },
+        async delete(request) { return store.delete(request.url); },
+        async match(request) {
+          matchCalls.push(request.url);
+          if (matchFails) throw new Error("cache match failed");
+          return store.get(request.url)?.clone();
+        }
       };
     },
-    async keys() { return [...stores.keys()]; },
-    async delete(name) { deleted.push(name); return stores.delete(name); },
-    async match(request) {
-      const key = String(request.url ?? request);
-      matchCalls.push(key);
-      if (matchFails) throw new Error("cache storage unavailable");
-      for (const store of stores.values()) if (store.has(key)) return store.get(key);
-      return undefined;
-    }
+    async keys() {
+      if (keysFail) throw new Error("cache keys failed");
+      return [...stores.keys()];
+    },
+    async delete(name) { deleted.push(name); return stores.delete(name); }
   };
-  let claimed = false;
-  let skipped = false;
+  let claimed = false, skipped = false;
   const self = {
     addEventListener(type, handler) { listeners.set(type, handler); },
-    skipWaiting() { skipped = true; },
+    async skipWaiting() { skipped = true; },
     clients: {
-      claim: async () => { claimed = true; },
-      matchAll: async options => { matchAllCalls.push({ ...options }); return windows; },
-      openWindow: async url => { openWindowCalls.push(url); return { url }; }
+      async claim() { claimed = true; },
+      async matchAll(options) { matchAllCalls.push({ ...options }); return windows; },
+      async openWindow(url) { openWindowCalls.push(url); return { url }; }
     },
     location: { origin: ORIGIN },
     registration: {}
   };
   const fetchImpl = async (request, init) => {
-    fetchCalls.push({ url: String(request.url ?? request), init });
+    fetchCalls.push({ url: request.url, init });
     if (network) return network(request, init);
     throw new Error("offline");
   };
   const context = vm.createContext({ self, caches, URL, Response, fetch: fetchImpl, console });
   vm.runInContext(source, context);
-  const cacheName = vm.runInContext("CACHE", context);
-  return {
-    listeners,
-    stores,
-    deleted,
-    cacheName,
-    fetchCalls,
-    matchCalls,
-    matchAllCalls,
-    openWindowCalls,
-    state: () => ({ claimed, skipped })
-  };
+  return { listeners, stores, deleted, cacheName: vm.runInContext("CACHE", context), fetchCalls, matchCalls, matchAllCalls, openWindowCalls, state: () => ({ claimed, skipped }) };
 }
 
-async function dispatch(handler, extra = {}) {
+async function dispatch(worker, type, extra = {}) {
   const waits = [];
-  let responded;
-  handler({ waitUntil: promise => waits.push(promise), respondWith: promise => { responded = promise; }, ...extra });
+  let response;
+  worker.listeners.get(type)({ waitUntil: promise => waits.push(promise), respondWith: promise => { response = promise; }, ...extra });
   await Promise.all(waits);
-  return responded === undefined ? undefined : await responded;
+  return response === undefined ? undefined : await response;
 }
 
-async function dispatchFetch(worker, request) {
-  let intercepted = false;
-  let responded;
-  await dispatch(worker.listeners.get("fetch"), {
-    request,
-    respondWith: promise => {
-      intercepted = true;
-      responded = promise;
-    }
-  });
-  return {
-    intercepted,
-    response: responded === undefined ? undefined : await responded
-  };
+function request(url, init) {
+  return new Request(url, init);
+}
+
+async function unavailable(response) {
+  assert.ok(response instanceof Response);
+  assert.equal(response.status, 503);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  assert.equal(response.headers.get("retry-after"), "5");
+  assert.match(await response.text(), /temporarily unavailable/);
 }
 
 function makeClient(url) {
   const events = [];
-  const navigated = [];
-  let focused = 0;
   return {
-    url,
-    events,
-    navigated,
-    focused: () => focused,
-    async navigate(target) {
-      events.push(`navigate:${target}`);
-      navigated.push(target);
-      return this;
-    },
-    async focus() {
-      events.push("focus");
-      focused += 1;
-      return this;
-    }
+    url, events,
+    async navigate(target) { events.push(`navigate:${target}`); return this; },
+    async focus() { events.push("focus"); return this; }
   };
 }
 
-test("install precaches the app shell and activates without waiting", async () => {
+test("install never fetches or precaches an authenticated shell", async () => {
   const worker = loadWorker();
-  await dispatch(worker.listeners.get("install"));
-  const shell = worker.stores.get(worker.cacheName);
-  assert.ok(shell.has(`${ORIGIN}/`));
-  assert.ok(shell.has(`${ORIGIN}/manifest.webmanifest`));
+  await dispatch(worker, "install");
+  assert.equal(worker.stores.get(worker.cacheName).size, 0);
+  assert.deepEqual(worker.fetchCalls, []);
   assert.equal(worker.state().skipped, true);
-});
-
-test("activate removes every cache from older builds and claims open clients", async () => {
-  const worker = loadWorker({ cacheNames: ["devmoter-fast-v1", "devmoter-fast-v20", "unrelated-old"] });
-  await dispatch(worker.listeners.get("install"));
-  await dispatch(worker.listeners.get("activate"));
-  assert.deepEqual([...worker.stores.keys()], [worker.cacheName]);
-  assert.deepEqual(worker.deleted.sort(), ["devmoter-fast-v1", "devmoter-fast-v20", "unrelated-old"].sort());
-  assert.equal(worker.state().claimed, true);
-});
-
-test("upgrading from v21 removes old login and cross-origin entries", async () => {
-  const legacyCache = "devmoter-fast-v21";
-  const worker = loadWorker({ cacheNames: [legacyCache] });
-  const urls = [`${ORIGIN}/login.js`, "https://other.test/app.js"];
-  for (const url of urls) worker.stores.get(legacyCache).set(url, { body: "legacy" });
-
-  await dispatch(worker.listeners.get("install"));
-  await dispatch(worker.listeners.get("activate"));
-
-  assert.deepEqual(worker.deleted, [legacyCache]);
-  assert.deepEqual([...worker.stores.keys()], [worker.cacheName]);
-  assert.ok(worker.stores.get(worker.cacheName).has(`${ORIGIN}/`));
-  for (const url of urls) assert.equal(worker.stores.get(worker.cacheName).has(url), false);
-});
-
-test("cache name is versioned so a new build replaces the old shell", () => {
-  const worker = loadWorker();
   assert.match(worker.cacheName, /^devmoter-fast-v\d+$/);
 });
 
-test("navigation and assets are network-first with no-store and refresh the cache", async () => {
-  const calls = [];
-  const worker = loadWorker({
-    network: async (request, init) => {
-      calls.push({ url: request.url, init });
-      return { ok: true, redirected: false, clone() { return { body: "fresh-copy" }; }, body: "fresh" };
-    }
-  });
-  const request = { method: "GET", url: "https://devmoter.test/assets/app.js" };
-  const response = await dispatch(worker.listeners.get("fetch"), { request });
-  assert.equal(response.body, "fresh");
-  assert.equal(calls[0].init.cache, "no-store");
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(worker.stores.get(worker.cacheName).get(request.url).body, "fresh-copy");
+test("installation and client claim survive unavailable Cache Storage", async () => {
+  const worker = loadWorker({ openFails: true, keysFail: true });
+  await dispatch(worker, "install");
+  await dispatch(worker, "activate");
+  assert.deepEqual(worker.state(), { claimed: true, skipped: true });
 });
 
-test("offline requests fall back to the cached copy", async () => {
-  const worker = loadWorker();
-  await dispatch(worker.listeners.get("install"));
-  const response = await dispatch(worker.listeners.get("fetch"), { request: { method: "GET", url: `${ORIGIN}/` } });
-  assert.equal(response.shell, true);
+test("activation removes only old FAST caches, including build-stamped ones", async () => {
+  const old = ["devmoter-fast-v1", "devmoter-fast-v21", "devmoter-fast-v24-abc123"];
+  const foreign = ["unrelated-old", "devmoter-home-v1", "devmoter-agent-v1"];
+  const worker = loadWorker({ cacheNames: [...old, ...foreign] });
+  for (const name of old) worker.stores.get(name).set(`${ORIGIN}/login.js`, new Response("legacy"));
+  await dispatch(worker, "install");
+  await dispatch(worker, "activate");
+  assert.deepEqual(worker.deleted.sort(), old.sort());
+  assert.deepEqual([...worker.stores.keys()], [...foreign, worker.cacheName]);
+  assert.equal(worker.stores.get(worker.cacheName).size, 0);
+  assert.equal(worker.state().claimed, true);
 });
 
-async function assertUnavailable(response, label) {
-  assert.ok(response, `${label}: respondWith must settle with a Response`);
-  assert.equal(response.status, 503, label);
-  assert.equal(response.headers.get("cache-control"), "no-store", label);
-  assert.equal(response.headers.get("retry-after"), "5", label);
-  assert.match(await response.text(), /temporarily unavailable/, label);
-}
-
-test("network failure with a cache miss answers an explicit 503, never undefined", async () => {
-  const worker = loadWorker();
-  const { intercepted, response } = await dispatchFetch(worker, { method: "GET", url: `${ORIGIN}/assets/missing.js` });
-  assert.equal(intercepted, true);
-  await assertUnavailable(response, "cache miss");
-});
-
-test("network failure with a failing cache lookup answers an explicit 503", async () => {
-  const worker = loadWorker({ matchFails: true });
-  const { response } = await dispatchFetch(worker, { method: "GET", url: `${ORIGIN}/` });
-  assert.deepEqual(worker.matchCalls, [`${ORIGIN}/`]);
-  await assertUnavailable(response, "cache rejection");
-});
-
-test("a network fetch that resolves with nothing still falls back to a valid Response", async () => {
-  const worker = loadWorker({ network: async () => undefined });
-  const { response } = await dispatchFetch(worker, { method: "GET", url: `${ORIGIN}/page` });
-  await assertUnavailable(response, "empty fetch result");
-});
-
-test("network failure serves a cached copy when one exists", async () => {
-  const worker = loadWorker();
-  await dispatch(worker.listeners.get("install"));
-  const { response } = await dispatchFetch(worker, { method: "GET", url: `${ORIGIN}/manifest.webmanifest` });
-  assert.equal(response.shell, true);
-});
-
-test("HTTP error responses pass through unchanged and are not cached", async () => {
-  const notFound = { ok: false, redirected: false, status: 404, clone() { return { body: "copy" }; }, body: "nope" };
-  const worker = loadWorker({ network: async () => notFound });
-  const request = { method: "GET", url: `${ORIGIN}/gone.js` };
-  const { response } = await dispatchFetch(worker, request);
-  assert.equal(response, notFound);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.equal(worker.stores.get(worker.cacheName)?.has(request.url) ?? false, false);
-  assert.deepEqual(worker.matchCalls, []);
-});
-
-test("a throwing response clone does not lose the live response", async () => {
-  const live = { ok: true, redirected: false, clone() { throw new Error("body used"); }, body: "live" };
-  const worker = loadWorker({ network: async () => live });
-  const { response } = await dispatchFetch(worker, { method: "GET", url: `${ORIGIN}/page` });
-  assert.equal(response, live);
-});
-
-test("API, login, and non-GET requests are never intercepted or cached", async () => {
-  const worker = loadWorker({
-    network: async () => ({ ok: true, redirected: false, clone() { return { body: "secret" }; }, body: "secret" })
-  });
-  for (const request of [
-    { method: "GET", url: "https://devmoter.test/api/health" },
-    { method: "GET", url: "https://devmoter.test/login.html" },
-    { method: "GET", url: "https://devmoter.test/login.js" },
-    { method: "GET", url: "https://devmoter.test/login.js?v=1" },
-    { method: "POST", url: "https://devmoter.test/" }
-  ]) {
-    const result = await dispatchFetch(worker, request);
-    assert.equal(result.intercepted, false, request.url);
-    assert.equal(result.response, undefined, request.url);
+test("authenticated navigation and assets are network-only, even if old entries exist", async () => {
+  let online = true;
+  const worker = loadWorker({ network: async () => {
+    if (!online) throw new Error("offline");
+    return new Response("authenticated", { headers: { "cache-control": "public" } });
+  } });
+  await dispatch(worker, "install");
+  for (const path of ["/", "/assets/app.js", "/page", "/?session=secret"]) {
+    const req = request(ORIGIN + path);
+    const res = await dispatch(worker, "fetch", { request: req });
+    assert.equal(await res.text(), "authenticated");
+    assert.equal(worker.fetchCalls.at(-1).init.cache, "no-store");
+    assert.equal(worker.stores.get(worker.cacheName).has(req.url), false);
+    worker.stores.get(worker.cacheName).set(req.url, publicResponse());
+    online = false;
+    await unavailable(await dispatch(worker, "fetch", { request: req }));
+    online = true;
   }
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(worker.fetchCalls, []);
   assert.deepEqual(worker.matchCalls, []);
+});
+
+test("only explicitly public anonymous metadata can be cached and served offline", async () => {
+  let online = true;
+  const worker = loadWorker({ network: async () => {
+    if (!online) throw new Error("offline");
+    return publicResponse();
+  } });
+  const req = request(PUBLIC);
+  assert.equal(await (await dispatch(worker, "fetch", { request: req })).text(), "public");
+  assert.equal(worker.fetchCalls[0].init.credentials, "omit");
+  assert.equal(worker.stores.get(worker.cacheName).has(PUBLIC), true);
+  online = false;
+  assert.equal(await (await dispatch(worker, "fetch", { request: req })).text(), "public");
+});
+
+test("private, no-store, no-cache, redirected and HTTP-error responses do not persist", async () => {
+  const redirect = publicResponse();
+  Object.defineProperty(redirect, "redirected", { value: true });
+  for (const response of [
+    new Response("private", { headers: { "cache-control": "public, private" } }),
+    new Response("no-store", { headers: { "cache-control": "public, no-store" } }),
+    new Response("no-cache", { headers: { "cache-control": "public, no-cache" } }),
+    new Response("unspecified"), redirect, new Response("not found", { status: 404 })
+  ]) {
+    const worker = loadWorker({ network: async () => response });
+    await dispatch(worker, "install");
+    worker.stores.get(worker.cacheName).set(PUBLIC, publicResponse());
+    assert.equal(await dispatch(worker, "fetch", { request: request(PUBLIC) }), response);
+    assert.equal(worker.stores.get(worker.cacheName).has(PUBLIC), false);
+    assert.deepEqual(worker.matchCalls, []);
+  }
+});
+
+test("public metadata query and Authorization are never cached", async () => {
+  const worker = loadWorker({ network: async () => publicResponse() });
+  for (const req of [request(PUBLIC + "?token=fixture"), request(PUBLIC, { headers: { authorization: "Bearer fixture" } })]) {
+    assert.equal((await dispatch(worker, "fetch", { request: req })).status, 200);
+  }
   assert.equal(worker.stores.has(worker.cacheName), false);
 });
 
-test("cross-origin and non-http(s) fetches are never intercepted, fetched, or cached", async () => {
-  const worker = loadWorker({
-    network: async () => ({ ok: true, redirected: false, clone() { return { body: "remote-copy" }; }, body: "remote" })
-  });
-  worker.stores.set(worker.cacheName, new Map());
-  worker.stores.get(worker.cacheName).set("https://evil.example/seeded.js", { body: "poisoned" });
-
-  for (const request of [
-    { method: "GET", url: "https://evil.example/seeded.js" },
-    { method: "GET", url: "https://evil.example/script.js" },
-    { method: "GET", url: "http://devmoter.test/app.js" },
-    { method: "GET", url: "https://devmoter.test:8443/app.js" },
-    { method: "GET", url: "https://sub.devmoter.test/app.js" },
-    { method: "GET", url: "blob:https://devmoter.test/00000000-0000-0000-0000-000000000000" },
-    { method: "GET", url: "data:text/javascript,alert(1)" },
-    { method: "GET", url: "not-a-valid-url" }
-  ]) {
-    const result = await dispatchFetch(worker, request);
-    assert.equal(result.intercepted, false, request.url);
-    assert.equal(result.response, undefined, request.url);
+test("network rejection, empty fetch result, cache miss and cache rejection return 503", async () => {
+  for (const options of [{}, { network: async () => undefined }, { matchFails: true }, { openFails: true }]) {
+    const worker = loadWorker(options);
+    await unavailable(await dispatch(worker, "fetch", { request: request(PUBLIC) }));
+    await unavailable(await dispatch(worker, "fetch", { request: request(ORIGIN + "/") }));
   }
-  await new Promise(resolve => setImmediate(resolve));
+});
+
+test("cache write and clone failures never lose a successful live response", async () => {
+  const response = publicResponse();
+  const broken = publicResponse();
+  broken.clone = () => { throw new Error("clone failed"); };
+  for (const options of [{ network: async () => response, putFails: true }, { network: async () => broken }]) {
+    const worker = loadWorker(options);
+    assert.equal((await dispatch(worker, "fetch", { request: request(PUBLIC) })).status, 200);
+  }
+});
+
+test("bypass rules leave login, pair, API, sibling apps and non-GET requests untouched", async () => {
+  const worker = loadWorker();
+  for (const path of ["/api", "/api/health", "/login.html", "/login.js", "/login.js?v=1", "/pair.html", "/pair.js", "/sw.js", "/apps", "/apps/agent/", "/apps/fast/assets/app.js", "/apps/wrapper/"]) {
+    assert.equal(await dispatch(worker, "fetch", { request: request(ORIGIN + path) }), undefined, path);
+  }
+  assert.equal(await dispatch(worker, "fetch", { request: request(ORIGIN, { method: "POST" }) }), undefined);
   assert.deepEqual(worker.fetchCalls, []);
   assert.deepEqual(worker.matchCalls, []);
-  assert.deepEqual([...worker.stores.get(worker.cacheName).keys()], ["https://evil.example/seeded.js"]);
 });
 
-test("redirected or failed responses are not written to the cache", async () => {
-  for (const response of [{ ok: false, redirected: false }, { ok: true, redirected: true }]) {
-    const worker = loadWorker({ network: async () => ({ ...response, clone() { return { body: "x" }; } }) });
-    const request = { method: "GET", url: "https://devmoter.test/page" };
-    await dispatch(worker.listeners.get("fetch"), { request });
-    await new Promise(resolve => setImmediate(resolve));
-    assert.equal(worker.stores.get(worker.cacheName)?.has(request.url) ?? false, false);
+test("cross-origin, non-http and malformed targets are not intercepted", async () => {
+  const worker = loadWorker();
+  for (const url of ["https://evil.example/seeded.js", "https://evil.example/script.js", "http://devmoter.test/app.js", "https://devmoter.test:8443/app.js", "https://sub.devmoter.test/app.js", "blob:https://devmoter.test/id", "data:text/javascript,alert(1)", "not-a-valid-url"]) {
+    assert.equal(await dispatch(worker, "fetch", { request: { method: "GET", url } }), undefined, url);
   }
+  assert.deepEqual(worker.fetchCalls, []);
+  assert.deepEqual(worker.matchCalls, []);
 });
 
-test("notificationclick navigates same-origin URLs and skips cross-origin clients", async () => {
-  const crossOrigin = makeClient("https://evil.example/app");
-  const sameOrigin = makeClient(`${ORIGIN}/old`);
-  const worker = loadWorker({ windows: [crossOrigin, sameOrigin] });
+test("foreign and legacy cache entries never satisfy requests", async () => {
+  const worker = loadWorker({ cacheNames: ["devmoter-home-v1", "devmoter-fast-v24"] });
+  for (const store of worker.stores.values()) store.set(PUBLIC, publicResponse());
+  await unavailable(await dispatch(worker, "fetch", { request: request(PUBLIC) }));
+});
+
+test("notification click navigates and focuses only a same-origin FAST window", async () => {
+  const foreign = makeClient("https://evil.example/app");
+  const sibling = makeClient(ORIGIN + "/apps/agent/");
+  const current = makeClient(ORIGIN + "/old");
+  const worker = loadWorker({ windows: [foreign, sibling, current] });
   let closed = false;
-
-  await dispatch(worker.listeners.get("notificationclick"), {
-    notification: {
-      close() { closed = true; },
-      data: { url: "/?backend=codex&session=thread-1#latest" }
-    }
-  });
-
+  const target = "/?backend=codex&session=thread-1#latest";
+  await dispatch(worker, "notificationclick", { notification: { close() { closed = true; }, data: { url: target } } });
   assert.equal(closed, true);
   assert.deepEqual(worker.matchAllCalls, [{ type: "window", includeUncontrolled: true }]);
-  assert.deepEqual(crossOrigin.navigated, []);
-  assert.equal(crossOrigin.focused(), 0);
-  assert.deepEqual(sameOrigin.events, [
-    `navigate:${ORIGIN}/?backend=codex&session=thread-1#latest`,
-    "focus"
-  ]);
+  assert.deepEqual(foreign.events, []);
+  assert.deepEqual(sibling.events, []);
+  assert.deepEqual(current.events, [`navigate:${ORIGIN}${target}`, "focus"]);
   assert.deepEqual(worker.openWindowCalls, []);
 });
 
-test("notificationclick opens same-origin absolute URLs in a new window when no client matches", async () => {
-  const crossOrigin = makeClient("https://evil.example/app");
-  const worker = loadWorker({ windows: [crossOrigin] });
-
-  await dispatch(worker.listeners.get("notificationclick"), {
-    notification: {
-      close() {},
-      data: { url: `${ORIGIN}/sessions/42` }
+test("notification opens same-origin absolute targets or falls back to FAST root", async () => {
+  const targets = ["https://evil.example/phish", "http://devmoter.test/downgrade", "https://devmoter.test:8443/alt-port", "//evil.example/protocol-relative", "///evil.example/triple-slash", "/\\evil.example/backslash", "javascript:alert(1)", "java\tscript:alert(1)", "data:text/html,<script>alert(1)</script>", "blob:https://devmoter.test/123", "https://[invalid", "", undefined, "/apps/agent/"];
+  for (const url of [...targets, ORIGIN + "/sessions/42"]) {
+    const expected = url === ORIGIN + "/sessions/42" ? url : ORIGIN + "/";
+    const current = makeClient(ORIGIN + "/current");
+    for (const windows of [[], [current]]) {
+      current.events.length = 0;
+      const worker = loadWorker({ windows });
+      await dispatch(worker, "notificationclick", { notification: { close() {}, data: { url } } });
+      if (windows.length) assert.deepEqual(current.events, [`navigate:${expected}`, "focus"]);
+      else assert.deepEqual(worker.openWindowCalls, [expected]);
     }
-  });
-
-  assert.deepEqual(crossOrigin.navigated, []);
-  assert.deepEqual(worker.openWindowCalls, [`${ORIGIN}/sessions/42`]);
-});
-
-test("notificationclick falls back to root for cross-origin, non-http(s), or invalid URLs", async () => {
-  const unsafeTargets = [
-    "https://evil.example/phish",
-    "http://devmoter.test/downgrade",
-    "https://devmoter.test:8443/alt-port",
-    "//evil.example/protocol-relative",
-    "///evil.example/triple-slash",
-    "/\\evil.example/backslash",
-    "javascript:alert(1)",
-    "java\tscript:alert(1)",
-    "data:text/html,<script>alert(1)</script>",
-    "blob:https://devmoter.test/123",
-    "https://[invalid",
-    "",
-    undefined
-  ];
-
-  for (const url of unsafeTargets) {
-    const sameOrigin = makeClient(`${ORIGIN}/current`);
-    const workerWithClient = loadWorker({ windows: [sameOrigin] });
-    await dispatch(workerWithClient.listeners.get("notificationclick"), {
-      notification: {
-        close() {},
-        data: url === undefined ? {} : { url }
-      }
-    });
-    assert.deepEqual(sameOrigin.navigated, [`${ORIGIN}/`], `navigate fallback for ${String(url)}`);
-    assert.equal(sameOrigin.focused(), 1);
-
-    const workerNoClient = loadWorker({ windows: [] });
-    await dispatch(workerNoClient.listeners.get("notificationclick"), {
-      notification: {
-        close() {},
-        data: url === undefined ? {} : { url }
-      }
-    });
-    assert.deepEqual(workerNoClient.openWindowCalls, [`${ORIGIN}/`], `openWindow fallback for ${String(url)}`);
   }
 });

@@ -5,14 +5,14 @@ import { tmpdir } from "node:os";
 import path from "node:path";
 import type { ModuleIntegrationManifest } from "@devmoter/contracts";
 import { createModuleRegistry, type ModuleDefinition } from "@devmoter/module-registry";
-import { createModuleIntegrationGateway, integrationReportPayload } from "../server/module-integration.ts";
+import { createModuleIntegrationGateway, integrationReportPayload, upstreamModuleError } from "../server/module-integration.ts";
 import { parseNdjsonEvents, parseSseEvents } from "../server/module-events.ts";
 import type { Fetcher } from "../server/module-status.ts";
 import { HOME_SERVICE_TOKEN_FILE_ENV, readHomeServiceToken } from "../server/service-token.ts";
 import { TtlCache } from "../server/cache.ts";
 
 const NOW = "2026-01-01T00:00:00.000Z";
-const TOKEN = "home-service-token-0123456789abcdef";
+const TOKEN = `dsasvc_${"0123456789abcdef".repeat(4)}`;
 
 type Handler = (() => Response | Promise<Response>) | Response;
 
@@ -170,6 +170,21 @@ function gatewayFor(root: string, definitions: ModuleDefinition[], env: NodeJS.P
   return createModuleIntegrationGateway({ root, registry: createModuleRegistry(definitions), env, fetch, statusTtlMs: 1000, timeoutMs: 80, now });
 }
 
+test("secret-shaped upstream error text is rejected instead of exposed by HOME", () => {
+  const secret = "ghp_Zx9Yw8Vu7Ts6Rq5Po4Nm";
+  const leaked = upstreamModuleError({
+    error: { code: "unavailable", message: `upstream authorization failed with ${secret}`, retryable: true }
+  }, 503, "fast", endpoint("/v1/integration/summary"));
+  assert.ok(leaked);
+  assert.equal(leaked.code, "dependency_unavailable");
+  assert.doesNotMatch(leaked.message, new RegExp(secret));
+  const assigned = upstreamModuleError({
+    error: { code: "unavailable", message: "unavailable", details: { cause: "password=correct-horse-1" } }
+  }, 503, "fast", endpoint("/v1/integration/summary"));
+  assert.equal(assigned?.code, "dependency_unavailable");
+  assert.doesNotMatch(assigned?.message ?? "", /correct-horse/);
+});
+
 const fastDependsOnSecurity: ModuleIntegrationManifest["dependencies"] = [{ module: "security-agent", version: "^0.2.0", optional: true, capabilities: ["countermeasures"] }];
 
 test("manifest-driven probes accept canonical 503 readiness, use service tokens only where declared, and verify dependency versions", async () => {
@@ -221,6 +236,9 @@ test("manifest-driven probes accept canonical 503 readiness, use service tokens 
   assert.equal(payload.readiness?.status, "not-ready");
   assert.equal(payload.capabilities?.capabilities[0]?.status, "available");
   assert.equal(payload.summary?.state, "online");
+  assert.equal(payload.endpointStates?.summary.state, "available");
+  assert.equal(payload.endpointStates?.capabilities.auth, "service-token");
+  assert.deepEqual(payload.endpointStates?.health, { state: "available", auth: "none" });
 
   const authed = calls.filter((call) => call.url.includes(":32001/v1/integration/"));
   assert.deepEqual(authed.map((call) => [call.url.split("/").pop(), call.authorization]), [
@@ -430,7 +448,7 @@ test("oversized module payloads are capped rather than trusted", async () => {
   assert.equal(snapshot?.endpoints.capabilities.state, "error");
 });
 
-test("service-token files must exist and contain a single opaque token shape", async () => {
+test("service-token files require the exact service:home wire shape and never accept owner/opaque tokens", async () => {
   const root = makeRoot(["fast"]);
   const tokenFile = path.join(root, "token");
   assert.equal(await readHomeServiceToken({}), null);
@@ -438,6 +456,8 @@ test("service-token files must exist and contain a single opaque token shape", a
   writeFileSync(tokenFile, "short");
   assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
   writeFileSync(tokenFile, "token with whitespace 123456");
+  assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
+  writeFileSync(tokenFile, `${"a".repeat(64)}\n`);
   assert.equal(await readHomeServiceToken({ [HOME_SERVICE_TOKEN_FILE_ENV]: tokenFile }), null);
   writeFileSync(tokenFile, `${TOKEN}\n`);
   chmodSync(tokenFile, 0o644);

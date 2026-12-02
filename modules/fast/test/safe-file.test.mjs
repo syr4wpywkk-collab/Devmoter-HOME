@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 import { mkdtemp, rm, symlink, writeFile, mkdir } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -31,4 +32,16 @@ test("readHandle enforces its byte limit even if the file grew after the size ch
   await assert.rejects(withOpenFile(file, {}, handle => readHandle(handle, 1000)), error => error.code === "EFBIG");
   await mkdir(join(dir, "d"));
   assert.equal(await withOpenFile(join(dir, "d"), {}, async (_handle, info) => info.isDirectory()), true);
+});
+
+test("withOpenFile does not block when a FIFO is substituted for a regular file", async t => {
+  const dir = await mkdtemp(join(tmpdir(), "safe-file-fifo-"));
+  t.after(() => rm(dir, { recursive: true, force: true }));
+  const fifo = join(dir, "pipe");
+  execFileSync("mkfifo", [fifo]);
+  const result = await withOpenFile(fifo, { noFollow: true }, async (_handle, info) => ({
+    isFile: info.isFile(),
+    isFIFO: info.isFIFO()
+  }));
+  assert.deepEqual(result, { isFile: false, isFIFO: true });
 });

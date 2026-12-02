@@ -92,6 +92,7 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
     if idem_key is not None:
         with _sessions_lock:
             now_gc = time.time()
+            _prune_idempotency_keys(now_gc)
             existing_sid, ts = _idempotency_keys.get(idem_key, (None, 0.0))
             if existing_sid is not None and existing_sid in _sessions:
                 if now_gc - ts <= _IDEMPOTENCY_KEY_TTL:
@@ -129,7 +130,9 @@ def _branch_live(rid, params: dict, session: dict, *, omit_messages: bool = Fals
         return _err(rid, 5000, f"agent init failed on branch: {e}")
     if idem_key is not None:
         with _sessions_lock:
-            _idempotency_keys[idem_key] = (new_sid, time.time())
+            now = time.time()
+            _idempotency_keys[idem_key] = (new_sid, now)
+            _prune_idempotency_keys(now)
             # The fresh reply's title, so an idempotent hit answers the SAME one
             # without a DB round-trip.
             if new_sid in _sessions:

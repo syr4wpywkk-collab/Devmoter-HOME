@@ -230,6 +230,6 @@ These are high-risk product semantics, not simple transport metadata. Module tra
 
 ## Current registry inventory notes
 
-`builtinModules` remains the active HOME navigation registry and is backward-compatible with current HOME behavior. `catalogModules` additionally contains the shared Wrapper definition. Wrapper is not active in `builtinModules` yet because the service currently has no integration health endpoint and HOME navigation/ probing seams belong to the HOME UI/API tracks. This is an explicit non-claim of integration, not a hidden implementation.
+`builtinModules` is the active HOME navigation registry. `catalogModules` is currently the same product-module catalog retained as the stable import used by HOME and the QA tooling. Wrapper is active in that catalog: it declares the loopback integration health endpoint in the registry, while its protected operational summary and generated-application state remain gated by the `service:home` service-token contract. Activation in the registry does not mean HOME can exercise Wrapper control operations; HOME's use is read-only.
 
 The security capabilities `permissions`, `recovery`, `secrets`, `logins`, `detection` and `countermeasures` are module capabilities. Their availability in the catalog means the Security Agent ships them; it does not mean every other module is already integrated with them.

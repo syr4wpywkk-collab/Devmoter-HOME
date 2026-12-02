@@ -145,7 +145,7 @@ async function mount({ chat, seed, rawSeed, confirm = () => true, models = () =>
       requests.push({ path, init, body: init.body ? JSON.parse(init.body) : null });
       if (path === "/api/projects") return { ok: true, json: async () => PROJECTS };
       if (path === "/api/qwen/chat") return chat(init);
-      if (path === "/api/qwen/chat/cancel") return { ok: true, json: async () => ({ cancelled: true }) };
+      if (path === "/api/qwen/chat/cancel") return { ok: true, json: async () => ({ cancelled: true, settled: true, sessionId: SID }) };
       if (String(path).startsWith("/api/qwen/models?")) return models(path);
       if (path === "/api/qwen/providers") return install(JSON.parse(init.body));
       throw new Error("unexpected " + path);
@@ -213,7 +213,7 @@ test("Qwen chat shows its project, streams a reply and keeps the resume id per c
 test("Stop aborts the stream, asks the server to cancel and keeps the partial reply", async () => {
   let signal;
   const { dom, root, $, type, requests } = await mount({
-    chat: init => { signal = init.signal; return ndjsonResponse([{ type: "start" }, { type: "delta", text: "途中まで" }], { hold: true, signal }); }
+    chat: init => { signal = init.signal; return ndjsonResponse([{ type: "start" }, { type: "session", sessionId: SID }, { type: "delta", text: "途中まで" }], { hold: true, signal }); }
   });
   try {
     type("テストを実行して");
@@ -232,6 +232,13 @@ test("Stop aborts the stream, asks the server to cancel and keeps the partial re
     assert.deepEqual(rows.map(row => row.textContent.replace(/コピー$/, "").trim()), ["テストを実行して", "途中まで", "停止しました"]);
     assert.equal(send.getAttribute("aria-label"), "送信");
     assert.equal(root.querySelector("[data-qwen-live]"), null);
+    const saved = JSON.parse(dom.window.localStorage.getItem(QWEN_CHATS_KEY)).chats;
+    assert.equal(saved[0].sessionId, SID, "the confirmed cancelled session remains resumable");
+
+    type("続けて");
+    await tick(150);
+    const followup = requests.filter(request => request.path === "/api/qwen/chat").at(-1);
+    assert.equal(followup.body.sessionId, SID, "the next turn resumes only after cancellation settlement");
   } finally {
     dom.window.close();
   }

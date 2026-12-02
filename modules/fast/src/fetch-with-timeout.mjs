@@ -1,5 +1,14 @@
 export function fetchWithTimeout(fetcher, input, init, timeoutMs, timeoutError) {
   const controller = new AbortController();
+  const callerSignal = init?.signal;
+  const onCallerAbort = () => controller.abort(callerSignal?.reason);
+  if (callerSignal) {
+    if (callerSignal.aborted) {
+      onCallerAbort();
+    } else {
+      callerSignal.addEventListener("abort", onCallerAbort, { once: true });
+    }
+  }
   let rejectTimeout;
   const timeout = new Promise((_, reject) => {
     rejectTimeout = reject;
@@ -15,7 +24,10 @@ export function fetchWithTimeout(fetcher, input, init, timeoutMs, timeoutError) 
   } catch (error) {
     request = Promise.reject(error);
   }
-  return Promise.race([request, timeout]).finally(() => clearTimeout(timer));
+  return Promise.race([request, timeout]).finally(() => {
+    clearTimeout(timer);
+    callerSignal?.removeEventListener?.("abort", onCallerAbort);
+  });
 }
 
 // Reads have no side effects, so a hung GET/HEAD is cut off instead of leaving

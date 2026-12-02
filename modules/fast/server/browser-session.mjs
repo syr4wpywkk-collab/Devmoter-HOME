@@ -10,35 +10,13 @@ import { buildBubblewrapCommand, sandboxStatus } from "./advanced-features.mjs";
 import { SANDBOX_SYSTEM_MOUNTS as SYSTEM_MOUNTS, binaryGrant, browserAutomationStatus, sandboxedBinaryPath, browserProcessEnv, detectBrowserBinary, loopbackHost, resolveExecutable } from "./browser-tool.mjs";
 import { createCdpPipeConnection } from "./browser-cdp.mjs";
 import { listenerConnectHost, readListenerIdentity } from "./listener-identity.mjs";
+import { createPreviewRelayOwnershipGuard, startPreviewRelay } from "./browser-preview-relay.mjs";
+import { createBrowserProcessLifecycle, processAlive, processDescendants, readProcessTable } from "./browser-process-lifecycle.mjs";
+
+export { processDescendants, startPreviewRelay };
 
 const RELAY_SCRIPT = fileURLToPath(new URL("./browser-netns-relay.mjs", import.meta.url));
 const MAX_UNIX_SOCKET_PATH = 100;
-
-// Host end of the sandbox's network: each connection Chromium opens to the
-// preview address inside its empty network namespace arrives here, and is
-// forwarded only while the session is live and the same process still owns
-// the preview port.
-export async function startPreviewRelay({ socketPath, host, port, allow }) {
-  const targetHost = String(host).replace(/^\[|\]$/g, "");
-  const server = createNetServer(client => {
-    client.on("error", () => {});
-    if (!allow()) {
-      client.destroy();
-      return;
-    }
-    const upstream = connectTcp({ host: targetHost, port });
-    upstream.on("error", () => client.destroy());
-    client.on("error", () => upstream.destroy());
-    client.pipe(upstream).pipe(client);
-  });
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(socketPath, resolve);
-  });
-  await chmod(socketPath, 0o600).catch(() => {});
-  server.unref();
-  return server;
-}
 
 const DEFAULT_LIMITS = Object.freeze({
   maxSessions: 2,
@@ -91,52 +69,6 @@ function httpError(message, statusCode, code) {
 // Hostile JSON such as {"toString": 1} must not turn validation into a TypeError.
 function stringField(value) {
   return typeof value === "string" ? value : "";
-}
-
-function processAlive(pid) {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return error?.code === "EPERM";
-  }
-}
-
-function readProcessTable() {
-  const table = [];
-  let entries = [];
-  try { entries = readdirSync("/proc"); } catch { return null; }
-  for (const name of entries) {
-    if (!/^\d+$/.test(name)) continue;
-    try {
-      const stat = readFileSync("/proc/" + name + "/stat", "utf8");
-      const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
-      const cmdline = readFileSync("/proc/" + name + "/cmdline", "utf8");
-      table.push({ pid: Number(name), ppid: Number(fields[1]), startTime: fields[19], cmdline });
-    } catch {
-      // The process exited while the table was being read.
-    }
-  }
-  return table;
-}
-
-/** Every descendant of `rootPid` (pid + start time, so a reused pid is never killed). */
-export function processDescendants(rootPid, table) {
-  if (!Number.isSafeInteger(rootPid) || !Array.isArray(table)) return [];
-  const children = new Map();
-  for (const entry of table) {
-    if (!children.has(entry.ppid)) children.set(entry.ppid, []);
-    children.get(entry.ppid).push(entry);
-  }
-  const result = [];
-  const queue = [rootPid];
-  while (queue.length) {
-    for (const entry of children.get(queue.shift()) || []) {
-      result.push({ pid: entry.pid, startTime: entry.startTime });
-      queue.push(entry.pid);
-    }
-  }
-  return result;
 }
 
 function positiveInt(value, fallback) {
@@ -609,70 +541,13 @@ export function createBrowserSessionManager({
     return session.stopping;
   }
 
-  function alive({ pid, startTime }) {
-    const table = listProcesses();
-    if (!table) return false;
-    return table.some(entry => entry.pid === pid && entry.startTime === startTime);
-  }
-
-  // Renderer and zygote processes can outlive the browser process, so the
-  // tree captured before shutdown is killed and checked again.
-  async function killSurvivors(tree) {
-    let survivors = tree.filter(alive);
-    if (!survivors.length) return [];
-    for (const entry of survivors) {
-      try { killProcess(entry.pid, "SIGKILL"); } catch { /* Already gone. */ }
-    }
-    for (let attempt = 0; attempt < 10 && survivors.length; attempt += 1) {
-      await new Promise(resolve => setTimeout(resolve, 50));
-      survivors = survivors.filter(alive);
-    }
-    return survivors;
-  }
-
-  // Retries deletion of profiles whose Chromium was still alive at stop.
-  async function retryRetainedProfiles() {
-    for (const [profileDir, retained] of [...retainedProfiles]) {
-      if (!retained.exited) {
-        try { retained.child?.kill?.("SIGKILL"); } catch { /* Already gone. */ }
-        continue;
-      }
-      retained.tree = await killSurvivors(retained.tree);
-      if (retained.tree.length) continue;
-      await rm(profileDir, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 }).catch(() => {});
-      retainedProfiles.delete(profileDir);
-    }
-  }
-
-  // A previous server instance may have left Chromium processes and profiles
-  // behind (crash, SIGKILL). They are killed and deleted before any start.
-  // Profiles are named after the server pid that owns them, so a second
-  // server started on the same config dir leaves a live server's browsers alone.
-  const profilePrefix = join(profilesDir, "remote-");
-  const ownedByLiveServer = name => {
-    const owner = Number(/^remote-(\d+)-/.exec(name)?.[1]);
-    return Number.isInteger(owner) && owner > 0 && owner !== process.pid && isProcessAlive(owner);
-  };
-  async function reclaimOrphans() {
-    const table = listProcesses() || [];
-    const orphans = table.filter(entry => String(entry.cmdline || "").split("\0").some(arg => {
-      if (!arg.startsWith("--user-data-dir=" + profilePrefix)) return false;
-      return !ownedByLiveServer(arg.slice("--user-data-dir=".length + profilesDir.length + 1).split("/")[0]);
-    }));
-    const survivors = await killSurvivors(orphans.map(({ pid, startTime }) => ({ pid, startTime })));
-    let names = [];
-    try { names = await readdir(profilesDir); } catch { /* No profiles yet. */ }
-    const busy = new Set(survivors.map(entry => table.find(row => row.pid === entry.pid)?.cmdline || ""));
-    let removed = 0;
-    for (const name of names) {
-      if (!name.startsWith("remote-") || ownedByLiveServer(name)) continue;
-      const dir = join(profilesDir, name);
-      if ([...busy].some(cmdline => cmdline.includes("--user-data-dir=" + dir))) continue;
-      await rm(dir, { recursive: true, force: true }).catch(() => {});
-      removed += 1;
-    }
-    return { killed: orphans.length - survivors.length, survivors: survivors.length, removedProfiles: removed };
-  }
+  const { killSurvivors, retryRetainedProfiles, reclaimOrphans } = createBrowserProcessLifecycle({
+    profilesDir,
+    listProcesses,
+    killProcess,
+    isProcessAlive,
+    retainedProfiles
+  });
   const reclaimed = reclaimOrphans().catch(() => ({ killed: 0, survivors: 0, removedProfiles: 0 }));
 
   function contextFor(project) {
@@ -941,7 +816,12 @@ export function createBrowserSessionManager({
           socketPath: relaySocket,
           host: previewConnectHost,
           port: policy.port,
-          allow: () => Boolean(owner.session?.active) && readPreviewListener(preview.host, preview.port) === previewListener
+          allow: createPreviewRelayOwnershipGuard({
+            owner,
+            preview,
+            expectedListener: previewListener,
+            readPreviewListener
+          })
         });
       } catch (error) {
         await cleanupStartFiles();

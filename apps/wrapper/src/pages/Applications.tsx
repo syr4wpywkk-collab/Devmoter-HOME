@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { bytes, get, post, request, time, ApiError } from "../api.ts";
+import { bytes, get, post, request, time, ApiError, isHomeMounted } from "../api.ts";
 import type { Shared } from "../App.tsx";
 import type { AppView, Manifest } from "../types.ts";
 import { PageHeader, StatusText, Empty, ErrorText } from "./common.tsx";
@@ -49,6 +49,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
   useEffect(() => { void load(); }, [id]);
 
   async function act(label: string, fn: () => Promise<unknown>, after?: (r: unknown) => void) {
+    if (isHomeMounted()) return;
     setBusy(label);
     setError(null);
     setNotice(null);
@@ -78,7 +79,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
       <ErrorText error={error} />
       {notice && <p className="notice" role="status">{notice.text} {notice.href && <a href={notice.href} download>ダウンロード</a>}</p>}
 
-      <div className="toolbar" aria-label="操作">
+      {isHomeMounted() ? <p className="muted">アプリの変更・起動・配布はホスト上のみ利用可能です。</p> : <div className="toolbar" aria-label="操作">
         {!approved && <button type="button" className="primary" disabled={!!busy || quarantined} onClick={() => act("approve", () => post(`/api/apps/${id}/approve`, { hash: app.manifestHash }))}>Manifest を承認</button>}
         <button type="button" className={approved && !app.currentBuild ? "primary" : ""} disabled={!!busy || !approved || quarantined} onClick={() => act("build", () => post(`/api/apps/${id}/build`))}>{busy === "build" ? "ビルド中…" : "ビルド"}</button>
         {running ? (
@@ -97,7 +98,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
         {quarantined
           ? <button type="button" disabled={!!busy} onClick={() => act("release", () => post(`/api/apps/${id}/release`))}>隔離を解除</button>
           : <button type="button" disabled={!!busy} onClick={() => act("quarantine", () => post(`/api/apps/${id}/quarantine`, { reason: "手動で隔離" }))}>隔離</button>}
-      </div>
+      </div>}
 
       <section className="section">
         <h2>進行状況</h2>
@@ -138,7 +139,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
                   <td className="mono">{b.id}{b.id === app.currentBuild && <span className="muted">（現在）</span>}</td>
                   <td className={b.ok ? "yes" : "no"}>{b.ok ? "成功" : "失敗"}</td>
                   <td className="num">{b.files}</td>
-                  <td>{b.ok && b.id !== app.currentBuild && <button type="button" className="link" disabled={!!busy} onClick={() => act("rollback", () => post(`/api/apps/${id}/rollback`, { buildId: b.id }))}>この版に戻す</button>}</td>
+                  <td>{!isHomeMounted() && b.ok && b.id !== app.currentBuild && <button type="button" className="link" disabled={!!busy} onClick={() => act("rollback", () => post(`/api/apps/${id}/rollback`, { buildId: b.id }))}>この版に戻す</button>}</td>
                 </tr>
               ))}</tbody>
             </table>
@@ -150,7 +151,7 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
               <table>
                 <thead><tr><th scope="col">種類</th><th scope="col">ファイル</th><th scope="col" className="num">サイズ</th><th scope="col">SHA-256</th><th scope="col">作成</th></tr></thead>
                 <tbody>{app.artifacts.map((a) => (
-                  <tr key={a.name}><td>{a.kind === "apk" ? "Android APK（debug）" : "iOS Xcode プロジェクト"}</td><td className="mono"><a href={`/api/exports/${a.name}`} download>{a.name}</a></td><td className="num">{bytes(a.bytes)}</td><td className="mono" title={a.digest ?? "旧形式の記録"}>{a.digest ? `${a.digest.slice(0, 12)}…` : "—"}</td><td>{time(a.at)}</td></tr>
+                  <tr key={a.name}><td>{a.kind === "apk" ? "Android APK（debug）" : "iOS Xcode プロジェクト"}</td><td className="mono">{isHomeMounted() ? a.name : <a href={`/api/exports/${a.name}`} download>{a.name}</a>}</td><td className="num">{bytes(a.bytes)}</td><td className="mono" title={a.digest ?? "旧形式の記録"}>{a.digest ? `${a.digest.slice(0, 12)}…` : "—"}</td><td>{time(a.at)}</td></tr>
                 ))}</tbody>
               </table>
             </>
@@ -160,13 +161,13 @@ function AppDetail({ id, refresh, go }: Shared & { id: string }) {
         </div>
       </section>
 
-      <section className="section danger">
+      {!isHomeMounted() && <section className="section danger">
         <h2>削除</h2>
         <p>アプリの削除とデータの削除は別です。データを残すと Wrapper のデータフォルダの <span className="mono">retained/</span> に移します。</p>
         <label className="check"><input type="checkbox" checked={deleteData} onChange={(e) => setDeleteData(e.target.checked)} /> データ（SQLite など）も削除する</label>
         <label className="field">確認のため <span className="mono">{id}</span> と入力<input value={confirm} onChange={(e) => setConfirm(e.target.value)} autoComplete="off" /></label>
         <button type="button" className="destructive" disabled={confirm !== id || !!busy} onClick={() => act("delete", () => request("DELETE", `/api/apps/${id}`, { confirm, deleteData }), () => go("apps"))}>削除する</button>
-      </section>
+      </section>}
     </>
   );
 }

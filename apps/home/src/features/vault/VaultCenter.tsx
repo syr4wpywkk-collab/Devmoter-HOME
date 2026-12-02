@@ -97,7 +97,7 @@ export function VaultCenter() {
       <p className="dm-muted">{t("vault.intro")}</p>
       {loadFailed ? <p className="dm-login__error" role="alert">{t("vault.loadFailed")}</p> : null}
       {data === null && !loadFailed ? <p className="dm-muted">{t("overview.connecting")}</p> : null}
-      {data && !data.status.initialized ? <p className="dm-muted">{t("vault.notInitialized")} <code>devmoter-security vault init</code></p> : null}
+      {data && !data.status.initialized ? <p className="dm-muted">{t("vault.notInitialized")} <code>devmoter security vault init</code></p> : null}
       {data?.status.initialized ? (
         <>
           <dl className="dm-facts">

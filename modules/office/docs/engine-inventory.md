@@ -25,3 +25,7 @@ Status: repository integration inventory for the `integration/modules-office` tr
 - FAST and DevAgent can depend on the canonical in-process API without sharing a process or runtime with Office. Actual FAST/DevAgent adoption belongs to those owning tracks and remains `not-integrated` in the manifest.
 - Removing FAST vendor copies, refreshing generated bundles, or moving the DOCX engine would alter FAST-owned code and is deliberately outside this track.
 - Artifact bytes remain owned by the consuming module/store. Office only produces metadata (name, digest, size, format and truthful operations) suitable for a future artifact contract.
+
+## 2026-12-01 FAST path verification
+
+FAST's generated Office bundles were produced from its vendor copies, not directly from these canonical packages. The runtime gaps observed were the OOXML ZIP/XML input gates and the drifted calc-wasm artifact. FAST now imports the canonical `office-ooxml` safety gate in-process before XLSX/PPTX parsing and imports the canonical XLSX calculation adapter for artifacts that expose the required WASM interface. The generated bundles themselves still need an owner-side rebuild/revendor before the full document IO path can be described as canonical. DOCX remains outside `modules/office` as documented above.

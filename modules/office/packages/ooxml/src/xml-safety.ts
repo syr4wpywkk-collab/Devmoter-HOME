@@ -124,14 +124,15 @@ export function assertXmlWithinLimits(
       if (expected !== tagName) throw malformed("mismatched closing tag");
     } else {
       const selfClosing = /\/\s*$/u.test(xml.slice(open + 1, end));
+      const nextDepth = elementStack.length + 1;
+      if (nextDepth > limits.maxDepth) {
+        throw new XmlSafetyError(
+          "xml_too_deep",
+          `xml rejected: nesting depth exceeds the ${limits.maxDepth} limit`,
+        );
+      }
       if (!selfClosing) {
         elementStack.push(tagName);
-        if (elementStack.length > limits.maxDepth) {
-          throw new XmlSafetyError(
-            "xml_too_deep",
-            `xml rejected: nesting depth exceeds the ${limits.maxDepth} limit`,
-          );
-        }
       }
     }
     position = end + 1;

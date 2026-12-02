@@ -84,11 +84,32 @@ export function isApiPath(value: unknown): value is string {
 /** Secret-looking field names are forbidden in machine-readable details and event data. */
 export const SECRET_FIELD_PATTERN = /pass(word)?|secret|token|api[_-]?key|authorization|cookie|private[_-]?key|recovery[_-]?key/i;
 
+export const SECRET_VALUE_PATTERN = new RegExp([
+  "-----BEGIN [A-Z ]*PRIVATE KEY-----",
+  "\\bsk(?:-|_)(?:live_|test_)?[A-Za-z0-9_-]{8,}",
+  "\\bgh[pousr]_[A-Za-z0-9]{8,}",
+  "\\bgithub_pat_[A-Za-z0-9_]{8,}",
+  "\\bglpat-[A-Za-z0-9_-]{8,}",
+  "\\bxox[baprs]-[A-Za-z0-9-]{8,}",
+  "\\b(?:AKIA|ASIA)[0-9A-Z]{12,}",
+  "\\bAIza[0-9A-Za-z_-]{20,}",
+  "\\b(?:dsacap|dsarec|dsasess|dsasvc|dsadev|dmb)_[0-9A-Za-z_-]{8,}",
+  "\\b(?:pass(?:word)?|secret|token|api[_-]?key)\\s*[:=]\\s*[\"']?[^\\s\"']{8,}",
+  "\\b(?:bearer|basic)\\s+[A-Za-z0-9._~+/=-]{8,}"
+].join("|"), "i");
+
+export function containsSecretLikeValue(value: unknown, depth = 0): boolean {
+  if (typeof value === "string") return SECRET_VALUE_PATTERN.test(value);
+  if (depth > 12 || value === null || typeof value !== "object") return false;
+  if (Array.isArray(value)) return value.some((entry) => containsSecretLikeValue(entry, depth + 1));
+  return Object.values(value as Record<string, unknown>).some((entry) => containsSecretLikeValue(entry, depth + 1));
+}
+
 export function hasSecretLikeKey(value: unknown, keyPattern: RegExp = SECRET_FIELD_PATTERN, depth = 0): boolean {
   if (depth > 12 || value === null || typeof value !== "object") return false;
-  if (Array.isArray(value)) return value.some((entry) => hasSecretLikeKey(entry, keyPattern, depth + 1));
+  if (Array.isArray(value)) return value.some((entry) => containsSecretLikeValue(entry) || hasSecretLikeKey(entry, keyPattern, depth + 1));
   return Object.entries(value as Record<string, unknown>).some(
-    ([key, entry]) => keyPattern.test(key) || hasSecretLikeKey(entry, keyPattern, depth + 1)
+    ([key, entry]) => keyPattern.test(key) || containsSecretLikeValue(entry) || hasSecretLikeKey(entry, keyPattern, depth + 1)
   );
 }
 
@@ -115,6 +136,7 @@ export function validateDetails(value: unknown, path: string, issues: ContractIs
     if (!scalar) issues.push(issue(`${path}.${key}`, "invalid_value", "details values must be strings, finite numbers, booleans or null"));
     if (typeof entry === "string" && entry.length > 300) issues.push(issue(`${path}.${key}`, "too_long", "string details are capped at 300 characters"));
     if (typeof entry === "string" && /[\u0000-\u001f\u007f]/.test(entry)) issues.push(issue(`${path}.${key}`, "unsafe_text", "string details must not contain control characters"));
+    if (containsSecretLikeValue(entry)) issues.push(issue(`${path}.${key}`, "secret_value", "details values must not contain secret-shaped material"));
   }
 }
 

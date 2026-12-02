@@ -31,3 +31,24 @@ test('Git failures offer an actual read-only retry and closing restores focus an
  const retry=w.document.querySelector('.pocket-git-empty button');assert.ok(retry);retry.click();await settle();assert.equal(attempts,2);
  w.document.querySelector('#pocketGitClose').click();assert.equal(w.document.body.style.overflow,'');assert.equal(w.document.activeElement.id,'entry');
 });
+
+test('Git metadata distinguishes untracked and modified files without line counts',async t=>{
+ const dom=new JSDOM('<body></body>',{url:'http://localhost',runScripts:'outside-only'});
+ t.after(()=>dom.window.close());
+ const w=dom.window;
+ w.exports={};
+ w.require=name=>name==='./i18n'?i18nCore:name==='./fetch-with-timeout.mjs'?fetchTimeout:{};
+ w.matchMedia=()=>({matches:false});
+ w.fetch=async url=>new Response(JSON.stringify(url==='/api/projects'
+  ?{projects:[{id:'p1',name:'A',path:'/a'}]}
+  :url.includes('/git/status')?{isGit:true,branch:'main',modified:1,untracked:1}
+  :{files:[
+   {path:'new.md',status:['untracked'],additions:null,deletions:null},
+   {path:'old.md',status:['modified'],additions:null,deletions:null}
+  ],total:2,hasMore:false}));
+ w.eval(compiled);
+ w.exports.mountWorkspaceTools();
+ w.document.querySelector('.pocket-git-trigger').click();
+ await settle();await settle();
+ assert.deepEqual([...w.document.querySelectorAll('.pocket-git-file-copy small')].map(e=>e.textContent),['new file','modified']);
+});
