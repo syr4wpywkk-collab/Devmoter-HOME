@@ -3,6 +3,7 @@
 // come from wrapper.manifest.json next to it. Binds 127.0.0.1 only.
 
 export const SERVER_MJS = String.raw`import http from "node:http";
+import https from "node:https";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
@@ -125,17 +126,53 @@ function localAddress(a) {
 }
 // A hostname from the API spec must not resolve to metadata/link-local/reserved addresses, nor to
 // loopback/private ones unless the approved base URL names a local address literally.
-async function targetRefusal(url) {
+// Returns the validated addresses so the connection can be pinned to one of them: resolving
+// again at connect time (as global fetch does) would let a changed DNS answer redirect the
+// request to an address this check never approved (DNS rebinding).
+async function resolveTarget(url) {
   const host = url.hostname.replace(/^\[|\]$/g, "");
   const literal = net.isIP(host) !== 0 || host === "localhost";
   let addrs;
-  try { addrs = literal && host !== "localhost" ? [host] : (await dns.lookup(host, { all: true })).map((r) => r.address); }
-  catch { return "API host does not resolve"; }
+  try {
+    addrs = literal && host !== "localhost"
+      ? [{ address: host, family: net.isIP(host) }]
+      : (await dns.lookup(host, { all: true })).map((r) => ({ address: r.address, family: r.family }));
+  } catch { return { refusal: "API host does not resolve" }; }
+  if (addrs.length === 0) return { refusal: "API host does not resolve" };
   for (const a of addrs) {
-    if (unsafeAddress(a)) return "API host resolves to a blocked address";
-    if (localAddress(a) && !literal) return "API host name resolves to a local address";
+    if (unsafeAddress(a.address)) return { refusal: "API host resolves to a blocked address" };
+    if (localAddress(a.address) && !literal) return { refusal: "API host name resolves to a local address" };
   }
-  return null;
+  return { addrs };
+}
+// Upstream request pinned to one validated address. The custom lookup answers with that
+// address only, so no second DNS resolution happens at connect time (and no env proxy is
+// consulted: a proxy would resolve the hostname itself and defeat the pinning). For HTTPS,
+// TLS still verifies the hostname (SNI + certificate); only the TCP target is the pinned IP.
+function fetchPinned(target, headers, pinned) {
+  return new Promise((resolvePromise, reject) => {
+    const transport = target.protocol === "https:" ? https : http;
+    const lookup = (hostname, options, callback) => {
+      if (typeof options === "function") { callback = options; options = {}; }
+      callback(null, pinned.address, pinned.family);
+    };
+    const req = transport.request(target, { method: "GET", headers, lookup, timeout: 10000 }, (res) => {
+      const status = res.statusCode ?? 0;
+      if (status >= 300 && status < 400) { res.destroy(); resolvePromise({ status, body: null, tooLarge: false }); return; }
+      const chunks = []; let size = 0; let tooLarge = false;
+      res.on("data", (chunk) => {
+        if (tooLarge) return;
+        size += chunk.length;
+        if (size > 1024 * 1024) { tooLarge = true; req.destroy(); resolvePromise({ status, body: null, tooLarge: true }); return; }
+        chunks.push(chunk);
+      });
+      res.on("end", () => { if (!tooLarge) resolvePromise({ status, body: Buffer.concat(chunks).toString("utf8"), tooLarge: false }); });
+      res.on("error", (error) => { if (!tooLarge) reject(error); });
+    });
+    req.on("timeout", () => req.destroy(new Error("API request timed out")));
+    req.on("error", reject);
+    req.end();
+  });
 }
 function redactDeep(value, secret) {
   if (JSON.isRawJSON(value)) return value;
@@ -151,8 +188,8 @@ async function handleGateway(req, res, opId) {
   if (!op || !manifest.target.apiBaseUrl) return send(res, 404, { error: "unknown operation" });
   const target = new URL(manifest.target.apiBaseUrl.replace(/\/+$/, "") + op.path);
   if (!ORIGINS.has(target.origin)) return send(res, 403, { error: "API origin is not allowed by the manifest" });
-  const refusal = await targetRefusal(target);
-  if (refusal) return send(res, 403, { error: refusal });
+  const resolved = await resolveTarget(target);
+  if (resolved.refusal) return send(res, 403, { error: resolved.refusal });
   const headers = { accept: "application/json" };
   let secretValue = null;
   for (const s of manifest.secrets) {
@@ -160,23 +197,18 @@ async function handleGateway(req, res, opId) {
     if (!value) return send(res, 503, { error: "credential reference " + s.id + " is not configured" });
     if (s.header) { headers[s.header.toLowerCase()] = (s.scheme || "") + value; secretValue = value; }
   }
+  // The connection goes to the address the policy just approved — never to
+  // whatever a second DNS lookup would return.
+  const pinned = resolved.addrs[0];
   let upstream;
   try {
-    upstream = await fetch(target, { headers, redirect: "manual", signal: AbortSignal.timeout(10000) });
+    upstream = await fetchPinned(target, headers, pinned);
   } catch (e) {
     return send(res, 502, { error: "API unreachable" });
   }
   if (upstream.status >= 300 && upstream.status < 400) return send(res, 502, { error: "API redirect refused" });
-  const reader = upstream.body ? upstream.body.getReader() : null;
-  const chunks = []; let size = 0;
-  while (reader) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    size += value.length;
-    if (size > 1024 * 1024) { await reader.cancel(); return send(res, 502, { error: "API response larger than 1 MB" }); }
-    chunks.push(value);
-  }
-  let text = Buffer.concat(chunks).toString("utf8");
+  if (upstream.tooLarge) return send(res, 502, { error: "API response larger than 1 MB" });
+  let text = upstream.body;
   let parsed;
   try {
     // Numbers keep their exact source text (no rounding, no overflow to null); a number containing the key is redacted.
@@ -186,7 +218,7 @@ async function handleGateway(req, res, opId) {
       return String(value) === context.source ? value : JSON.rawJSON(context.source);
     });
   } catch { return send(res, 502, { error: "API did not return JSON" }); }
-  if (!upstream.ok) return send(res, 502, { error: "API returned " + upstream.status });
+  if (upstream.status < 200 || upstream.status >= 300) return send(res, 502, { error: "API returned " + upstream.status });
   // Without a key the response passes through byte for byte. With a key it is always re-serialized from the
   // parsed value, so escaped spellings and overwritten duplicate members cannot carry the key past redaction.
   if (!secretValue) return send(res, 200, text);
