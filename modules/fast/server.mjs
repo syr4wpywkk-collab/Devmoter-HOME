@@ -92,6 +92,10 @@ import { createKnowledgeApi } from "./server/knowledge-api.mjs";
 import { createPromptTemplateStore } from "./server/prompt-template-store.mjs";
 import { createPromptTemplateApi, isPromptTemplatePath } from "./server/prompt-template-api.mjs";
 import { createAgentRunService } from "./server/agent-run-service.mjs";
+import { HOME_CHAT_READ_PATH, readDelegatedThread } from "./server/home-chat-read.mjs";
+import { HOME_CHAT_SEND_PATH, claimSend, prepareDelegatedSend } from "./server/home-chat-send.mjs";
+import { HOME_CHAT_INTERRUPT_PATH, interruptDelegatedTurn } from "./server/home-chat-interrupt.mjs";
+import { HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH, projectPendingApprovals, declineDelegatedApproval, acceptDelegatedApproval } from "./server/home-chat-approval.mjs";
 import { assertDefenseAllows, defenseGateFromEnv, FAST_AGENT_PRINCIPAL } from "./server/security-agent-gate.mjs";
 import { createAgentRunApi } from "./server/agent-run-api.mjs";
 import { createSetupStatus } from "./server/setup/engine.mjs";
@@ -2792,9 +2796,9 @@ async function proxy(req, res, { upstreamUrl, policyPath }) {
   }
 }
 
-async function codexRpc(req, res) {
+async function codexRpc(req, res, delegatedPayload = null) {
   try {
-    const payload = await readJson(req, 2 * 1024 * 1024);
+    const payload = delegatedPayload ?? await readJson(req, 2 * 1024 * 1024);
     const method = payload?.method;
     let params = payload?.params ?? {};
 
@@ -2865,8 +2869,17 @@ async function codexRpc(req, res) {
       params,
       inventoryMethod ? { timeoutMs: 8000 } : {}
     );
+    if (delegatedPayload) {
+      const turnId = result?.turn?.id;
+      if (typeof turnId !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(turnId)) {
+        json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return;
+      }
+      json(res, 200, { version: 1, backend: "codex", accepted: true, turnId });
+      return;
+    }
     json(res, 200, { result });
   } catch (error) {
+    if (delegatedPayload) { json(res, 502, { error: "send-outcome-unknown", outcome: "unknown" }); return; }
     const message = errorMessage(error);
     const status = Number(error?.status || (message === "Request body too large" ? 413 : 502));
     const code = launchCode(error);
@@ -3519,6 +3532,95 @@ const server = http.createServer(async (req, res) => {
     if ((req.method === "GET" || req.method === "HEAD") && PUBLIC_STATIC_PATHS.has(url.pathname)) {
       res.setHeader("cache-control", "no-store");
       await serveStatic(req, res, { allowSpaFallback: false });
+      return;
+    }
+
+    if ([HOME_CHAT_READ_PATH, HOME_CHAT_SEND_PATH, HOME_CHAT_INTERRUPT_PATH, HOME_CHAT_DECLINE_PATH, HOME_CHAT_ACCEPT_PATH].includes(url.pathname)) {
+      const sending = url.pathname === HOME_CHAT_SEND_PATH;
+      const interrupting = url.pathname === HOME_CHAT_INTERRUPT_PATH;
+      const declining = url.pathname === HOME_CHAT_DECLINE_PATH;
+      const accepting = url.pathname === HOME_CHAT_ACCEPT_PATH;
+      if (accepting && (process.env.DEVMOTER_HOME_FAST_ACCEPT !== "1" || process.env.DEVMOTER_HOME_FAST_DECLINE !== "1")) { json(res, 404, { error: "not-found" }); return; }
+      if (declining && process.env.DEVMOTER_HOME_FAST_DECLINE !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (interrupting && process.env.DEVMOTER_HOME_FAST_INTERRUPT !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (sending && process.env.DEVMOTER_HOME_FAST_SEND !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (process.env.DEVMOTER_HOME_FAST_CHAT !== "1") { json(res, 404, { error: "not-found" }); return; }
+      if (req.method !== "POST") { json(res, 405, { error: "method-not-allowed" }); return; }
+      if (!isLoopbackAddress(req.socket.remoteAddress) || !isLoopbackHost(req.headers.host) || req.headers.origin ||
+          req.headers["x-forwarded-host"] || req.headers["x-forwarded-for"] || req.headers.cookie ||
+          String(req.headers["content-type"] || "").split(";")[0].trim().toLowerCase() !== "application/json") {
+        json(res, 403, { error: "local-service-only" }); return;
+      }
+      // Keep the existing FAST passkey step-up intact. Delegation does not yet carry
+      // a verified FAST-compatible passkey assurance, so refuse rather than bypass it.
+      if (await stepUpRequired(req, null)) { json(res, 403, { error: "fast-passkey-required" }); return; }
+      const owner = String(process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER || "").trim();
+      if (!owner || !securityAgentGate) { json(res, 503, { error: "delegation-unavailable" }); return; }
+      const serviceAuth = await homeIntegrationAuth.authenticate(req);
+      if (!serviceAuth.ok) { json(res, serviceAuth.status || 403, { error: "service-denied" }); return; }
+      let payload;
+      try { payload = await readJson(req, sending ? 128 * 1024 : 4096); }
+      catch { json(res, 400, { error: "invalid-request" }); return; }
+      if (accepting) {
+        const reply = await acceptDelegatedApproval(payload, {
+          authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatAccept(ticket, threadId, turnId, approvalId)) === owner,
+          requests: codex.serverRequests,
+          safety, redact: redactText,
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          accept: (id, decision) => codex.respondApproval(id, decision)
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (declining) {
+        const reply = await declineDelegatedApproval(payload, {
+          authorize: async ({ ticket, threadId, turnId, approvalId }) => (await securityAgentGate.redeemChatDecline(ticket, threadId, turnId, approvalId)) === owner,
+          requests: codex.serverRequests,
+          decline: (id, decision) => codex.respondApproval(id, decision)
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (interrupting) {
+        const reply = await interruptDelegatedTurn(payload, {
+          authorize: async ({ ticket, threadId, turnId }) => (await securityAgentGate.redeemChatInterrupt(ticket, threadId, turnId)) === owner,
+          readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true }, { timeoutMs: 5000 }),
+          interrupt: (threadId, turnId) => codex.request("turn/interrupt", { threadId, turnId }, { timeoutMs: 5000 })
+        });
+        res.setHeader("cache-control", "no-store");
+        json(res, reply.status, reply.body);
+        return;
+      }
+      if (sending) {
+        const prepared = await prepareDelegatedSend(payload, {
+          authorize: async ({ ticket, threadId, requestId }, digest) => {
+            const verified = await securityAgentGate.redeemChatSend(ticket, threadId, requestId, digest);
+            return verified === owner ? verified : null;
+          },
+          checkExecution: async () => {
+            assertExternalBackendExecutionAllowed("codex");
+            await assertDefenseAllows(securityAgentGate, FAST_AGENT_PRINCIPAL, "tool_execution");
+          },
+          claim: (actor, threadId, requestId) => claimSend(join(PROJECT_CONFIG_DIR, "home-chat-claims"), actor, threadId, requestId)
+        });
+        if (!prepared.payload) { json(res, prepared.status, prepared.body); return; }
+        await codexRpc(req, res, prepared.payload);
+        return;
+      }
+      const reply = await readDelegatedThread(payload, {
+        authorize: async ({ ticket, threadId }) => (await securityAgentGate.redeemChatRead(ticket, threadId)) === owner,
+        readThread: threadId => codex.request("thread/read", { threadId, includeTurns: true })
+      });
+      res.setHeader("cache-control", "no-store");
+      if (reply.status === 200 && process.env.DEVMOTER_HOME_FAST_DECLINE === "1") {
+        reply.body.approvals = projectPendingApprovals(codex.serverRequests, reply.body.threadId, reply.body.execution?.turnId, redactText, safety, process.env.DEVMOTER_HOME_FAST_ACCEPT === "1");
+      }
+      json(res, reply.status, reply.body);
       return;
     }
 
@@ -4773,12 +4875,12 @@ server.on("close", () => {
 
 server.listen(PORT, HOST, () => {
   console.log(`DevMoter FAST: http://${HOST}:${PORT}`);
-  console.log(`DevMoter auth: enabled for ${DEVMOTER_AUTH_USERNAME}`);
-  console.log(`OpenCode upstream: ${OPENCODE_URL}`);
-  console.log(`OpenCode directory: ${OPENCODE_DIRECTORY}`);
-  console.log(`Codex binary: ${process.env.CODEX_BIN || "codex"}`);
-  console.log(`Codex cwd: ${process.env.CODEX_CWD || process.cwd()}`);
-  console.log(`Devin binary: ${process.env.DEVIN_BIN || "devin"}`);
+  console.log(`DevMoter auth: enabled for ${redactLog(DEVMOTER_AUTH_USERNAME)}`);
+  console.log(`OpenCode upstream: ${redactLog(OPENCODE_URL)}`);
+  console.log(`OpenCode directory: ${redactLog(OPENCODE_DIRECTORY)}`);
+  console.log(`Codex binary: ${redactLog(process.env.CODEX_BIN || "codex")}`);
+  console.log(`Codex cwd: ${redactLog(process.env.CODEX_CWD || process.cwd())}`);
+  console.log(`Devin binary: ${redactLog(process.env.DEVIN_BIN || "devin")}`);
   controlPlane.start();
   void controlPlane.dispatchEvent("devmoter.lifecycle", "server.started", {
     startedAt: Date.now(),

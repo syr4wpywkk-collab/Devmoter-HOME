@@ -1,3 +1,4 @@
+import { fastAppPath, isFastHomeMounted } from "./home-mount-paths.mjs";
 import { formatCodexResetTime as formatResetTime, codexFeedbackKey as feedbackKey } from "./codex/presentation";
 import { getAppDefinition } from "./app-registry";
 import { cxIcons } from "./codex/icons";
@@ -408,7 +409,7 @@ export function mountCodexRemote(
   const transcript = root.querySelector<HTMLDivElement>("#cxTranscript")!;
   let followsBottom = true;
   const followLatest = () => {
-    enforceTranscriptLimit(transcript);
+    trimTranscript();
     if (followsBottom) transcript.scrollTop = transcript.scrollHeight;
   };
   transcript.addEventListener("scroll", () => {
@@ -417,15 +418,10 @@ export function mountCodexRemote(
 
   const TRANSCRIPT_NODE_LIMIT = 400;
   function trimTranscript() {
-    if (transcript.childElementCount <= TRANSCRIPT_NODE_LIMIT) return;
-
     const activeRow = activeAssistantBubble?.closest(".cx-message-row") ?? null;
-    let candidate = transcript.firstElementChild;
-    while (transcript.childElementCount > TRANSCRIPT_NODE_LIMIT && candidate) {
-      const next = candidate.nextElementSibling;
-      if (candidate !== activeRow) candidate.remove();
-      candidate = next;
-    }
+    enforceTranscriptLimit(transcript, TRANSCRIPT_NODE_LIMIT, {
+      protect: node => node === activeRow
+    });
   }
   const approval = root.querySelector<HTMLDivElement>("#cxApproval")!;
   const approvalTitle = root.querySelector<HTMLElement>("#cxApprovalTitle")!;
@@ -831,7 +827,7 @@ export function mountCodexRemote(
     try {
       res = await fetchWithTimeout(
         (input, request) => fetch(input, request),
-        `/api/projects${path}`,
+        fastAppPath(`/api/projects${path}`),
         {
           ...init,
           headers: {
@@ -1023,7 +1019,7 @@ export function mountCodexRemote(
     try {
       res = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/codex/rpc",
+        fastAppPath("/api/codex/rpc"),
         {
           method: "POST",
           headers: {
@@ -1795,7 +1791,7 @@ export function mountCodexRemote(
 
   async function sessionDeveloperInstructions() {
     if (!activeProject?.id) return "";
-    const response = await fetch("/api/dev/session-context?projectId=" + encodeURIComponent(activeProject.id), { cache: "no-store" });
+    const response = await fetch(fastAppPath("/api/dev/session-context?projectId=" + encodeURIComponent(activeProject.id)), { cache: "no-store" });
     const payload = await response.json().catch(() => ({}));
     if (!response.ok) throw new Error(payload?.error ? translateServerMessage(String(payload.error)) : t("codex.chat.rulesLoadFailed"));
     return typeof payload?.developerInstructions === "string" ? payload.developerInstructions : "";
@@ -1898,7 +1894,7 @@ export function mountCodexRemote(
     const dataUrl = await fileToDataUrl(blob);
     const res = await fetchWithTimeout(
       (input, init) => fetch(input, init),
-      "/api/codex/upload",
+      fastAppPath("/api/codex/upload"),
       {
         method: "POST",
         headers: {
@@ -2077,6 +2073,10 @@ export function mountCodexRemote(
     }
     const text = promptInput.value.trim();
     if (!text && pendingAttachments.length === 0) return;
+    if (isFastHomeMounted() && (pendingAttachments.length || selectedContextRefs.length || activeSkillInputs(activeThreadId || "").length)) {
+      addMessage("system", "遠隔基本版はテキスト送信のみ対応しています。添付・参照・スキル付き操作はホスト上で行ってください。");
+      return;
+    }
 
     if (text) {
       try {
@@ -2292,11 +2292,11 @@ export function mountCodexRemote(
     for (let page = 0; page < 4; page += 1) {
       const response = await fetchWithTimeout(
         (input, init) => fetch(input, init),
-        "/api/workspace-control/events?sessionId=" +
+        fastAppPath("/api/workspace-control/events?sessionId=" +
           encodeURIComponent(threadId) +
           "&after=" +
           encodeURIComponent(cursor) +
-          "&limit=500",
+          "&limit=500"),
         { cache: "no-store" },
         REMOTE_REQUEST_TIMEOUT_MS,
         () => new Error(t("codex.reconnect.replayTimeout"))
@@ -2372,7 +2372,7 @@ export function mountCodexRemote(
     if (!shouldOpenEventSource(online, Boolean(events))) return;
     // A background tab holds no stream: HTTP/1.1 allows only six per host (#772).
     if (document.visibilityState === "hidden") return;
-    events = new EventSource("/api/codex/events");
+    events = new EventSource(fastAppPath("/api/codex/events"));
 
     events.onopen = () => {
       reconnectAttempts = 0;
@@ -2522,6 +2522,10 @@ export function mountCodexRemote(
         return;
       }
 
+      if (isFastHomeMounted()) {
+        renderApprovalRequest(request, "承認はホスト上のFASTで行ってください。遠隔版では拒否のみ可能です。");
+        return;
+      }
       const command = String(request.params?.command || "");
       const scope = codexPermissionScope(request);
       let loopState: LoopResult | null = null;
@@ -2543,7 +2547,7 @@ export function mountCodexRemote(
         const remembered = await matchRememberedPermission(scope, command || undefined);
         if (remembered.matched && !remembered.blockedByRisk && !loopState?.paused) {
           const autoOperationId = `codex-remembered-${String(request.id)}`;
-          const auto = await fetch("/api/codex/approval", {
+          const auto = await fetch(fastAppPath("/api/codex/approval"), {
             method: "POST",
             headers: {
               "content-type": "application/json",
@@ -2611,6 +2615,7 @@ export function mountCodexRemote(
     decision: "accept" | "acceptForSession" | "decline"
   ) {
     if (!pendingApproval) return;
+    if (isFastHomeMounted() && decision !== "decline") return;
 
     const request = pendingApproval;
     denyApproval.disabled = true;
@@ -2651,7 +2656,7 @@ export function mountCodexRemote(
 
       const approvalOperationId =
         `codex-approval-${String(request.id)}-${effectiveDecision}`;
-      const res = await fetch("/api/codex/approval", {
+      const res = await fetch(fastAppPath("/api/codex/approval"), {
         method: "POST",
         headers: {
           "content-type": "application/json",
@@ -2981,7 +2986,7 @@ export function mountCodexRemote(
       nextPage.disabled = true;
 
       try {
-        const authResponse = await fetch("/api/github/status", { cache: "no-store" });
+        const authResponse = await fetch(fastAppPath("/api/github/status"), { cache: "no-store" });
         const auth = await authResponse.json().catch(() => ({}));
         if (!authResponse.ok) {
           throw new Error(auth?.error ? translateServerMessage(String(auth.error)) : t("common.httpError", { status: authResponse.status }));
@@ -3002,7 +3007,7 @@ export function mountCodexRemote(
           page: String(page),
           visibility
         });
-        const response = await fetch(`/api/github/repos?${query.toString()}`, { cache: "no-store" });
+        const response = await fetch(fastAppPath(`/api/github/repos?${query.toString()}`), { cache: "no-store" });
         const result = await response.json().catch(() => ({}));
         if (!response.ok) {
           throw new Error(result?.error ? translateServerMessage(String(result.error)) : t("common.httpError", { status: response.status }));
@@ -3080,7 +3085,7 @@ export function mountCodexRemote(
     modalBody.textContent = t("codex.github.loadingBranches");
     try {
       const branchResponse = await fetch(
-        `/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/branches`,
+        fastAppPath(`/api/github/repos/${encodeURIComponent(repo.owner)}/${encodeURIComponent(repo.name)}/branches`),
         { cache: "no-store" }
       );
       const result = await branchResponse.json().catch(() => ({}));
@@ -3115,7 +3120,7 @@ export function mountCodexRemote(
         submit.disabled = true;
         error.classList.add("hidden");
         try {
-          const response = await fetch("/api/github/open", {
+          const response = await fetch(fastAppPath("/api/github/open"), {
             method: "POST",
             headers: { "content-type": "application/json", "x-pocket-operation-id": uid() },
             body: JSON.stringify({ owner: repo.owner, repo: repo.name, branch: select.value })

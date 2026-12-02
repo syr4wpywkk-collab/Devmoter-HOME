@@ -32,7 +32,15 @@ async function call<T>(method: "GET" | "POST", path: string, body?: unknown, sig
 
 export function isAuthStatus(v: unknown): v is HomeAuthStatus {
   const s = v as Partial<HomeAuthStatus> | null;
-  return !!s && (s.mode === "off" || s.mode === "required") && typeof s.agent === "string" && typeof s.configured === "boolean" && (s.passkeyRpId === null || typeof s.passkeyRpId === "string");
+  return (
+    !!s &&
+    (s.mode === "off" || s.mode === "required") &&
+    typeof s.agent === "string" &&
+    typeof s.configured === "boolean" &&
+    (s.passkeyRpId === null || typeof s.passkeyRpId === "string") &&
+    Array.isArray(s.passkeyOrigins) &&
+    s.passkeyOrigins.every((o) => typeof o === "string")
+  );
 }
 
 export async function fetchAuthStatus(signal?: AbortSignal): Promise<HomeAuthStatus> {

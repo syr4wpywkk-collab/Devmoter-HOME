@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./office.css";
 import { apiModelLabel } from "./api-model-label.mjs";
 import { formatDateTime, localeTag, t, translateServerMessage } from "./i18n";
@@ -245,7 +246,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
     const headers: Record<string, string> = { "content-type": "application/json" };
     const token = localStorage.getItem("devmoter-device-token");
     if (token) headers["x-devmoter-device-token"] = token;
-    const response = await fetch(path, {
+    const response = await fetch(fastAppPath(path), {
       method,
       headers,
       cache: "no-store",
@@ -772,15 +773,15 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
       const headers: Record<string, string> = {};
       const deviceToken = localStorage.getItem("devmoter-device-token");
       if (deviceToken) headers["x-devmoter-device-token"] = deviceToken;
-      const response = await fetch(`/api/office/documents/${data.id}/download`, { headers, cache: "no-store" });
+      const response = await fetch(fastAppPath(`/api/office/documents/${data.id}/download`), { headers, cache: "no-store" });
       if (!response.ok) throw new Error(t("office.requestFailed", { status: response.status }));
       const bytes = new Uint8Array(await response.arrayBuffer());
       if (token !== pdfRenderToken || doc?.id !== data.id || doc.revision !== data.revision) return;
       // The vendored pdfjs-dist legacy build is served statically (public/pdfjs)
       // — a variable specifier keeps it out of the app bundle.
-      const pdfjsUrl = "/pdfjs/pdf.mjs";
+      const pdfjsUrl = fastAppPath("/pdfjs/pdf.mjs");
       const pdfjs = (await import(/* @vite-ignore */ pdfjsUrl)) as typeof import("../vendor/pdfjs/pdf.mjs");
-      if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = "/pdfjs/pdf.worker.mjs";
+      if (pdfjs.GlobalWorkerOptions) pdfjs.GlobalWorkerOptions.workerSrc = fastAppPath("/pdfjs/pdf.worker.mjs");
       const pdf = await pdfjs.getDocument({ data: bytes, isEvalSupported: false }).promise;
       view.replaceChildren();
       const ratio = window.devicePixelRatio || 1;
@@ -1195,7 +1196,7 @@ export function openOffice(options: { configureAi?: () => void } = {}) {
   const download = async (revision?: string) => {
     if (!doc) return;
     if (!revision && !(await settle())) return;
-    window.location.assign(`/api/office/documents/${doc.id}/download${revision ? `?revision=${revision}` : ""}`);
+    window.location.assign(fastAppPath(`/api/office/documents/${doc.id}/download${revision ? `?revision=${revision}` : ""}`));
   };
 
   // ---------------------------------------------------------------- AI ---

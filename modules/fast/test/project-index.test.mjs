@@ -206,32 +206,26 @@ test("same-size same-mtime edits are not reused because inode change time is par
   }
 });
 
-test("rebuild operations are serialized per project", async () => {
-  const root = await mkdtemp(join(tmpdir(), "devmoter-index-serialized-"));
+test("overlapping rebuilds finish with the newest project deletion state", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-race-"));
   const projectRoot = join(root, "project");
   try {
     await mkdir(projectRoot, { recursive: true });
-    await writeFile(join(projectRoot, "README.md"), "serialized rebuild marker\n");
-    const project = { id: "p-serialized", name: "Serialized", path: projectRoot };
-    let releaseFirst;
-    let resolveCalls = 0;
-    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
-    const index = createProjectIndex({
-      stateDir: join(root, "state"),
-      resolveProject: async () => {
-        resolveCalls += 1;
-        if (resolveCalls === 1) await firstGate;
-        return project;
-      }
-    });
+    await writeFile(join(projectRoot, "remove.md"), "race deletion marker\n");
+    for (let count = 0; count < 80; count += 1) {
+      await writeFile(join(projectRoot, `file-${String(count).padStart(3, "0")}.md`), `padding ${count}\n`);
+    }
 
+    const project = { id: "p-race", name: "Race", path: projectRoot };
+    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
     const first = index.rebuild(project.id);
-    const second = index.rebuild(project.id);
     await new Promise(resolve => setImmediate(resolve));
-    assert.equal(resolveCalls, 1, "the second rebuild must not start while the first is in flight");
-    releaseFirst();
+    await rm(join(projectRoot, "remove.md"));
+    const second = index.rebuild(project.id);
     await Promise.all([first, second]);
-    assert.equal(resolveCalls, 2);
+
+    assert.equal((await index.search(project.id, "race deletion marker")).results.length, 0);
+    assert.equal((await index.repoMap(project.id)).files.some(file => file.path === "remove.md"), false);
   } finally {
     await rm(root, { recursive: true, force: true });
   }
@@ -267,7 +261,7 @@ test("remove is serialized behind an in-flight rebuild so an index cannot be res
   }
 });
 
-test("an orphaned or path-mismatched index cannot be searched", async () => {
+test("an index whose project path changed is stale and cannot be searched", async () => {
   const root = await mkdtemp(join(tmpdir(), "devmoter-index-stale-registration-"));
   const projectRoot = join(root, "project");
   const movedRoot = join(root, "moved");
@@ -299,4 +293,56 @@ test("removing a registered project removes its saved index before registry muta
   assert.notEqual(removeIndex, -1);
   assert.notEqual(writeRegistry, -1);
   assert.ok(removeIndex < writeRegistry, "the stale index must be removed before the project registration update can succeed");
+});
+
+test("rebuild operations are serialized per project", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-serialized-"));
+  const projectRoot = join(root, "project");
+  try {
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(join(projectRoot, "README.md"), "serialized rebuild marker\n");
+    const project = { id: "p-serialized", name: "Serialized", path: projectRoot };
+    let releaseFirst;
+    let resolveCalls = 0;
+    const firstGate = new Promise(resolve => { releaseFirst = resolve; });
+    const index = createProjectIndex({
+      stateDir: join(root, "state"),
+      resolveProject: async () => {
+        resolveCalls += 1;
+        if (resolveCalls === 1) await firstGate;
+        return project;
+      }
+    });
+
+    const first = index.rebuild(project.id);
+    const second = index.rebuild(project.id);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(resolveCalls, 1, "the second rebuild must not start while the first is in flight");
+    releaseFirst();
+    await Promise.all([first, second]);
+    assert.equal(resolveCalls, 2);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("remove is serialized behind queued rebuilds so an index cannot be resurrected", async () => {
+  const root = await mkdtemp(join(tmpdir(), "devmoter-index-remove-queued-"));
+  const projectRoot = join(root, "project");
+  try {
+    await mkdir(projectRoot, { recursive: true });
+    await writeFile(join(projectRoot, "README.md"), "queued remove race marker\n");
+    const project = { id: "p-remove-queued", name: "Remove queued", path: projectRoot };
+    const index = createProjectIndex({ stateDir: join(root, "state"), resolveProject: async () => project });
+
+    const first = index.rebuild(project.id);
+    const second = index.rebuild(project.id);
+    const removed = index.remove(project.id);
+    await Promise.all([first, second, removed]);
+
+    assert.deepEqual(await index.status(project.id), { ready: false, projectId: project.id });
+    await assert.rejects(() => index.search(project.id, "queued remove race marker"), /has not been built/);
+  } finally {
+    await rm(root, { recursive: true, force: true });
+  }
 });

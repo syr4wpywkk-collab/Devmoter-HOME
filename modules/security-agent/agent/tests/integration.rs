@@ -150,6 +150,29 @@ fn capabilities_and_summary_require_the_home_service_identity_and_recheck_every_
     assert_eq!(json(&ok)["schemaVersion"], 1);
     assert_eq!(route("GET", integration::SUMMARY_PATH, Some(&home), &allowed).status, 200);
 
+    // Service-token authentication is reloaded for every request: revoking HOME's
+    // credential takes effect on the very next probe without a positive cache.
+    let mut stored = ServiceTokens::load(&store).unwrap();
+    let home_id = stored
+        .tokens
+        .values()
+        .find(|t| t.principal == Principal::new(PrincipalKind::Service, "home"))
+        .unwrap()
+        .id
+        .clone();
+    stored.tokens.get_mut(&home_id).unwrap().revoked_at = Some(21);
+    stored.save(&store).unwrap();
+    let revoked = route("GET", integration::CAPABILITIES_PATH, Some(&home), &allowed);
+    assert_eq!(revoked.status, 401);
+    assert_eq!(json(&revoked)["error"]["code"], "unauthorized");
+    assert!(!revoked.body.contains(&home), "service token value is never reflected");
+    let (_, home, _) = tokens(&root);
+    assert_eq!(
+        route("GET", integration::CAPABILITIES_PATH, Some(&home), &allowed).status,
+        200,
+        "a replacement token is accepted independently"
+    );
+
     let denied = |_q: &str| Response {
         status: 403,
         body: r#"{"allowed":false,"reason":"stop_agent active"}"#.into(),

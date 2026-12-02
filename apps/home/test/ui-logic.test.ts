@@ -1,5 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { parsePreferences, serializePreferences, defaultLocale } from "../src/hooks/preferences.ts";
 import { parseRoute } from "../src/hooks/route.ts";
 import { filterCommands, type Command } from "../src/features/command-palette/commands.ts";
@@ -36,9 +37,32 @@ test("command search is case and width insensitive", () => {
   assert.equal(filterCommands(commands, "").length, 2);
 });
 
-test("every quick action is marked planned until integrated", () => {
+test("quick actions stay planned and route only to related existing screens", () => {
   assert.equal(QUICK_ACTIONS.length, 8);
   assert.ok(QUICK_ACTIONS.every((a) => a.status === "planned"));
+  assert.deepEqual(QUICK_ACTIONS.map((a) => [a.id, a.target]), [
+    ["new-project", "development"],
+    ["ai-session", "development"],
+    ["launch-agent", "agent"],
+    ["manage-databases", "database"],
+    ["create-document", "office"],
+    ["calculator", "mathematics"],
+    ["security-audit", "security"],
+    ["backup-recovery", "security"]
+  ]);
+  for (const action of QUICK_ACTIONS) {
+    assert.ok(messages.ja[action.detail].includes("未実装") || messages.ja[action.detail].includes("できません"), action.id);
+    assert.ok(messages.en[action.detail].includes("not implemented") || messages.en[action.detail].includes("cannot"), action.id);
+    assert.ok(messages.ja[action.destinationLabel] && messages.en[action.destinationLabel], action.id);
+  }
+});
+
+test("ja module state labels are localized", () => {
+  assert.equal(messages.ja["state.running"], "稼働中");
+  assert.equal(messages.ja["state.stopped"], "停止中");
+  assert.equal(messages.ja["state.unavailable"], "利用不可");
+  assert.equal(messages.ja["state.error"], "エラー");
+  assert.equal(messages.ja["state.not-integrated"], "未統合");
 });
 
 test("notices never claim safety", () => {
@@ -72,6 +96,11 @@ test("passkey payloads round-trip through base64url", async () => {
   assert.ok(hostMatchesRpId("home.devmoter.lan", "devmoter.lan"));
   assert.ok(!hostMatchesRpId("127.0.0.1", "localhost"));
   assert.ok(!hostMatchesRpId("evildevmoter.lan", "devmoter.lan"));
+  const { passkeyOriginAccepted } = await import("../src/services/passkey.ts");
+  assert.ok(passkeyOriginAccepted("http://localhost:8788", "localhost", ["http://localhost:8788", "http://localhost:8790"], true));
+  assert.ok(!passkeyOriginAccepted("http://localhost:9999", "localhost", ["http://localhost:8788"], true), "a matching host is not enough: the exact origin must be configured");
+  assert.ok(!passkeyOriginAccepted("http://127.0.0.1:8788", "localhost", ["http://127.0.0.1:8788"], true), "an IP literal cannot use the localhost RP ID");
+  assert.ok(!passkeyOriginAccepted("https://home.example", "example.com", ["https://home.example"], false), "insecure contexts are refused");
 });
 
 test("permission groups put risky subjects first and the owner last, with delegation depth", () => {
@@ -95,16 +124,29 @@ test("permission history folds the owner bootstrap into one row", () => {
 });
 
 test("recovery methods point to the offline recovery tool and flag what is due", () => {
-  const status = { keysActive: 1, backupEngine: true, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
+  const status = { keysActive: 1, backupEngine: true, backupProtection: null, keys: [{ id: "rk1", createdAt: "", lastTestedAt: null, rotationDue: false, testDue: true }], lastBackup: null, schedule: null, backupOverdue: false, lastRestoreTest: null, incidentsUnresolved: 0 };
   const steps = recoverySteps(status, "alice");
   assert.deepEqual(steps.map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", false], ["auth.recovery.add", false], ["auth.recovery.resetPassword", false], ["auth.recovery.resetMfa", false]]);
-  assert.ok(steps.every((s) => s.command.startsWith("devmoter-recovery ")));
-  assert.equal(steps.at(-1)!.command, "devmoter-recovery account reset --user alice --clear-mfa");
+  assert.ok(steps.every((s) => s.command.startsWith("devmoter recovery ")));
+  assert.equal(steps.at(-1)!.command, "devmoter recovery account reset --user alice --clear-mfa");
   const two = recoverySteps({ ...status, keysActive: 2, keys: [{ ...status.keys[0]!, testDue: true, rotationDue: true }, { ...status.keys[0]!, id: "rk2", testDue: true }] }, "alice");
   assert.deepEqual(two.slice(0, 3).map((s) => [s.label, !!s.due]), [["auth.recovery.test", true], ["auth.recovery.rotate", true], ["auth.recovery.revoke", false]], "another key's test stays due");
   assert.deepEqual(recoverySteps({ ...status, keysActive: 0, keys: [] }, "x").map((s) => s.label), ["auth.recovery.create", "auth.recovery.resetPassword", "auth.recovery.resetMfa"]);
-  assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter-recovery account reset --user NAME", "devmoter-recovery account reset --user NAME --clear-mfa"]);
+  assert.deepEqual(recoverySteps(null, "a b;rm").map((s) => s.command), ["devmoter recovery account reset --user NAME", "devmoter recovery account reset --user NAME --clear-mfa"]);
   for (const s of recoverySteps(status, "alice")) assert.ok(messages.en[s.label] && messages.ja[s.label]);
+});
+
+test("static recovery guidance uses the installed commands and current HOME port", () => {
+  const html = readFileSync(new URL("../recovery.html", import.meta.url), "utf8");
+  assert.ok(html.includes("devmoter recovery account reset --user NAME"));
+  assert.ok(html.includes("devmoter recovery key init"));
+  assert.ok(html.includes("devmoter security vault init"));
+  assert.ok(html.includes("devmoter security scan --root"));
+  assert.ok(html.includes("8788"));
+  assert.ok(!html.includes("devmoter-recovery account reset"));
+  assert.ok(html.includes("systemd では 8788"));
+  assert.ok(html.includes("開発サーバーでは 8790"));
+  assert.ok(html.includes("DEVMOTER_HOME_PORT"));
 });
 
 test("Detection Center filters by disposition and severity, and caps expiry by decision", () => {

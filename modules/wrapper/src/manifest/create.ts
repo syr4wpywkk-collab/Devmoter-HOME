@@ -49,7 +49,7 @@ export function buildManifest(id: string, input: CreateAppInput, analysis: Analy
     .filter((d) => d !== "none")
     .map((d) => findFramework(d))
     .filter((f) => f !== undefined)
-    .map((f) => ({ name: f.name, version: "pinned at build time", license: f.license, source: f.source }));
+    .map((f) => ({ name: f.name, version: f.version ?? "not vendored; resolved when that planned generator is implemented", license: f.license, source: f.source }));
   const shortcuts = (analysis?.navigationLinks ?? []).slice(0, 4).map((l) => ({ name: l.text.slice(0, 40), url: l.href }));
   return {
     schemaVersion: MANIFEST_SCHEMA_VERSION,

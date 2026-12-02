@@ -185,6 +185,12 @@ test("closed PTY sessions replay bounded scrollback without accepting input", as
   const id = payload.session.id;
   children[0].emit("data", "last output\r\n");
   children[0].emit("exit", { exitCode: 0 });
+  const closedInput = response();
+  await manager.input(request({
+    headers: { "x-devmoter-terminal-token": payload.token },
+    body: JSON.stringify({ data: "must not execute\r" })
+  }), closedInput, id);
+  assert.equal(closedInput.statusCode, 409);
   const ticketResponse = response();
   await manager.issueSocketTicket(request({
     headers: { origin: "https://devmoter.example", "x-devmoter-terminal-token": payload.token }

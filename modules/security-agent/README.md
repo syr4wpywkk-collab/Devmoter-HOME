@@ -22,7 +22,10 @@ cargo run -p devmoter-recovery -- guide
 
 Recovery state lives in `~/.devmoter/recovery` (override with
 `DEVMOTER_RECOVERY_DIR`). `backup`/`restore` call a local `rustic` binary;
-when it is missing, `doctor` says so and nothing is reported as backed up.
+when it is missing, `doctor` says so and nothing is reported as backed up. Backup
+and schedule records also carry the protected paths and a metadata-only measured
+size, which HOME displays as protection scope and capacity; unreadable entries
+make the estimate explicitly incomplete rather than exact.
 
 ## Connecting HOME
 
@@ -37,7 +40,10 @@ missing or failing scanner is reported as `not_scanned` / `failed`, and HOME
 then keeps the assessment at "unknown". Betterleaks always runs with
 `--redact` and without validation; only `PATH` and `HOME` are passed to
 scanners. Bundled ast-grep rules are in `agent/rules/ast-grep/`. Scan state
-lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`).
+lives in `~/.devmoter/security` (`DEVMOTER_SECURITY_DIR`). The command prints
+the canonical scan target before it starts and a completion line with the UTC
+time, elapsed seconds, scanner counts, findings and truncation count, so the
+scope and local load of a run are visible in the terminal.
 
 `scan` also runs runtime detection (`dsa_rule.runtime`) over the last 24 h
 of the audit log: failed sign-ins per account (10 within 15 min) and across
@@ -51,14 +57,17 @@ configuration changes (`config.*`, `vault_rotate`), and API use per principal
 ## Vault
 
 ```sh
-devmoter-security vault init                  # asks for a passphrase (12+ chars)
-devmoter-security vault add --name openai --category ai_api_key [--generate] [--expires-days 90]
-devmoter-security vault list                  # metadata only
-devmoter-security vault reveal --id sec_...   # asks for the passphrase again
-devmoter-security vault revoke --id sec_...   # record is kept, value can no longer be read
-devmoter-security vault rotate                # new data key, every entry re-encrypted
-devmoter-security vault passwd
+devmoter security vault init                  # asks for a passphrase (12+ chars)
+devmoter security vault add --name openai --category ai_api_key [--generate] [--expires-days 90]
+devmoter security vault list                  # metadata only
+devmoter security vault reveal --id sec_...   # asks for the passphrase again
+devmoter security vault revoke --id sec_...   # record is kept, value can no longer be read
+devmoter security vault rotate                # new data key, every entry re-encrypted
+devmoter security vault passwd
 ```
+
+In a source checkout without the `devmoter` command, replace `devmoter security` with `devmoter-security`.
+The passphrase is required to decrypt the data key; losing it makes the stored values unrecoverable.
 
 `~/.devmoter/security/vault.json` (mode 0600) holds only ciphertext:
 XChaCha20-Poly1305 entries under a random data key, which is wrapped by an
@@ -212,11 +221,13 @@ ends the other passkey sessions. `account reset --clear-mfa` removes every passk
 
 Where browsers offer passkeys: `https://` with a trusted certificate, or `http://localhost`
 (and `*.localhost`). `http://127.0.0.1` and `http://192.168.x.y` are not secure contexts and an
-IP address cannot be an RP ID, so open HOME as `http://localhost:8790` locally, and on a private
+IP address cannot be an RP ID, so open HOME as `http://localhost:8788` for the managed
+service (or `http://localhost:8790` when running the development server), and on a private
 network give it a name with a certificate (e.g. `https://home.devmoter.lan` from a local CA,
 `DEVMOTER_PASSKEY_RP_ID=devmoter.lan`, `DEVMOTER_PASSKEY_ORIGINS=https://home.devmoter.lan`).
-`GET status` reports `passkeys.available`, the RP ID and origins; a misconfigured pair turns
-passkeys off (503) without affecting passwords.
+HOME compares its exact current serialized origin with that list; an unconfigured origin is
+both hidden in the UI and rejected by the agent. `GET status` reports `passkeys.available`,
+the RP ID and origins; a misconfigured pair turns passkeys off (503) without affecting passwords.
 
 ## Supply chain
 
