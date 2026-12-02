@@ -120,6 +120,9 @@ pub struct RecoveryStatus {
     pub backup_overdue: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_restore_test: Option<RunStatus>,
+    /// Protected trees and their measured size, as recorded by the recovery CLI.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub backup_protection: Option<BackupProtection>,
     #[serde(default)]
     pub incidents_unresolved: usize,
 }
@@ -140,6 +143,26 @@ pub struct RecoveryKeyStatus {
 pub struct RunStatus {
     pub at: u64,
     pub ok: bool,
+}
+
+/// What a backup protects and how large that measured set was. Paths are local
+/// configuration metadata, never file contents or secret values.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BackupProtection {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub repo: Option<String>,
+    #[serde(default)]
+    pub sources: Vec<String>,
+    #[serde(default)]
+    pub databases: usize,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bytes: Option<u64>,
+    #[serde(default)]
+    pub complete: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub measured_at: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -231,11 +254,40 @@ fn read_json(p: &Path) -> Option<serde_json::Value> {
     serde_json::from_slice(&std::fs::read(p).ok()?).ok()
 }
 
-fn run_status(p: &Path) -> Option<RunStatus> {
-    let v = read_json(p)?;
+fn run_status(v: &serde_json::Value) -> Option<RunStatus> {
     Some(RunStatus {
         at: v["at"].as_u64()?,
         ok: v["error"].is_null(),
+    })
+}
+
+fn strings(v: &serde_json::Value, key: &str) -> Vec<String> {
+    v[key]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter_map(|x| x.as_str().map(str::to_owned))
+        .take(32)
+        .collect()
+}
+
+/// New records carry `protection`; older ones still have top-level sources.
+/// Missing measurements stay unknown rather than being invented here.
+fn read_protection(owner: &serde_json::Value) -> Option<BackupProtection> {
+    let p = owner.get("protection").unwrap_or(owner);
+    let sources = strings(p, "sources");
+    let repo = p["repo"].as_str().map(str::to_owned).or_else(|| owner["repo"].as_str().map(str::to_owned));
+    if sources.is_empty() && repo.is_none() {
+        return None;
+    }
+    Some(BackupProtection {
+        repo,
+        sources,
+        databases: p["databases"].as_u64().unwrap_or_else(|| owner["databases"].as_u64().unwrap_or(0)) as usize,
+        files: p["files"].as_u64(),
+        bytes: p["bytes"].as_u64(),
+        complete: p["complete"].as_bool().unwrap_or(false),
+        measured_at: p["measured_at"].as_u64(),
     })
 }
 
@@ -257,10 +309,17 @@ pub fn recovery_status(recovery_dir: &Path, state: &Path, backup_engine: bool, n
             test_due: r.test_due(now),
         })
         .collect();
-    let schedule = read_json(&recovery_dir.join("schedule.json"))
+    let schedule_doc = read_json(&recovery_dir.join("schedule.json"));
+    let schedule = schedule_doc
+        .as_ref()
         .and_then(|s| s["every"].as_str().map(str::to_owned))
         .filter(|e| matches!(e.as_str(), "hourly" | "daily" | "weekly"));
-    let last_backup = run_status(&recovery_dir.join("backup-status.json"));
+    let backup_doc = read_json(&recovery_dir.join("backup-status.json"));
+    let last_backup = backup_doc.as_ref().and_then(run_status);
+    let backup_protection = backup_doc
+        .as_ref()
+        .and_then(read_protection)
+        .or_else(|| schedule_doc.as_ref().and_then(read_protection));
     let backup_overdue = schedule.as_deref().is_some_and(|every| {
         let interval = match every {
             "hourly" => 3_600_000,
@@ -282,7 +341,8 @@ pub fn recovery_status(recovery_dir: &Path, state: &Path, backup_engine: bool, n
         last_backup,
         schedule,
         backup_overdue,
-        last_restore_test: run_status(&recovery_dir.join("restore-test.json")),
+        last_restore_test: read_json(&recovery_dir.join("restore-test.json")).as_ref().and_then(run_status),
+        backup_protection,
         incidents_unresolved,
     }
 }

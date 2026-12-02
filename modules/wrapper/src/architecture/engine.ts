@@ -50,7 +50,7 @@ export interface ArchitectureRequest {
   requirements: string;
   platforms: OutputTarget[];
   mode: GenerationMode | "auto";
-  database: "auto" | "none" | "sqlite";
+  database: "auto" | "none" | "sqlite" | "postgresql" | "duckdb" | "valkey";
   frameAllowed: boolean | null;
   enhancements: string[];
   extraServiceCount: number;
@@ -168,15 +168,21 @@ export function proposeArchitecture(req: ArchitectureRequest, host: HostCapabili
   // API Native needs the local gateway, so the MVP emits it as a PWA only.
   const selected = mode.mode === "api-native" ? (["pwa"] as OutputTarget[]) : requested.filter((p) => findFramework(p));
   const frontend: FrameworkId = mode.mode === "api-native" ? "vanilla-ts" : "existing-webview";
-  const wantsDb = req.database === "sqlite" || (req.database === "auto" && (mode.mode === "enhanced-wrapper" || mode.mode === "full-application"));
+  const requestedBaseDb = req.database === "postgresql" || req.database === "duckdb" || req.database === "valkey";
+  const wantsDb = requestedBaseDb || req.database === "sqlite" || (req.database === "auto" && (mode.mode === "enhanced-wrapper" || mode.mode === "full-application"));
   const needsGateway = mode.mode === "api-native";
   const backend = needsGateway
     ? { framework: "node" as FrameworkId, reason: "API キーをブラウザに渡さないため、ローカルゲートウェイ経由で API を呼ぶ" }
-    : wantsDb ? { framework: "node" as FrameworkId, reason: "ローカルデータ（ブックマーク等）をアプリ専用 DB に保存する" }
-    : { framework: "none" as const, reason: "既存サービスの表示のみで、サーバー処理は不要" };
-  const database = wantsDb
-    ? { engine: "sqlite" as FrameworkId, provider: "wrapper-local" as const, reason: "単一利用者・小容量のローカルデータには SQLite が最小構成。BASE はアプリ単位の認可が未実装のため未使用" }
-    : { engine: "none" as const, provider: "none" as const, reason: "保存するデータがない" };
+    : requestedBaseDb
+      ? { framework: "node" as FrameworkId, reason: "BASE 接続にはアプリ単位認可付きのローカルゲートウェイが必要だが未導入" }
+      : wantsDb
+        ? { framework: "node" as FrameworkId, reason: "ローカルデータ（ブックマーク等）をアプリ専用 DB に保存する" }
+        : { framework: "none" as const, reason: "既存サービスの表示のみで、サーバー処理は不要" };
+  const database = requestedBaseDb
+    ? { engine: req.database as FrameworkId, provider: "base" as const, reason: "BASE に存在するエンジンだが、Wrapper の生成器とアプリ単位認可は未導入。設計候補の確認のみで、生成・承認はできない" }
+    : wantsDb
+      ? { engine: "sqlite" as FrameworkId, provider: "wrapper-local" as const, reason: "単一利用者・小容量のローカルデータには SQLite が最小構成。BASE はアプリ単位の認可が未実装のため未使用" }
+      : { engine: "none" as const, provider: "none" as const, reason: "保存するデータがない" };
   const ids: string[] = [frontend, ...selected];
   if (backend.framework !== "none") ids.push(backend.framework);
   if (database.engine !== "none") ids.push(database.engine);

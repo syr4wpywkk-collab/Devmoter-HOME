@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import "./advanced.css";
 import { formatNumber, t, translateServerMessage } from "./i18n";
 
@@ -92,7 +93,7 @@ function operationId() {
 async function api<T>(url: string, init?: RequestInit): Promise<T> {
   const method = String(init?.method || "GET").toUpperCase();
   const mutating = method !== "GET" && method !== "HEAD";
-  const res = await fetch(url, {
+  const res = await fetch(fastAppPath(url), {
     cache: "no-store",
     ...init,
     headers: {
@@ -508,7 +509,7 @@ export function mountAdvancedTools() {
         });
         const download = element("a");
         download.textContent = t("advanced.downloadBtn");
-        download.href = "/api/artifacts/" + encodeURIComponent(item.id) + "/download";
+        download.href = fastAppPath("/api/artifacts/" + encodeURIComponent(item.id) + "/download");
         row.append(label, preview, download);
         artifactList.append(row);
       }

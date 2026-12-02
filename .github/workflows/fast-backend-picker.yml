@@ -1,0 +1,29 @@
+name: FAST backend picker
+on:
+  pull_request:
+    paths:
+      - 'modules/fast/src/feature-flags*'
+      - 'modules/fast/src/app-shell.ts'
+      - 'modules/fast/src/unified-workspace-nav.ts'
+      - 'modules/fast/src/surface-navigation.mjs'
+      - 'modules/fast/test/*ui-gate.test.mjs'
+      - 'modules/fast/test/unified-workspace-nav.test.mjs'
+      - '.github/workflows/fast-backend-picker.yml'
+permissions:
+  contents: read
+jobs:
+  picker-tests:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    defaults:
+      run:
+        working-directory: modules/fast
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: node --test test/devin-ui-gate.test.mjs test/qwen-ui-gate.test.mjs test/unified-workspace-nav.test.mjs test/surface-navigation.test.mjs

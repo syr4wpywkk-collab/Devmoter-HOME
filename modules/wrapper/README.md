@@ -84,4 +84,4 @@ Tauri and Electron binaries are not built by Wrapper; their projects are exporte
 
 ## OSS and licenses
 
-See [docs/OSS_LICENSES.md](docs/OSS_LICENSES.md).
+See [docs/OSS_LICENSES.md](docs/OSS_LICENSES.md). Wrapper is first-party HOME source rather than an imported upstream snapshot; its machine-readable origin record is [PROVENANCE.json](PROVENANCE.json).

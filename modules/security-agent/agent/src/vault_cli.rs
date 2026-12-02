@@ -117,7 +117,7 @@ impl Drop for Lock {
 }
 
 fn load() -> Result<VaultFile, String> {
-    VaultFile::load(&path()).map_err(|e| format!("{e} ({}); run `vault init` first", path().display()))
+    VaultFile::load(&path()).map_err(|e| format!("{e} ({}); run `devmoter security vault init` first", path().display()))
 }
 
 fn save(v: &VaultFile) -> Result<(), String> {

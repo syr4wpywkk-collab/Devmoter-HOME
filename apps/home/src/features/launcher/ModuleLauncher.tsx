@@ -3,29 +3,40 @@ import type { ModuleDefinition } from "@devmoter/module-registry";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
-import { routeHref } from "../../hooks/route.ts";
+import { localModuleLink, routeHref } from "../../hooks/route.ts";
 import { reasonKey, STATE_TONE, stateLabelKey } from "./status.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
 import { readModuleIntegration } from "../integration/model.ts";
 
 export function ModuleCard({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
   const { t, text } = useI18n();
+  const localUrl = localModuleLink(report?.openUrl, location.hostname);
   const reason = t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" });
   const integration = readModuleIntegration(report);
-  const integrationLabel = integration.summary
+  const stateKey = module.kind === "library" && report?.reason === "no-runtime" ? "state.library" as MessageKey : stateLabelKey(report, connection);
+  const summaryEndpoint = integration.endpointStates?.summary;
+  const integrationLabel = module.kind === "library"
+    ? t("integration.libraryRuntime")
+    : integration.summary
     ? t(`integration.state.${integration.summary.state}` as MessageKey)
     : integration.invalid.length
       ? t("integration.invalidShort")
-      : integration.reported
-        ? t("integration.reportedShort")
-        : t("integration.notReportedShort");
+      : summaryEndpoint?.state === "not_declared"
+        ? t("integration.endpointBadge.notDeclared")
+        : summaryEndpoint?.state === "unauthorized"
+          ? t("integration.endpointBadge.authFailed")
+          : summaryEndpoint && summaryEndpoint.state !== "available"
+            ? t("integration.endpointBadge.fetchFailed")
+            : integration.reported
+              ? t("integration.reportedShort")
+              : t("integration.notReportedShort");
   return (
     <article className="dm-card dm-module-card" aria-labelledby={`module-${module.id}`}>
       <div className="dm-module-card__head">
         <span className="dm-module-card__icon">
           <Icon name={module.icon} size={22} />
         </span>
-        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} title={reason} />
+        <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateKey)} title={reason} />
       </div>
       <h3 id={`module-${module.id}`}>{module.name}</h3>
       <p className="dm-module-card__desc">{text(module.description)}</p>
@@ -36,14 +47,20 @@ export function ModuleCard({ module, report, connection }: { module: ModuleDefin
           {t("launcher.version")} {report?.version ?? t("launcher.versionUnknown")}
         </span>
         <div className="dm-module-card__actions">
-          {report?.state === "running" && report.openUrl ? (
-            <a className="dm-button dm-button--primary" href={report.openUrl} target="_blank" rel="noopener noreferrer">
-              {t("launcher.open")}
+          {module.id === "devagent" && report?.state === "running" ? (
+            <a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a>
+          ) : null}
+          {report?.state === "running" && localUrl ? (
+            <a className="dm-button dm-button--primary" href={localUrl} target="_blank" rel="noopener noreferrer">
+              {t("launcher.openLocal")}
               <Icon name="external" size={16} />
             </a>
           ) : null}
+          {module.id === "wrapper" && report?.state === "running" ? (
+            <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
+          ) : null}
           <a className="dm-button" href={routeHref(module.nav)}>
-            {t("launcher.details")}
+            {t("launcher.openInHome")}
             <Icon name="arrowRight" size={16} />
           </a>
         </div>

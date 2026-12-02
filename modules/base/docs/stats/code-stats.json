@@ -3,17 +3,17 @@
   "summary": {
     "own": {
       "files": 36,
-      "lines": 5954,
-      "blank": 525,
-      "comment": 605,
-      "code": 4824
+      "lines": 6061,
+      "blank": 531,
+      "comment": 610,
+      "code": 4920
     },
     "tests": {
       "files": 28,
-      "lines": 4004,
-      "blank": 413,
+      "lines": 4098,
+      "blank": 419,
       "comment": 52,
-      "code": 3539
+      "code": 3627
     },
     "docs": {
       "files": 8,
@@ -38,28 +38,28 @@
     },
     "total": {
       "files": 30804,
-      "lines": 9885366,
-      "blank": 1125072,
-      "comment": 1088073,
-      "code": 7672221
+      "lines": 9885567,
+      "blank": 1125084,
+      "comment": 1088078,
+      "code": 7672405
     }
   },
   "categories": {
     "own": {
       "total": {
         "files": 36,
-        "lines": 5954,
-        "blank": 525,
-        "comment": 605,
-        "code": 4824
+        "lines": 6061,
+        "blank": 531,
+        "comment": 610,
+        "code": 4920
       },
       "languages": {
         "TypeScript": {
           "files": 30,
-          "lines": 5768,
-          "blank": 514,
-          "comment": 564,
-          "code": 4690
+          "lines": 5875,
+          "blank": 520,
+          "comment": 569,
+          "code": 4786
         },
         "Shell": {
           "files": 5,
@@ -80,18 +80,18 @@
     "tests": {
       "total": {
         "files": 28,
-        "lines": 4004,
-        "blank": 413,
+        "lines": 4098,
+        "blank": 419,
         "comment": 52,
-        "code": 3539
+        "code": 3627
       },
       "languages": {
         "TypeScript": {
           "files": 28,
-          "lines": 4004,
-          "blank": 413,
+          "lines": 4098,
+          "blank": 419,
           "comment": 52,
-          "code": 3539
+          "code": 3627
         }
       }
     },

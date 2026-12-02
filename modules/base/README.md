@@ -51,7 +51,7 @@ npm start
 curl -s http://127.0.0.1:8787/v1/databases/app/query -H 'Content-Type: application/json' -d '{"sql": "SELECT sqlite_version() AS v"}'
 ```
 
-認証がまだ無いため、ループバックアドレスでしか起動しません（ローカル検証専用）。4エンジンすべてを同じ API から操作できます（SQLite・DuckDB・PostgreSQL は `/query`、Valkey は `/command`。PostgreSQL と Valkey は起動済みのサーバーに Unix ソケットかループバックで接続します）。エンドポイント、エラー形式、SQLite アダプターの制限は [`docs/api/v1.md`](docs/api/v1.md) にあります。
+API キー認証を有効にできますが、キーは呼び出し元の識別だけで権限はまだありません。そのため、認証の有無にかかわらずループバックアドレスでしか起動しません（ローカル検証専用）。4エンジンすべてを同じ API から操作できます（SQLite・DuckDB・PostgreSQL は `/query`、Valkey は `/command`。PostgreSQL と Valkey は起動済みのサーバーに Unix ソケットかループバックで接続します）。エンドポイント、エラー形式、SQLite アダプターの制限は [`docs/api/v1.md`](docs/api/v1.md) にあります。
 
 API キー（`npm run keys -- create <名前>`）と操作監査ログ（`npm run audit:verify`）は設定ファイルの `auth`・`audit` で有効になります。キーごとの権限はまだ無いので、キーを有効にしてもループバック限定のままです。詳細は `docs/api/v1.md`。
 
@@ -107,3 +107,7 @@ TLS を外しているのは、初期段階がローカル検証（unix ソケ�
 依存パッケージのインストールスクリプトは `.npmrc` の `ignore-scripts=true` で実行されません。CI は `npm ci` の前に `node scripts/deps/check.ts --offline` で lockfile を検査します。スクリプトが必要なパッケージを入れる場合は、許可リストに追加したうえで `npm rebuild <パッケージ名> --ignore-scripts=false` を明示的に実行します。
 
 npm パッケージと GitHub Actions の更新は Dependabot が週次で PR にします。
+
+## ライセンス
+
+DevMoter Base 本体は [PolyForm Strict License 1.0.0](LICENSE) です。`engines/` の上流ソースには、それぞれの上流ライセンスが適用されます（PostgreSQL License、SQLite public domain、DuckDB MIT、Valkey BSD-3-Clause）。詳細は [`engines/UPSTREAM.md`](engines/UPSTREAM.md) を参照してください。

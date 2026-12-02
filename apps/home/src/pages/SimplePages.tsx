@@ -1,5 +1,12 @@
 import type { ModuleDefinition } from "@devmoter/module-registry";
-import { Icon } from "@devmoter/ui";
+import type { ModuleStatusReport } from "@devmoter/contracts";
+import { Icon, StatusBadge } from "@devmoter/ui";
+import { fastOperations, readModuleIntegration } from "../features/integration/model.ts";
+import { WrapperOperationsView } from "../features/integration/operations.tsx";
+import { ModuleIntegrationPanel } from "../features/integration/ModuleIntegrationPanel.tsx";
+import { reasonKey, STATE_TONE, stateLabelKey } from "../features/launcher/status.ts";
+import type { Connection } from "../hooks/useOverview.ts";
+import { localModuleLink } from "../hooks/route.ts";
 import { useI18n } from "../i18n/I18nProvider.tsx";
 import { RecentActivity } from "../features/activity/RecentActivity.tsx";
 import { SecurityCenter } from "../features/security/SecurityCenter.tsx";
@@ -11,16 +18,86 @@ import { DetectionCenter } from "../features/detection/DetectionCenter.tsx";
 import { VaultCenter } from "../features/vault/VaultCenter.tsx";
 import { PermissionCenter } from "../features/permissions/PermissionCenter.tsx";
 
-export function ProjectsPage() {
+function SourceStatus({ module, report, connection }: { module: ModuleDefinition; report: ModuleStatusReport | undefined; connection: Connection }) {
   const { t } = useI18n();
   return (
-    <section className="dm-section">
-      <h1>{t("projects.title")}</h1>
-      <div className="dm-card dm-empty">
-        <Icon name="folder" size={28} />
-        <p>{t("projects.body")}</p>
-        <span className="dm-pill">{t("actions.planned")}</span>
+    <span className="dm-muted">
+      <StatusBadge tone={STATE_TONE[report?.state ?? "unknown"]} label={t(stateLabelKey(report, connection))} />{" "}
+      {t(reasonKey(report, connection), { env: module.health?.urlEnv ?? "" })}
+    </span>
+  );
+}
+
+export function ProjectsPage({ overview, modules, connection }: { overview: OverviewState; modules: readonly ModuleDefinition[]; connection: Connection }) {
+  const { t, formatTime } = useI18n();
+  const fast = modules.find((module) => module.id === "fast");
+  const wrapper = modules.find((module) => module.id === "wrapper");
+  const fastReport = overview.data?.modules.find((report) => report.id === "fast");
+  const wrapperReport = overview.data?.modules.find((report) => report.id === "wrapper");
+  const fastIntegration = readModuleIntegration(fastReport);
+  const wrapperIntegration = readModuleIntegration(wrapperReport);
+  const operations = fastOperations(fastIntegration.summary);
+  const fastLocal = localModuleLink(fastReport?.openUrl, location.hostname);
+  const wrapperLocal = localModuleLink(wrapperReport?.openUrl, location.hostname);
+  return (
+    <section className="dm-section" aria-labelledby="projects-title">
+      <div className="dm-page-head">
+        <span className="dm-module-card__icon"><Icon name="folder" size={26} /></span>
+        <div>
+          <h1 id="projects-title">{t("projects.title")}</h1>
+          <p className="dm-muted">{t("projects.body")}</p>
+        </div>
       </div>
+      <div className="dm-split">
+        <div className="dm-card">
+          <div className="dm-card-title-row">
+            <h2>{t("projects.fast.title")}</h2>
+            {fast ? <SourceStatus module={fast} report={fastReport} connection={connection} /> : null}
+          </div>
+          <p className="dm-muted">{t("projects.fast.body")}</p>
+          {operations?.projectsReported ? (
+            <>
+              <div className="dm-operation__metrics">
+                <div className="dm-metric"><span>{t("projects.fast.count")}</span><strong className="dm-num">{operations.projectsTotal ?? t("integration.unknownShort")}</strong></div>
+              </div>
+              {operations.recentProjects.length ? (
+                <ul className="dm-entity-list">
+                  {operations.recentProjects.map((project) => (
+                    <li key={project.id}>
+                      <span>{project.name ?? project.id}</span>
+                      <span className="dm-muted">{project.addedAt ? formatTime(project.addedAt) : t("integration.unknownShort")}</span>
+                    </li>
+                  ))}
+                </ul>
+              ) : operations.projectsTotal === 0 ? <p className="dm-muted">{t("projects.fast.empty")}</p> : null}
+            </>
+          ) : <p className="dm-muted">{t("projects.fast.unreported")}</p>}
+          {fastReport?.state === "running" && fastLocal ? (
+            <a className="dm-button dm-button--primary" href={fastLocal} target="_blank" rel="noopener noreferrer">
+              {t("launcher.open")} <Icon name="external" size={16} />
+            </a>
+          ) : null}
+        </div>
+        <div className="dm-card">
+          <div className="dm-card-title-row">
+            <h2>{t("projects.wrapper.title")}</h2>
+            {wrapper ? <SourceStatus module={wrapper} report={wrapperReport} connection={connection} /> : null}
+          </div>
+          <p className="dm-muted">{t("projects.wrapper.body")}</p>
+          <WrapperOperationsView summary={wrapperIntegration.summary} />
+          {wrapperReport?.state === "running" ? (
+            <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
+          ) : null}
+          {wrapperReport?.state === "running" && wrapperLocal ? (
+            <a className="dm-button" href={wrapperLocal} target="_blank" rel="noopener noreferrer">{t("launcher.openLocal")}</a>
+          ) : null}
+        </div>
+      </div>
+      <div className="dm-card">
+        <h2>{t("projects.boundary.title")}</h2>
+        <p>{t("projects.boundary.body")}</p>
+      </div>
+      {wrapper ? <ModuleIntegrationPanel module={wrapper} report={wrapperReport} modules={modules} reports={overview.data?.modules} connection={connection} includeOperations={false} /> : null}
     </section>
   );
 }
@@ -30,7 +107,7 @@ export function ActivityPage({ overview, modules }: { overview: OverviewState; m
   return (
     <>
       <h1 className="dm-page-title">{t("activityPage.title")}</h1>
-      <RecentActivity data={overview.data} modules={modules} limit={100} />
+      <RecentActivity data={overview.data} modules={modules} limit={100} connection={overview.connection} />
     </>
   );
 }

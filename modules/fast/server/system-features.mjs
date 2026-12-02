@@ -91,6 +91,22 @@ export function classifyBackendFailure(health) {
   return "unknown";
 }
 
+// The diagnostics payload keeps only the legacy health booleans/statuses. Raw
+// backend health objects can carry directories, project names and upstream error
+// text; those are operational inputs, never diagnostic output.
+function minimizedBackendHealth(health) {
+  const out = {};
+  if (typeof health?.online === "boolean") out.online = health.online;
+  const status = Number(health?.status);
+  if (Number.isInteger(status) && status >= 100 && status <= 599) out.status = status;
+  for (const key of ["version", "apiVersion", "code"]) {
+    const value = health?.[key];
+    if (typeof value === "number" && Number.isFinite(value)) out[key] = value;
+    else if (typeof value === "string" && /^[A-Za-z0-9._+-]{1,64}$/.test(value)) out[key] = value;
+  }
+  return out;
+}
+
 // One row of the backend connection list (#468). Carries no error text, paths or credentials.
 export function summarizeConnection(id, health, checkedAt) {
   const online = health && typeof health === "object" ? health.online : undefined;
@@ -688,7 +704,7 @@ export function createSystemFeatures({
         missing,
         message: missing.length ? `Install missing prerequisites: ${missing.join(", ")}` : "Required host prerequisites are available."
       },
-      backends: backends || {},
+      backends: backends ? Object.fromEntries(["opencode", "codex"].map(id => [id, minimizedBackendHealth(backends?.[id])])) : {},
       connections: ["opencode", "codex"].map(id => summarizeConnection(id, backends?.[id], generatedAt)),
       projects: {
         count: Array.isArray(projects) ? projects.length : 0,

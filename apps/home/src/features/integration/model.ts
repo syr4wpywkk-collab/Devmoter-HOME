@@ -28,6 +28,17 @@ import type { ModuleDefinition } from "@devmoter/module-registry";
  */
 export type OperationalSummaryWithExtensions = ModuleOperationalSummary & Record<string, unknown>;
 
+export type IntegrationEndpointKey = "health" | "readiness" | "capabilities" | "summary";
+export type IntegrationEndpointProbeState = "available" | "not_declared" | "unavailable" | "unsupported" | "unauthorized" | "invalid" | "error";
+
+export interface IntegrationEndpointStatus {
+  state: IntegrationEndpointProbeState;
+  auth: string | null;
+  errorCode: string | null;
+  status: number | null;
+  retryable: boolean;
+}
+
 export interface ModuleIntegrationReports {
   /** HOME API provided an integration object, even if every individual report is absent. */
   provided: boolean;
@@ -37,6 +48,8 @@ export interface ModuleIntegrationReports {
   readiness: ModuleReadinessReport | null;
   capabilities: CapabilityDiscoveryReport | null;
   summary: OperationalSummaryWithExtensions | null;
+  /** Bounded HOME acquisition metadata: declared/not-declared/failure, never upstream messages. */
+  endpointStates: Record<IntegrationEndpointKey, IntegrationEndpointStatus> | null;
   /** Canonical fields present but rejected; never show raw validation errors or upstream payloads. */
   invalid: string[];
 }
@@ -48,8 +61,32 @@ const NO_INTEGRATION: ModuleIntegrationReports = {
   readiness: null,
   capabilities: null,
   summary: null,
+  endpointStates: null,
   invalid: []
 };
+
+const ENDPOINT_KEYS = ["health", "readiness", "capabilities", "summary"] as const;
+const ENDPOINT_STATES = ["available", "not_declared", "unavailable", "unsupported", "unauthorized", "invalid", "error"] as const;
+const ERROR_CODE = /^[a-z][a-z0-9_]{0,79}$/;
+
+function endpointStatus(value: unknown): IntegrationEndpointStatus | null {
+  if (!isObject(value) || !ENDPOINT_STATES.includes(value.state as IntegrationEndpointProbeState)) return null;
+  return {
+    state: value.state as IntegrationEndpointProbeState,
+    auth: typeof value.auth === "string" && /^[a-z][a-z0-9-]{0,39}$/.test(value.auth) ? value.auth : null,
+    errorCode: typeof value.errorCode === "string" && ERROR_CODE.test(value.errorCode) ? value.errorCode : null,
+    status: typeof value.status === "number" && Number.isInteger(value.status) && value.status >= 400 && value.status <= 599 ? value.status : null,
+    retryable: value.retryable === true
+  };
+}
+
+function endpointStates(value: unknown): Record<IntegrationEndpointKey, IntegrationEndpointStatus> | null {
+  if (!isObject(value)) return null;
+  const entries = ENDPOINT_KEYS.map((key) => [key, endpointStatus(value[key])] as const);
+  return entries.every(([, status]) => status !== null)
+    ? Object.fromEntries(entries) as Record<IntegrationEndpointKey, IntegrationEndpointStatus>
+    : null;
+}
 
 function identityMatches(value: { module: { id: string } }, moduleId: string): boolean {
   return value.module.id === moduleId;
@@ -95,29 +132,48 @@ export function readModuleIntegration(report: ModuleStatusReport | undefined): M
     readiness,
     capabilities,
     summary,
+    endpointStates: endpointStates(container.endpointStates),
     invalid
   };
 }
 
 export interface IntegrationCoverage {
+  /** Service modules present in HOME's active status response; libraries are excluded by contract. */
   total: number;
   reported: number;
   invalid: number;
   unreported: number;
+  /** Library modules present in the status response. They have no independent runtime endpoint. */
+  libraries: number;
 }
 
-/** Coverage is measured against HOME's active module catalog, not only the reports a server happened to return. */
+/**
+ * Coverage is measured against service modules actually present in HOME's active
+ * status response. Catalog entries HOME did not probe are not silently counted,
+ * and libraries are reported separately because contract v1 forbids independent
+ * library HTTP endpoints.
+ */
 export function integrationCoverage(definitions: readonly ModuleDefinition[], reports: readonly ModuleStatusReport[] | undefined): IntegrationCoverage {
   let reported = 0;
   let invalid = 0;
   let unreported = 0;
-  for (const definition of definitions) {
-    const integration = readModuleIntegration(reports?.find((report) => report.id === definition.id));
+  let total = 0;
+  let libraries = 0;
+  for (const report of reports ?? []) {
+    const definition = definitions.find((candidate) => candidate.id === report.id);
+    if (!definition) continue;
+    if (definition.kind === "library") {
+      libraries += 1;
+      continue;
+    }
+    if (definition.kind !== "service") continue;
+    total += 1;
+    const integration = readModuleIntegration(report);
     if (integration.reported) reported += 1;
     else unreported += 1;
     if (integration.invalid.length) invalid += 1;
   }
-  return { total: definitions.length, reported, invalid, unreported };
+  return { total, reported, invalid, unreported, libraries };
 }
 
 export interface CapabilityRow {
@@ -219,6 +275,29 @@ export function dependencyRows(
 
 export function allDependencyRows(definitions: readonly ModuleDefinition[], reports: readonly ModuleStatusReport[] | undefined): DependencyRow[] {
   return definitions.flatMap((definition) => dependencyRows(definition, definitions, reports));
+}
+
+
+export type LibraryLoadState = "loaded" | "unverified";
+export type LibraryConsumerVerification = "verified" | "unverified" | "not-applicable";
+
+/** Source presence/version is evidence of checkout installation only, never of runtime use. */
+export function libraryLoadState(report: ModuleStatusReport | undefined): LibraryLoadState {
+  return report?.version ? "loaded" : "unverified";
+}
+
+/**
+ * Contract v1 has no consuming-side library-attestation payload. A same-named
+ * product capability is not proof that the consuming service embeds this shared
+ * library, so HOME must remain unverified rather than inferring use.
+ */
+export function libraryConsumerVerification(
+  definition: ModuleDefinition,
+  _definitions: readonly ModuleDefinition[],
+  _reports: readonly ModuleStatusReport[] | undefined
+): LibraryConsumerVerification {
+  if (definition.kind !== "library") return "not-applicable";
+  return "unverified";
 }
 
 function numberValue(value: unknown): number | null {
@@ -352,6 +431,8 @@ export function fastOperations(summary: OperationalSummaryWithExtensions | null 
 export interface DevAgentTaskState {
   active: number | null;
   waitingForApproval: number | null;
+  /** True only when at least one run-count field was present and valid; zero is a valid reported count. */
+  runsReported: boolean;
   engineKind: string | null;
   engineReachable: boolean | null;
   securityConfigured: boolean | null;
@@ -364,15 +445,18 @@ export function devAgentTaskState(summary: OperationalSummaryWithExtensions | nu
   const runs = isObject(summary.runs) ? summary.runs : null;
   const engine = isObject(summary.engine) ? summary.engine : null;
   const security = isObject(summary.security) ? summary.security : null;
+  const active = numberValue(runs?.active);
+  const waitingForApproval = numberValue(runs?.waitingForApproval);
   const result: DevAgentTaskState = {
-    active: numberValue(runs?.active),
-    waitingForApproval: numberValue(runs?.waitingForApproval),
+    active,
+    waitingForApproval,
+    runsReported: active !== null || waitingForApproval !== null,
     engineKind: textValue(engine?.kind, 80),
     engineReachable: booleanValue(engine?.reachable),
     securityConfigured: booleanValue(security?.configured),
     securityAvailable: booleanValue(security?.available)
   };
-  return Object.values(result).some((value) => value !== null) ? result : null;
+  return Object.entries(result).some(([key, value]) => key === "runsReported" ? value === true : value !== null) ? result : null;
 }
 
 export interface WrapperAppItem {

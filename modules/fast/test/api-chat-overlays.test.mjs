@@ -31,7 +31,7 @@ const providers = [{
   reasoningModes: ["auto", "high"], source: "env", editable: false
 }];
 
-function mount(t, { deferPresets = false } = {}) {
+function mount(t, { deferPresets = false, testResponse, saveResponse } = {}) {
   const dom = new JSDOM('<!doctype html><div id="root"></div>', {
     url: "https://devmoter.example/?surface=api&unifiedUI=0", runScripts: "outside-only"
   });
@@ -57,14 +57,23 @@ function mount(t, { deferPresets = false } = {}) {
   const pendingPresets = [];
   dom.window.fetch = async (input, init = {}) => {
     const path = String(input);
-    requests.push({ path, method: init.method || "GET", token: init.headers?.get("x-devmoter-device-token") });
-    const response = payload => ({ ok: true, status: 200, json: async () => payload });
-    if (path === "/api/llm/providers") return response({ providers });
+    const method = init.method || "GET";
+    requests.push({ path, method, token: init.headers?.get("x-devmoter-device-token"), body: init.body });
+    const response = (payload, status = 200) => ({ ok: status < 400, status, json: async () => payload });
+    if (path === "/api/llm/providers" && method === "GET") return response({ providers });
+    if (path === "/api/llm/providers" && method === "POST") {
+      if (saveResponse) return saveResponse(response);
+      return response({ provider: { id: "saved", name: "Saved", protocol: "openai-compatible", baseUrl: "https://provider.example/v1", ready: true, models: ["saved-model"], source: "file", editable: true } });
+    }
+    if (path === "/api/llm/test" && method === "POST") {
+      if (testResponse) return testResponse(response);
+      return response({ ok: true, models: ["discovered-model"] });
+    }
     if (path === "/api/llm/presets") {
       if (deferPresets) return new Promise(resolve => pendingPresets.push(() => resolve(response({ presets }))));
       return response({ presets });
     }
-    throw new Error(`Unexpected API request: ${path}`);
+    throw new Error(`Unexpected API request: ${method} ${path}`);
   };
   dom.window.require = name => {
     if (name === "./i18n") return i18nCore;
@@ -274,4 +283,63 @@ test("theme controls follow external Settings changes and Context describes disp
   assert.match(query('.dm-panel').textContent, /API Chat history is not covered/);
   assert.match(query('.dm-panel').textContent, /model limits are not fetched/);
   assert.match(query('.dm-panel').textContent, /reduce tokens\/cost/);
+});
+
+test("API provider form validates insecure Base URL locally before any network mutation", async t => {
+  const { dom, document, query, requests } = mount(t);
+  await settle();
+  query("#apiSettingsTop").click();
+  await settle();
+  query(".api-settings-toolbar button").click();
+  await settle();
+
+  const baseUrl = query('[data-field="baseUrl"]');
+  baseUrl.value = "http://api.example.com/v1";
+  query('[data-field="apiKey"]').value = "typed-test-key";
+  query("#apiSettingsModal form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  await settle();
+
+  const message = query("[data-form-message]");
+  assert.equal(requests.some(request => request.method === "POST"), false);
+  assert.match(message.textContent, /Use HTTPS for the Base URL/);
+  assert.equal(message.getAttribute("role"), "alert");
+  assert.equal(baseUrl.getAttribute("aria-invalid"), "true");
+  assert.equal(document.activeElement, baseUrl);
+});
+
+test("API provider save failure is reported separately from a successful connection test", async t => {
+  const { dom, query, requests } = mount(t, {
+    saveResponse: response => response({ error: "provider storage is read-only" }, 500)
+  });
+  await settle();
+  query("#apiSettingsTop").click();
+  await settle();
+  query(".api-settings-toolbar button").click();
+  await settle();
+
+  const apiKey = query('[data-field="apiKey"]');
+  apiKey.value = "typed-test-key";
+  query("#apiSettingsModal form").dispatchEvent(new dom.window.Event("submit", { bubbles: true, cancelable: true }));
+  for (let i = 0; i < 8; i += 1) await settle();
+
+  assert.equal(requests.some(request => request.path === "/api/llm/test" && request.method === "POST"), true);
+  assert.equal(requests.some(request => request.path === "/api/llm/providers" && request.method === "POST"), true);
+  const message = query("[data-form-message]");
+  assert.match(message.textContent, /connection worked, but the settings could not be saved/i);
+  assert.match(message.textContent, /provider storage is read-only/);
+  assert.doesNotMatch(message.textContent, /Could not connect/);
+  assert.equal(query("#apiSettingsModal").classList.contains("hidden"), false);
+  assert.equal(apiKey.value, "typed-test-key", "the unsaved key is not discarded after a save failure");
+  assert.equal(query('[data-action="save"]').disabled, false);
+});
+
+test("API provider Base URL validator matches the server trust boundary", async t => {
+  const { dom } = mount(t);
+  const validate = dom.window.exports.apiProviderBaseUrlError;
+  assert.equal(validate(""), "required");
+  assert.equal(validate("not a url"), "invalid");
+  assert.equal(validate("https://user:password@api.example.com/v1"), "credentials");
+  assert.equal(validate("http://api.example.com/v1"), "insecure");
+  assert.equal(validate("http://127.0.0.1:8787/v1"), "");
+  assert.equal(validate("https://api.example.com/v1"), "");
 });

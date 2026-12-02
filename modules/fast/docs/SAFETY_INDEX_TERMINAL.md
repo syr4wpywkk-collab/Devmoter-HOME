@@ -89,7 +89,7 @@ They are never uploaded by this feature.
 
 A rebuild walks supported text files under the registered project root.
 
-On later rebuilds, entries are reused when both size and modification time are unchanged. Changed/new files are read again and the index file is atomically replaced.
+On later rebuilds, entries are reused only when size, modification time, and inode change time are unchanged. Changed/new files are read again and the index file is atomically replaced. Rebuilds for the same project are serialized, so a completed rebuild cannot be overwritten by an older overlapping scan.
 
 Current hard bounds:
 
