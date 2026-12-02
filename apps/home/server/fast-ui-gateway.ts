@@ -126,7 +126,7 @@ export function createFastUiGateway(env: NodeJS.ProcessEnv, auth: Pick<HomeAuth,
     return cookieName(name) + "=" + token + "." + sign(name, token, binding) + suffix + "; Max-Age=" + Math.min(ttl, 43200);
   }
   return async function handle(req: IncomingMessage, res: ServerResponse): Promise<void> {
-    if (env.DEVMOTER_HOME_FAST_UI_EXPERIMENTAL !== "1") return fail(res, 404, "not-found");
+    if (env.DEVMOTER_HOME_FAST_UI_EXPERIMENTAL !== "1" || env.DEVMOTER_HOME_FAST_FULL_URL) return fail(res, 404, "not-found");
     const method = req.method ?? "GET";
     const route = fastUiRoute(method, req.url ?? "");
     if (!route) return fail(res, 404, "FAST UI operation not available");

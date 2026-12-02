@@ -30,6 +30,7 @@ async function mountedAsset(dir: string, asset: string): Promise<boolean> {
 
 export async function fastBasicAvailability(root: string, env: NodeJS.ProcessEnv, allowedHosts?: ReadonlySet<string>): Promise<NonNullable<ModuleStatusReport["fastBasic"]>> {
   if (env.DEVMOTER_HOME_FAST_UI_EXPERIMENTAL !== "1") return { state: "disabled" };
+  if (env.DEVMOTER_HOME_FAST_FULL_URL) return { state: "configuration-required" };
   const origin = configuredOrigin(env.DEVMOTER_HOME_FAST_UI_ORIGIN);
   const base = parseLoopbackUrl(env.DEVMOTER_HOME_FAST_URL);
   if (!origin || !isAllowedHostHeader(origin.host, allowedHosts) || env.DEVMOTER_HOME_AUTH !== "required" ||
@@ -47,7 +48,7 @@ export function createFastUiStatic(root: string, env: NodeJS.ProcessEnv, allowed
     applySecurityHeaders(res, { csp: true });
     if (rejectForeignHost(req, res, allowedHosts)) return;
     const origin = configuredOrigin(env.DEVMOTER_HOME_FAST_UI_ORIGIN);
-    if (env.DEVMOTER_HOME_FAST_UI_EXPERIMENTAL !== "1" || !origin || req.headers.host !== origin.host) {
+    if (env.DEVMOTER_HOME_FAST_UI_EXPERIMENTAL !== "1" || env.DEVMOTER_HOME_FAST_FULL_URL || !origin || req.headers.host !== origin.host) {
       return sendJson(res, 404, { error: "FAST basic UI is disabled" });
     }
     const asset = fastUiAssetPath(req.url ?? "");

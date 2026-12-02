@@ -46,6 +46,10 @@ test("experimental bridge checks both session scope and public origin, projects 
   try {
     assert.equal((await call("GET", "/projects")).status, 404);
     Object.assign(env, { DEVMOTER_HOME_FAST_UI_EXPERIMENTAL: "1" });
+    Object.assign(env, { DEVMOTER_HOME_FAST_FULL_URL: "https://fast.example.net" });
+    assert.equal((await call("GET", "/projects", { cookie: home })).status, 404);
+    assert.equal(seen.length, 0);
+    Object.assign(env, { DEVMOTER_HOME_FAST_FULL_URL: "" });
     assert.equal((await call("GET", "/projects")).status, 401);
     assert.equal((await call("POST", "/auth/agent/login", { cookie: home, origin: "https://evil.example" })).status, 403);
     assert.equal(seen.length, 0);

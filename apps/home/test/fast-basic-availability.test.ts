@@ -16,6 +16,7 @@ test("FAST Basic reports disabled, configuration mismatch and missing bundle wit
     assert.deepEqual(await fastBasicAvailability(root, {}), { state: "disabled" });
     assert.deepEqual(await fastBasicAvailability(root, env), { state: "configuration-required" });
     assert.deepEqual(await fastBasicAvailability(root, env, allowed), { state: "bundle-missing" });
+    assert.deepEqual(await fastBasicAvailability(root, { ...env, DEVMOTER_HOME_FAST_FULL_URL: "https://fast.example.net" }, allowed), { state: "configuration-required" });
     const dir = path.join(root, "modules/fast/dist-home");
     await mkdir(dir, { recursive: true });
     await writeFile(path.join(dir, "build.json"), JSON.stringify({ mount: "/apps/fast/", experimental: true }));

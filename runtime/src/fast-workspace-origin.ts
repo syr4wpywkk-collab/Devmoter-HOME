@@ -26,5 +26,8 @@ export function selectFastWorkspaceOrigin(input: {
     if (input.basicOrigin && httpsWorkspaceOrigin(input.basicOrigin).hostname === full.hostname) throw new Error("FAST native hostname must differ from the HOME mounted origin");
     return full.origin;
   }
-  return httpsWorkspaceOrigin(input.basicOrigin).origin;
+  const basic = httpsWorkspaceOrigin(input.basicOrigin);
+  const homeHosts = input.homeHosts.split(",").map(s => s.trim().toLowerCase().replace(/\.$/, "")).filter(Boolean);
+  if (!homeHosts.includes(basic.hostname)) throw new Error("FAST Basic origin must use an explicitly allowed HOME hostname");
+  return basic.origin;
 }
