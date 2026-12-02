@@ -4,7 +4,8 @@ import path from "node:path";
 import { HOME_API_PREFIX } from "@devmoter/contracts";
 import type { HomeAuth } from "./home-auth.ts";
 import { applySecurityHeaders, rejectForeignHost, sendJson } from "./http.ts";
-import { parseLoopbackUrl, isLoopbackHost } from "./loopback.ts";
+import { parseLoopbackUrl } from "./loopback.ts";
+import { matchesHomeBrowserOrigin } from "./public-origin.ts";
 import { readCapped } from "./module-status.ts";
 import { createStaticHandler } from "./static.ts";
 
@@ -37,14 +38,6 @@ export function wrapperWorkspaceRoute(method: string, url: URL): string | null {
   return "/api/" + parts.join("/") + (query.size ? "?" + query.toString() : "");
 }
 
-function expectedOrigin(req: IncomingMessage): string | null {
-  const host = req.headers.host;
-  if (!host || /[\/\\@\s?#]/.test(host)) return null;
-  try {
-    const parsed = new URL("http://" + host);
-    return new URL((isLoopbackHost(parsed.hostname) ? "http://" : "https://") + host).origin;
-  } catch { return null; }
-}
 
 function error(res: ServerResponse, status: number, message: string) {
   sendJson(res, status, { error: message });
@@ -61,10 +54,7 @@ export function createWrapperWorkspaceGateway(env: NodeJS.ProcessEnv, auth: Pick
     const route = wrapperWorkspaceRoute(method, url);
     if (!route) return error(res, 404, "Wrapper operation is not available in HOME");
     if (auth.mode !== "required") return error(res, 401, "Authenticated HOME mode is required");
-    const origin = expectedOrigin(req);
-    const site = req.headers["sec-fetch-site"];
-    if (!origin || (site !== undefined && site !== "same-origin" && site !== "none") ||
-        (req.headers.origin !== origin && !(method === "GET" && req.headers.origin === undefined)) ||
+    if (!matchesHomeBrowserOrigin(req, method === "GET") ||
         (method === "POST" && req.headers["x-devmoter-wrapper-preview"] !== "1")) {
       return error(res, 403, "Cross-origin Wrapper request refused");
     }

@@ -93,7 +93,7 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
           ) : <p className="dm-muted">{t("projects.fast.unreported")}</p>}
           {fastReport?.state === "running" && fastLocal ? (
             <a className="dm-button dm-button--primary" href={fastLocal} target="_blank" rel="noopener noreferrer">
-              {t("launcher.open")} <Icon name="external" size={16} />
+              {t("launcher.openLocal")} <Icon name="external" size={16} />
             </a>
           ) : null}
         </div>
@@ -107,7 +107,10 @@ export function ProjectsPage({ overview, modules, connection }: { overview: Over
             <a className="dm-button dm-button--primary" href="/apps/wrapper/">{t("launcher.openWrapperWorkspace")}</a>
           ) : null}
           {wrapperReport?.state === "running" && wrapperLocal ? (
-            <a className="dm-button" href={wrapperLocal} target="_blank" rel="noopener noreferrer">{t("launcher.openLocal")}</a>
+            <details>
+              <summary className="dm-muted">{t("launcher.openLocal")}</summary>
+              <a className="dm-button" href={wrapperLocal} target="_blank" rel="noopener noreferrer">{t("launcher.openLocal")}</a>
+            </details>
           ) : null}
         </div>
       </div>
