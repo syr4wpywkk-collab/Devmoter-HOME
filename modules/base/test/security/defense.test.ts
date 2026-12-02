@@ -118,3 +118,12 @@ test('the token can come from a file', async () => {
     await rm(dir, { recursive: true, force: true });
   }
 });
+
+
+test('strict shared security mode denies reads and writes without an authenticated decision', async () => {
+  const gate = await defenseGateFromEnv({ DEVMOTER_BASE_REQUIRE_SECURITY_READS: '1' });
+  assert.equal((await gate?.check('service:base', 'read'))?.allowed, false);
+  assert.equal((await gate?.check('service:base', 'mutation'))?.allowed, false);
+  const strict = createDefenseGate({ url: 'http://127.0.0.1:1', token: TOKEN, requireAuthenticatedReads: true });
+  assert.equal((await strict.check('service:base', 'read')).allowed, false);
+});

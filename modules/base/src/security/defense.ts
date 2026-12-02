@@ -28,12 +28,12 @@ export interface DefenseGate {
 const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]']);
 const MAX_RESPONSE_CHARS = 64 * 1024;
 
-export function createDefenseGate(options: { url: string; token: string; timeoutMs?: number; fetchImpl?: typeof fetch }): DefenseGate {
+export function createDefenseGate(options: { url: string; token: string; timeoutMs?: number; fetchImpl?: typeof fetch; requireAuthenticatedReads?: boolean }): DefenseGate {
   const timeoutMs = options.timeoutMs ?? 1500;
   const fetchImpl = options.fetchImpl ?? fetch;
   return {
     async check(principal, op) {
-      const closed = (why: string): DefenseDecision => ({ allowed: op === 'read', reason: `the security agent is unavailable (${why})` });
+      const closed = (why: string): DefenseDecision => ({ allowed: op === 'read' && options.requireAuthenticatedReads !== true, reason: `the security agent is unavailable (${why})` });
       let url: URL;
       try {
         url = new URL('/v1/check', options.url);
@@ -98,10 +98,11 @@ export function createDefenseGate(options: { url: string; token: string; timeout
 /** Reads DEVMOTER_SECURITY_AGENT_URL and DEVMOTER_SECURITY_AGENT_TOKEN(_FILE); undefined when the URL is unset. */
 export async function defenseGateFromEnv(env: NodeJS.ProcessEnv): Promise<DefenseGate | undefined> {
   const url = env.DEVMOTER_SECURITY_AGENT_URL?.trim();
-  if (!url) return undefined;
+  const strict = env.DEVMOTER_BASE_REQUIRE_SECURITY_READS === '1';
+  if (!url && !strict) return undefined;
   let token = env.DEVMOTER_SECURITY_AGENT_TOKEN?.trim() ?? '';
   if (token === '' && env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE) {
     token = (await readFile(env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE, 'utf8').catch(() => '')).trim();
   }
-  return createDefenseGate({ url, token });
+  return createDefenseGate({ url: url ?? "", token, requireAuthenticatedReads: strict });
 }
