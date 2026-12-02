@@ -1,3 +1,4 @@
+import { fastAppPath, fastWebSocketUrl } from "./home-mount-paths.mjs";
 import "./remote-browser.css";
 import { t } from "./i18n";
 
@@ -100,7 +101,7 @@ async function requestJson<T>(path: string, init: RequestInit = {}): Promise<T> 
     headers.set("content-type", "application/json");
     headers.set("x-pocket-operation-id", operationId());
   }
-  const response = await fetch(path, { ...init, method, headers, credentials: "same-origin", cache: "no-store" });
+  const response = await fetch(fastAppPath(path), { ...init, method, headers, credentials: "same-origin", cache: "no-store" });
   let payload: unknown = null;
   try { payload = await response.json(); } catch { payload = null; }
   if (!response.ok) {
@@ -390,9 +391,8 @@ function createRemoteBrowser() {
         return;
       }
       if (generation !== socketGeneration || !isOpen) return;
-      const scheme = location.protocol === "https:" ? "wss:" : "ws:";
       const ws = new WebSocket(
-        `${scheme}//${location.host}/api/browser/sessions/${encodeURIComponent(target.id)}/socket`,
+        fastWebSocketUrl(`/api/browser/sessions/${encodeURIComponent(target.id)}/socket`),
         [PROTOCOL, "devmoter-ticket." + ticket]
       );
       ws.binaryType = "arraybuffer";

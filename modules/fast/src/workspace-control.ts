@@ -1,3 +1,4 @@
+import { fastAppPath } from "./home-mount-paths.mjs";
 import { createDeviceGate, isDeviceAuthError, responseError } from "./device-gate.mjs";
 import { formatDateTime, formatNumber, t, translateServerMessage } from "./i18n";
 
@@ -11,7 +12,7 @@ const RAW_OUTPUT_LIMIT = 12_000;
 
 function workspaceControlFetch(input: RequestInfo | URL, init: RequestInit = {}) {
   const headers = new Headers(init.headers || {});
-  return fetch(input, {
+  return fetch(typeof input === "string" ? fastAppPath(input) : input, {
     ...init,
     headers,
     credentials: "same-origin",

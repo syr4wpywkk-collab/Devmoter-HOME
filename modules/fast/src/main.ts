@@ -1,23 +1,21 @@
-import { mountNoaWorkspace } from "./noa-workspace";
+import { fastAppPath, isFastHomeMounted } from "./home-mount-paths.mjs";
 import "./style.css";
-import { mountOpenCodeRemote } from "./opencode";
-import { mountCodexRemote } from "./codex";
-import { mountApiChat } from "./api-chat";
+import type { OpenCodeController } from "./opencode";
+import type { CodexRemoteController } from "./codex";
+import type { ApiChatController } from "./api-chat";
+import type { IntegrationsController } from "./integrations";
+import type { QwenChatController } from "./qwen-chat";
+import type { DevinChatController } from "./devin-chat";
 import { startI18n } from "./i18n";
-import { mountIntegrations } from "./integrations";
-import { mountQwenChat } from "./qwen-chat";
-import { mountDevinChat } from "./devin-chat";
 import { mountAgentConsole } from "./agent-console";
 import { mountSessionControl } from "./session-control";
 import { mountWorkspaceTools } from "./workspace-tools";
 import { mountAdvancedTools } from "./advanced";
 import { mountTaskWorkflow } from "./workflow";
-import { mountDemo } from "./demo";
 import { mountSystemPanel } from "./system-panel";
 import { mountRemoteControlCenter } from "./remote-control";
 import { startWorkspaceControl } from "./workspace-control";
 import { mountSettingsPanel } from "./settings";
-import { mountSetupWizard } from "./setup-wizard";
 import { mountUnifiedFeatureShell } from "./app-shell";
 import { startViewportSync } from "./visual-viewport.mjs";
 import { startSessionExpiryWatch } from "./session-expiry.mjs";
@@ -36,7 +34,8 @@ import {
   isHiddenQwenTarget,
   isVisibleChatBackend,
   normalizeVisibleBackend,
-  normalizeVisibleSurface
+  normalizeVisibleSurface,
+  shouldPreserveHiddenBackendPreference
 } from "./feature-flags.mjs";
 import "./zcode-theme.css";
 
@@ -62,12 +61,14 @@ if (requestedProject) {
   );
 }
 
-if (startupParams.get("workspace") === "1") {
-  mountNoaWorkspace(app);
+if (isFastHomeMounted()) {
+  void import("./home-basic-codex").then(({ mountHomeBasicCodex }) => mountHomeBasicCodex(app));
+} else if (startupParams.get("workspace") === "1") {
+  void import("./noa-workspace").then(({ mountNoaWorkspace }) => mountNoaWorkspace(app));
 } else if (startupParams.get("demo") === "1") {
-  mountDemo(app);
+  void import("./demo").then(({ mountDemo }) => mountDemo(app));
 } else if (startupParams.get("setup") === "1") {
-  mountSetupWizard(app);
+  void import("./setup-wizard").then(({ mountSetupWizard }) => mountSetupWizard(app));
 } else {
 app.innerHTML = `
   <main id="devmoterHomeView" class="dm-home-view hidden" aria-labelledby="devmoterHomeTitle"></main>
@@ -98,6 +99,156 @@ const workflowMount = document.querySelector<HTMLDivElement>("#workflowMount")!;
 
 type Backend = "opencode" | "codex" | "api" | "deepseek" | "devin" | "qwen" | "integrations";
 
+type LazySurface<T> = {
+  load(): Promise<T>;
+  current(): T | null;
+};
+
+function createLazySurface<T>(mount: () => Promise<T>): LazySurface<T> {
+  let instance: T | null = null;
+  let pending: Promise<T> | null = null;
+  return {
+    current: () => instance,
+    load() {
+      if (instance) return Promise.resolve(instance);
+      if (!pending) {
+        pending = Promise.resolve().then(mount).then(
+          controller => {
+            instance = controller;
+            pending = null;
+            return controller;
+          },
+          error => {
+            pending = null;
+            throw error;
+          }
+        );
+      }
+      return pending;
+    }
+  };
+}
+
+type OnlineNotice = { online: boolean; notice?: string; code?: string };
+
+const qwenMount = document.querySelector<HTMLDivElement>("#qwenMount")!;
+const devinMount = document.querySelector<HTMLDivElement>("#devinMount")!;
+
+const openCodeOnline: { current?: boolean } = {};
+const openCodeSurface = createLazySurface(async () => {
+  const { mountOpenCodeRemote } = await import("./opencode");
+  const controller = mountOpenCodeRemote(openCodeMount);
+  if (typeof openCodeOnline.current === "boolean") controller.setOnline(openCodeOnline.current);
+  return controller;
+});
+const openCodeRemote: OpenCodeController = {
+  setOnline(online) {
+    openCodeOnline.current = online;
+    openCodeSurface.current()?.setOnline(online);
+  },
+  refresh: () => openCodeSurface.load().then(controller => controller.refresh())
+};
+
+const codexOnline: { current?: OnlineNotice } = {};
+const codexSurface = createLazySurface(async () => {
+  const { mountCodexRemote } = await import("./codex");
+  const controller = mountCodexRemote(codexMount, {
+    onOpenCode: () => setBackend("opencode"),
+    onApi: () => setBackend("api"),
+    onIntegrations: () => setBackend("integrations")
+  });
+  const state = codexOnline.current;
+  if (state) controller.setOnline(state.online, state.notice, state.code);
+  return controller;
+});
+const codexRemote: CodexRemoteController = {
+  setOnline(online, notice, code) {
+    codexOnline.current = { online, notice, code };
+    codexSurface.current()?.setOnline(online, notice, code);
+  },
+  refresh: () => codexSurface.load().then(controller => controller.refresh())
+};
+
+const apiSurface = createLazySurface(async () => {
+  const { mountApiChat } = await import("./api-chat");
+  return mountApiChat(apiMount, {
+    onCodex: () => setBackend("codex"),
+    onOpenCode: () => setBackend("opencode")
+  });
+});
+const apiRemote: ApiChatController = {
+  refresh: () => apiSurface.load().then(controller => controller.refresh())
+};
+
+// DeepSeek is a top-level backend that reuses the API Chat surface with the
+// provider catalog pinned to the DeepSeek preset (see server/multi-api.mjs).
+const deepseekSurface = createLazySurface(async () => {
+  const { mountApiChat } = await import("./api-chat");
+  return mountApiChat(deepseekMount, {
+    onCodex: () => setBackend("codex"),
+    onOpenCode: () => setBackend("opencode"),
+    onApi: () => setBackend("api"),
+    surfaceId: "deepseek",
+    fixedPresetId: "deepseek",
+    brandName: "DeepSeek",
+    brandIcon: "◆",
+    identityAriaKey: "deepseekChat.unifiedIdentityAria",
+    welcomePromptKey: "deepseekChat.welcomePrompt",
+    addProviderHintKey: "deepseekChat.addApiHint",
+    agentSummaryKey: "apiChat.agentDeepseekSummary",
+    providerStorageKey: "devmoter-deepseek-provider",
+    draftProvider: "deepseek-chat",
+    modeClass: "deepseek-mode"
+  });
+});
+const deepseekRemote: ApiChatController = {
+  refresh: () => deepseekSurface.load().then(controller => controller.refresh())
+};
+
+const qwenSurface = createLazySurface(async () => {
+  const { mountQwenChat } = await import("./qwen-chat");
+  return mountQwenChat(qwenMount, {
+    onIntegrations: () => setBackend("integrations")
+  });
+});
+const qwenRemote: QwenChatController = {
+  refresh: () => qwenSurface.load().then(controller => controller.refresh())
+};
+
+const devinSurface = createLazySurface(async () => {
+  const { mountDevinChat } = await import("./devin-chat");
+  return mountDevinChat(devinMount, {
+    onIntegrations: () => setBackend("integrations")
+  });
+});
+const devinRemote: DevinChatController = {
+  refresh: () => devinSurface.load().then(controller => controller.refresh()),
+  setOnline: (online, notice, code) => devinSurface.current()?.setOnline(online, notice, code)
+};
+
+const integrationsSurface = createLazySurface(async () => {
+  const { mountIntegrations } = await import("./integrations");
+  return mountIntegrations(integrationsMount, {
+    onOpenCode: () => setBackend("opencode"),
+    onCodex: () => setBackend("codex")
+  });
+});
+const integrationsRemote: IntegrationsController = {
+  refresh: () => integrationsSurface.load().then(controller => controller.refresh())
+};
+
+const backendSurfaces: Record<Backend, () => Promise<unknown>> = {
+  opencode: () => openCodeSurface.load(),
+  codex: () => codexSurface.load(),
+  api: () => apiSurface.load(),
+  deepseek: () => deepseekSurface.load(),
+  devin: () => devinSurface.load(),
+  qwen: () => qwenSurface.load(),
+  integrations: () => integrationsSurface.load()
+};
+
+let currentBackendReady: Promise<void> = Promise.resolve();
+
 const deepLinkBackend = startupParams.get("backend");
 const deepLinkSession = startupParams.get("session");
 if (isVisibleChatBackend(deepLinkBackend)) {
@@ -119,16 +270,14 @@ let activeBackend: Backend =
 let surfaceNavigation: ReturnType<typeof createSurfaceNavigation> | null = null;
 let initialSurfaceApplied = false;
 
-function applyBackend(next: Backend) {
+function applyBackend(next: Backend): Promise<void> {
   const requestedHiddenQwen = isHiddenQwenTarget(next);
   const requestedHiddenDeepseek = isHiddenDeepseekTarget(next);
   const requestedHiddenDevin = isHiddenDevinTarget(next);
-  const preserveHiddenQwen = !QWEN_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "qwen";
-  const preserveHiddenDeepseek = !DEEPSEEK_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "deepseek";
-  const preserveHiddenDevin = !DEVIN_UI_ENABLED && localStorage.getItem("opencode-pocket-backend") === "devin";
   const resolved: Backend = requestedHiddenQwen || requestedHiddenDeepseek || requestedHiddenDevin ? DEFAULT_VISIBLE_BACKEND : next;
   activeBackend = resolved;
-  if (!requestedHiddenQwen && !requestedHiddenDeepseek && !requestedHiddenDevin && !((preserveHiddenQwen || preserveHiddenDeepseek || preserveHiddenDevin) && resolved === DEFAULT_VISIBLE_BACKEND)) {
+  const preserveHiddenBackend = shouldPreserveHiddenBackendPreference(localStorage.getItem("opencode-pocket-backend"), resolved);
+  if (!requestedHiddenQwen && !requestedHiddenDeepseek && !requestedHiddenDevin && !preserveHiddenBackend) {
     localStorage.setItem("opencode-pocket-backend", resolved);
   }
   homeView.classList.add("hidden");
@@ -147,21 +296,28 @@ function applyBackend(next: Backend) {
   document.body.classList.toggle("qwen-mode", QWEN_UI_ENABLED && resolved === "qwen");
   document.body.classList.toggle("devin-mode", DEVIN_UI_ENABLED && resolved === "devin");
   document.body.classList.toggle("integrations-mode", resolved === "integrations");
-  if (resolved === "api") void apiRemote.refresh();
-  if (DEEPSEEK_UI_ENABLED && resolved === "deepseek") void deepseekRemote.refresh();
-  if (QWEN_UI_ENABLED && resolved === "qwen") void qwenRemote?.refresh();
-  if (DEVIN_UI_ENABLED && resolved === "devin") void devinRemote.refresh();
-  if (resolved === "integrations") void integrationsRemote.refresh();
+  const ready = (async () => {
+    await backendSurfaces[resolved]();
+    if (resolved === "api") await apiRemote.refresh();
+    if (DEEPSEEK_UI_ENABLED && resolved === "deepseek") await deepseekRemote.refresh();
+    if (QWEN_UI_ENABLED && resolved === "qwen") await qwenRemote.refresh();
+    if (DEVIN_UI_ENABLED && resolved === "devin") await devinRemote.refresh();
+    if (resolved === "integrations") await integrationsRemote.refresh();
+  })().catch(error => {
+    console.error("Backend surface failed to load", error);
+  });
+  currentBackendReady = ready;
   window.dispatchEvent(new CustomEvent("devmoter:backend-changed", { detail: { backend: resolved } }));
+  return ready;
 }
 
-function setBackend(next: Backend) {
+function setBackend(next: Backend): Promise<void> {
   next = next === "integrations" ? "integrations" : normalizeVisibleBackend(next);
   if (surfaceNavigation && surfaceNavigation.current() !== next) {
     surfaceNavigation.navigate(next);
-    return;
+    return currentBackendReady;
   }
-  applyBackend(next);
+  return applyBackend(next);
 }
 
 function applySurface(surface: MainSurface) {
@@ -206,51 +362,6 @@ surfaceNavigation = createSurfaceNavigation({
   onSurface: applySurface
 });
 
-const openCodeRemote = mountOpenCodeRemote(openCodeMount);
-const codexRemote = mountCodexRemote(codexMount, {
-  onOpenCode: () => setBackend("opencode"),
-  onApi: () => setBackend("api"),
-  onIntegrations: () => setBackend("integrations")
-});
-const apiRemote = mountApiChat(apiMount, {
-  onCodex: () => setBackend("codex"),
-  onOpenCode: () => setBackend("opencode")
-});
-
-// DeepSeek is a top-level backend that reuses the API Chat surface with the
-// provider catalog pinned to the DeepSeek preset (see server/multi-api.mjs).
-const deepseekRemote = mountApiChat(deepseekMount, {
-  onCodex: () => setBackend("codex"),
-  onOpenCode: () => setBackend("opencode"),
-  onApi: () => setBackend("api"),
-  surfaceId: "deepseek",
-  fixedPresetId: "deepseek",
-  brandName: "DeepSeek",
-  brandIcon: "◆",
-  identityAriaKey: "deepseekChat.unifiedIdentityAria",
-  welcomePromptKey: "deepseekChat.welcomePrompt",
-  addProviderHintKey: "deepseekChat.addApiHint",
-  agentSummaryKey: "apiChat.agentDeepseekSummary",
-  providerStorageKey: "devmoter-deepseek-provider",
-  draftProvider: "deepseek-chat",
-  modeClass: "deepseek-mode"
-});
-
-const qwenRemote = QWEN_UI_ENABLED
-  ? mountQwenChat(document.querySelector<HTMLDivElement>("#qwenMount")!, {
-      onIntegrations: () => setBackend("integrations")
-    })
-  : null;
-
-const devinRemote = mountDevinChat(document.querySelector<HTMLDivElement>("#devinMount")!, {
-  onIntegrations: () => setBackend("integrations")
-});
-
-const integrationsRemote = mountIntegrations(integrationsMount, {
-  onOpenCode: () => setBackend("opencode"),
-  onCodex: () => setBackend("codex")
-});
-
 startI18n();
 mountMissionControl();
 mountKnowledge();
@@ -280,7 +391,7 @@ async function checkHealth() {
   if (healthCheckInFlight) return;
   healthCheckInFlight = true;
   try {
-    const res = await fetch("/api/health", { cache: "no-store" });
+    const res = await fetch(fastAppPath("/api/health"), { cache: "no-store" });
     const payload = await res.json();
     openCodeRemote.setOnline(Boolean(payload?.backends?.opencode?.online));
     const codexHealth = payload?.backends?.codex;
@@ -310,7 +421,8 @@ window.addEventListener("online", () => void checkHealth());
 document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible") void checkHealth();
 });
-if ("serviceWorker" in navigator) {
+// A mounted FAST must never install the standalone root service worker.
+if (!isFastHomeMounted() && "serviceWorker" in navigator) {
   window.addEventListener("load", () => navigator.serviceWorker.register("/sw.js").catch(console.error));
 }
 }

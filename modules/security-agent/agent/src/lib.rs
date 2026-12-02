@@ -5,6 +5,7 @@
 pub mod adapters;
 pub mod artifacts;
 pub mod broker;
+pub mod chat_delegation;
 pub mod defense_cli;
 pub mod detection_api;
 pub mod dsa_rules;

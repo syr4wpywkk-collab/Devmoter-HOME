@@ -7,12 +7,13 @@ import { needsLogin, useAuth } from "./hooks/useAuth.ts";
 import { LoginScreen } from "./features/auth/LoginScreen.tsx";
 import type { HomeAuthStatus } from "@devmoter/contracts";
 import { useRoute } from "./hooks/useRoute.ts";
+import { moduleWorkspaceHref, routeHref } from "./hooks/route.ts";
 import { Header } from "./layouts/Header.tsx";
 import { MobileTabBar, Sidebar } from "./layouts/Sidebar.tsx";
 import { MOBILE_PRIMARY, NAV_ITEMS } from "./layouts/nav-items.ts";
 import { HomePage } from "./pages/HomePage.tsx";
 import { ModulePage } from "./pages/ModulePage.tsx";
-import { ActivityPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
+import { ActivityPage, ProjectsPage, SecurityPage, SettingsPage } from "./pages/SimplePages.tsx";
 import { CommandPalette } from "./features/command-palette/CommandPalette.tsx";
 import type { Command } from "./features/command-palette/commands.ts";
 import { QUICK_ACTIONS } from "./features/quick-actions/actions.ts";
@@ -27,7 +28,7 @@ function isTyping(target: EventTarget | null): boolean {
 }
 
 function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Preferences; update: (patch: Partial<Preferences>) => void; auth: HomeAuthStatus | null; onAuthChanged: () => void }) {
-  const { t, text } = useI18n();
+  const { t, text, locale } = useI18n();
   const [route, navigate] = useRoute();
   const overview = useOverview(onAuthChanged);
   const [drawerOpen, setDrawerOpen] = useState(false);
@@ -65,7 +66,15 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
     return [
       ...NAV_ITEMS.map((item) => ({ id: `nav-${item.section}`, group: "navigation" as const, label: t("palette.go", { name: t(item.label) }), icon: item.icon, run: () => navigate(item.section) })),
       ...modules.map((m) => ({ id: `module-${m.id}`, group: "modules" as const, label: m.name, keywords: `${m.id} ${text(m.description)}`, icon: m.icon, run: () => navigate(m.nav) })),
-      ...QUICK_ACTIONS.map((a) => ({ id: `action-${a.id}`, group: "actions" as const, label: t(a.label), icon: a.icon, disabled: true, hint: t("actions.planned") })),
+      ...QUICK_ACTIONS.map((a) => ({
+        id: `action-${a.id}`,
+        group: "actions" as const,
+        label: t("actions.paletteGuide", { name: t(a.label), destination: t(a.destinationLabel) }),
+        keywords: `${t(a.label)} ${t(a.detail)}`,
+        icon: a.icon,
+        hint: t("actions.planned"),
+        run: () => navigate(a.target)
+      })),
       { id: "recovery", group: "actions", label: t("palette.recovery"), icon: "lifebuoy", run: () => location.assign("/recovery.html") },
       { id: "theme", group: "preferences", label: t("palette.toggleTheme"), icon: "sun", run: () => update({ theme: isDark ? "light" : "dark" }) },
       { id: "locale", group: "preferences", label: t("palette.toggleLanguage"), icon: "info", run: () => update({ locale: preferences.locale === "ja" ? "en" : "ja" }) },
@@ -78,6 +87,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
 
   let page: React.ReactNode;
   if (route === "security") page = <SecurityPage overview={overview} modules={modules} auth={auth} />;
+  else if (route === "projects") page = <ProjectsPage overview={overview} modules={modules} connection={overview.connection} />;
   else if (routeModule) page = <ModulePage module={routeModule} report={overview.data?.modules.find((r) => r.id === routeModule.id)} modules={modules} reports={overview.data?.modules} connection={overview.connection} />;
   else if (route === "activity") page = <ActivityPage overview={overview} modules={modules} />;
   else if (route === "settings") {
@@ -92,7 +102,25 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
       <a className="dm-skip" href="#dm-main" onClick={(e) => { e.preventDefault(); document.getElementById("dm-main")?.focus(); }}>{t("app.skip")}</a>
       <Header auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
-      <main id="dm-main" className="dm-main" tabIndex={-1}>{page}</main>
+      <main id="dm-main" className="dm-main" tabIndex={-1}>
+        <nav className="dm-module-switcher" aria-label={locale === "ja" ? "モジュール切替" : "Switch modules"}>
+          <span className="dm-module-switcher__label">{locale === "ja" ? "モジュール切替" : "Switch modules"}</span>
+          <div className="dm-module-switcher__links">
+            <a className="dm-button" href={routeHref("home")} aria-current={route === "home" ? "page" : undefined}>HOME</a>
+            {modules.map((module) => {
+              const href = moduleWorkspaceHref(module.id, module.nav);
+              const internal = href === routeHref(module.nav);
+              const suffix = module.id === "fast" ? (locale === "ja" ? "（試験版）" : " (experimental)") :
+                module.kind === "library" || module.id === "base" || module.id === "security-agent" ? (locale === "ja" ? "（管理）" : " (manage)") : "";
+              return <a key={module.id} className="dm-button" href={href} aria-current={internal && route === module.nav ? "page" : undefined}>{module.name}{suffix}</a>;
+            })}
+          </div>
+          <p className="dm-muted dm-module-switcher__hint">{locale === "ja"
+            ? "FAST・Agent・Wrapperは既存の操作画面を開きます。FASTはホスト側の試験版設定が必要です。管理画面は従来のメニューから開けます。"
+            : "FAST, Agent and Wrapper open their existing workspaces. FAST requires host opt-in. Management screens remain in the original menu."}</p>
+        </nav>
+        {page}
+      </main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />
       {palette !== null ? <CommandPalette commands={commands} initialQuery={palette} onClose={() => setPalette(null)} /> : null}
     </div>

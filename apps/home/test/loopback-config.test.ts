@@ -34,6 +34,21 @@ test("server config defaults to loopback and refuses public binds", () => {
   assert.throws(() => readServerConfig({ DEVMOTER_HOME_PORT: "abc" }), ConfigError);
 });
 
+test("startup config fails closed on auth typos and proxy hosts without required auth", () => {
+  assert.equal(readServerConfig({ DEVMOTER_HOME_AUTH: "off" }).port, DEFAULT_PORT);
+  assert.equal(readServerConfig({ DEVMOTER_HOME_AUTH: " required " }).port, DEFAULT_PORT);
+  assert.throws(() => readServerConfig({ DEVMOTER_HOME_AUTH: "require" }), /must be off or required/);
+  assert.throws(() => readServerConfig({ DEVMOTER_HOME_ALLOWED_HOSTS: "pc.tailnet.ts.net" }), /requires DEVMOTER_HOME_AUTH=required/);
+  assert.throws(
+    () => readServerConfig({ DEVMOTER_HOME_ALLOWED_HOSTS: "pc.tailnet.ts.net", DEVMOTER_HOME_AUTH: "off" }),
+    /requires DEVMOTER_HOME_AUTH=required/
+  );
+  assert.equal(
+    readServerConfig({ DEVMOTER_HOME_ALLOWED_HOSTS: "pc.tailnet.ts.net", DEVMOTER_HOME_AUTH: "required" }).port,
+    DEFAULT_PORT
+  );
+});
+
 test("configured proxy names pass the Host header guard, nothing else does", () => {
   const allowed = readAllowedHosts({ DEVMOTER_HOME_ALLOWED_HOSTS: " Mari-PC.tail1234.ts.net. , other.example " });
   assert.deepEqual([...allowed], ["mari-pc.tail1234.ts.net", "other.example"]);
