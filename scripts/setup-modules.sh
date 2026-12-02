@@ -103,6 +103,7 @@ build_ui() {
   if [ "$output" = dist-home ]; then
     [ -s "$REPO/$dir/$output/build.json" ] || return 1
   fi
+  return 0
 }
 
 secret() {
