@@ -1,5 +1,6 @@
 import { isIP } from "node:net";
-import { createHomeSsoFlow, isHomeSsoSession, watchHomeSsoResponse } from "./server/home-sso.mjs";
+import { createHomeSsoFlow, isHomeSsoSession } from "./server/home-sso.mjs";
+import { HOME_SCOPE, createHomeLifetimes } from "./server/home-lifetime.mjs";
 import { createOfficeStore, OFFICE_LIMITS } from "./server/office/store.mjs";
 import { createOfficeAi } from "./server/office/ai.mjs";
 import { validateOfficeReasoningRequest } from "./server/office/reasoning.mjs";
@@ -186,7 +187,7 @@ const externalAuth = new ExternalAuth({
   sessionTtlMs: AUTH_SESSION_TTL_DAYS * 24 * 60 * 60 * 1000,
   pairedDeviceActive: id => systemFeatures.isDeviceActive(id),
   verifySession: async session => isHomeSsoSession(session) ? homeSso.verify(session.id) : Boolean(await securityAgentGate?.signIn.verify(session.id)),
-  endSession: async session => isHomeSsoSession(session) ? homeSso.end(session.id) : securityAgentGate?.signIn.logout(session.id),
+  endSession: async session => { if (isHomeSsoSession(session)) { homeLifetimes.revoke(session.id); return homeSso.end(session.id); } return securityAgentGate?.signIn.logout(session.id); },
   pairedDeviceMatches: async (id, req) => (await systemFeatures.authenticate(req, { optional: true }))?.id === id
 });
 const oidcAuth = new OidcAuth({
@@ -258,6 +259,7 @@ const browserAgentLauncher = createBrowserAgentLauncher({
 });
 const securityAgentGate = await defenseGateFromEnv(process.env);
 const homeSso = createHomeSsoFlow({ homeOrigin: process.env.DEVMOTER_FAST_HOME_SSO_ORIGIN, fastOrigin: DEVMOTER_PUBLIC_ORIGIN, owner: process.env.DEVMOTER_SECURITY_AGENT_SIGN_IN_USER, request: securityAgentGate?.homeSsoRequest, externalAuth });
+const homeLifetimes = createHomeLifetimes({ verify: async s => Boolean(await externalAuth.sessionById(s.ownerId, s.id, s.host)), onStopFailure: kind => console.warn("HOME continuation stop unconfirmed:", kind) });
 // Child processes (Codex, terminals) inherit process.env; the agent credential stays with FAST.
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN;
 delete process.env.DEVMOTER_SECURITY_AGENT_TOKEN_FILE;
@@ -826,6 +828,7 @@ async function readRaw(req, limit = 1024 * 1024) {
     chunks.push(chunk);
   }
 
+  if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
   return Buffer.concat(chunks);
 }
 
@@ -3802,7 +3805,11 @@ const server = http.createServer(async (req, res) => {
       // A protected native FAST response (including SSE/proxy streams) must not
       // outlive the local session or its HOME parent. Existing close handlers
       // abort supported upstream transports; this does not undo completed work.
-      watchHomeSsoResponse(res, async () => Boolean(await externalAuth.sessionById(ownerSession.ownerId, ownerSession.id, ownerSession.host)));
+      try {
+        const scope = homeLifetimes.scope(ownerSession);
+        req[HOME_SCOPE] = scope;
+        scope.attach(res, () => res.destroy());
+      } catch (error) { json(res, error.status || 503, { error: "HOME continuation unavailable" }); return; }
     }
 
     if (url.pathname.startsWith("/api/office/")) {
@@ -4952,6 +4959,7 @@ const terminalSockets = installTerminalWebSocketEndpoint(server, terminal, {
 });
 
 server.on("close", () => {
+  homeLifetimes.close();
   clearInterval(multiApiAttachmentSweepTimer);
   clearInterval(backendUploadSweepTimer);
   controlPlane.stop();

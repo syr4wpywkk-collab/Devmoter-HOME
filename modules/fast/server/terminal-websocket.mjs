@@ -1,3 +1,5 @@
+import { attachSocketScope } from "./home-lifetime.mjs";
+import { TERMINAL_HOME_SCOPE } from "./terminal.mjs";
 import { WebSocketServer } from "ws";
 import { expectedRequestOrigin, parseTrustedProxies } from "./auth.mjs";
 
@@ -80,7 +82,7 @@ export function installTerminalWebSocketEndpoint(
         ? afterValue
         : 0;
       webSockets.handleUpgrade(req, socket, head, webSocket => {
-        terminal.attachSocket(session, webSocket, after);
+        if (attachSocketScope(req[TERMINAL_HOME_SCOPE], webSocket)) terminal.attachSocket(session, webSocket, after);
       });
     }).catch(() => rejectUpgrade(socket));
   };

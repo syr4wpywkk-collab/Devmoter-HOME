@@ -1,3 +1,5 @@
+import { HOME_SCOPE, verifySocketScope } from "./home-lifetime.mjs";
+export const TERMINAL_HOME_SCOPE = Symbol("terminal-home-scope");
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import { execFile } from "node:child_process";
 import { isAbsolute } from "node:path";
@@ -515,6 +517,10 @@ export function createTerminalManager(options = {}) {
       json(res, 404, { error: "Terminal session not found." });
       return null;
     }
+    if (req[HOME_SCOPE] && session.homeScope !== req[HOME_SCOPE]) {
+      json(res, 403, { error: "Terminal belongs to a different authentication session." }); return null;
+    }
+    if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
     if (device && session.ownerDeviceId !== device.id) {
       json(res, 403, { error: "Terminal session is not owned by this trusted device. Claim it explicitly to transfer access." });
       return null;
@@ -565,6 +571,8 @@ export function createTerminalManager(options = {}) {
       const projectId = String(payload?.projectId || "").trim();
       if (!projectId) throw new Error("projectId is required.");
       const persistent = payload?.persistent === true;
+      const homeScope = req[HOME_SCOPE];
+      if (homeScope && persistent) { json(res, 403, { error: "Persistent terminals require independent FAST authentication." }); return; }
       if (persistent && !sessionStore) {
         json(res, 501, { error: "Persistent sessions require tmux and private terminal session storage on this host." });
         return;
@@ -602,8 +610,13 @@ export function createTerminalManager(options = {}) {
           return;
         }
       }
-      let child;
+      let child, reservation;
       try {
+        if (homeScope) {
+          await homeScope.require();
+          if ([...sessions.values()].filter(s => !s.closed).length >= maxSessions) throw Object.assign(new Error("Terminal session limit reached"), { status: 429 });
+          reservation = homeScope.reserve("terminal");
+        }
         child = spawnPtyImpl(
           persistent ? "tmux" : shell,
         persistent ? [...tmuxArgs, "attach-session", "-t", tmuxName] : ["-l"],
@@ -616,6 +629,7 @@ export function createTerminalManager(options = {}) {
           }
         );
       } catch (error) {
+        reservation?.release();
         if (persistent) await callTmux(["kill-session", "-t", tmuxName]).catch(() => {});
         throw error;
       }
@@ -653,7 +667,16 @@ export function createTerminalManager(options = {}) {
         detaching: false
       };
       sessions.set(id, session);
+      session.homeScope = homeScope;
       bindProcess(session, child);
+      if (reservation) reservation.bind(() => {
+        closeSockets(session, 1008, "HOME authorization ended");
+        if (session.closed) return;
+        try { child.kill("SIGTERM"); } finally {
+          const force = setTimeout(() => { if (!session.closed) try { child.kill("SIGKILL"); } catch {} }, 2000);
+          force.unref?.();
+        }
+      }, () => session.closed);
       if (persistent) schedulePersistentDetach(session);
 
       appendOutput(session, "system", `[DevMoter terminal · ${project.name}]\r\n`);
@@ -744,6 +767,7 @@ export function createTerminalManager(options = {}) {
       sessionId: id,
       origin,
       deviceId: session.ownerDeviceId || null,
+      homeScope: req[HOME_SCOPE] || session.homeScope,
       expiresAt: Date.now() + SOCKET_TICKET_TTL_MS
     });
     json(res, 201, { ticket, expiresInMs: SOCKET_TICKET_TTL_MS });
@@ -850,6 +874,7 @@ export function createTerminalManager(options = {}) {
       return null;
     }
     socketTickets.delete(ticket);
+    if (!await verifySocketScope(grant.homeScope)) return null;
     const session = sessions.get(id);
     if (!session) return null;
     if ((grant.deviceId || null) !== (session.ownerDeviceId || null)) return null;
@@ -868,7 +893,8 @@ export function createTerminalManager(options = {}) {
     }
     if (grant.deviceId && revokedDeviceIds.has(grant.deviceId)) return null;
     if (session.persistent && !session.process && !(await attachPersistentProcess(session))) return null;
-    if (!sessionDeviceAllowed(session)) return null;
+    if (!sessionDeviceAllowed(session) || !await verifySocketScope(grant.homeScope)) return null;
+    req[TERMINAL_HOME_SCOPE] = grant.homeScope;
     return session;
   }
 
@@ -908,7 +934,7 @@ export function createTerminalManager(options = {}) {
     const listener = item => write(item);
     session.listeners.add(listener);
     socket.on("message", (message, isBinary) => {
-      if (session.closed || !sessionDeviceAllowed(session)) {
+      if (session.closed || session.homeScope?.signal.aborted || !sessionDeviceAllowed(session)) {
         socket.close(1008, session.closed ? "Terminal session is closed." : "Trusted device revoked.");
         return;
       }

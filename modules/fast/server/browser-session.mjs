@@ -790,7 +790,7 @@ export function createBrowserSessionManager({
     }
   }
 
-  async function startSession(projectId, { viewport, deviceId = null, driver: initialDriver = "user", tokenId = null } = {}, startTicket) {
+  async function startSession(projectId, { viewport, deviceId = null, driver: initialDriver = "user", tokenId = null, replaceExisting = true, homeScope = null } = {}, startTicket) {
     await reclaimed;
     assertStartTicketCurrent(startTicket);
 
@@ -830,6 +830,8 @@ export function createBrowserSessionManager({
     assertStartCurrent(startTicket, preview);
     if (starting.has(project.id)) throw httpError("A browser session is already starting for this project", 409, "session_starting");
     const existing = sessions.get(project.id);
+    if (existing && !replaceExisting) throw httpError("Stop the existing browser before starting a HOME-scoped browser", 409, "session_exists");
+    if (homeScope?.signal.aborted) throw httpError("HOME authorization ended", 403, "home_authorization_revoked");
     if (existing && !ownsSession(existing, { deviceId, agentId })) {
       throw httpError("Another device is using the browser for this project", 409, "session_owned_by_other_device");
     }
@@ -1040,6 +1042,7 @@ export function createBrowserSessionManager({
         await stopSession(session, "start_failed");
         throw httpError("Chromium could not be prepared: " + String(error?.message || error).slice(0, 300), 502, "browser_start_failed");
       }
+      if (homeScope) session.homeScope = homeScope;
       return { session: publicSession(session) };
     } finally {
       if (starting.get(project.id) === startTicket) {
@@ -1342,7 +1345,7 @@ export function createBrowserSessionManager({
     return () => session.listeners.delete(listener);
   }
 
-  return { start, stop, stopProject, stopDevice, revokeAgent, stopAll, get, status, act, acquireDriver, releaseDriver, subscribe, attachViewer, sweep };
+  return { start, isHomeScoped(sessionId, scope) { return !!scope && findSession(sessionId)?.homeScope === scope; }, stop, stopProject, stopDevice, revokeAgent, stopAll, get, status, act, acquireDriver, releaseDriver, subscribe, attachViewer, sweep };
 }
 
 export const REMOTE_BROWSER_HOST_FEATURES = Object.freeze([
