@@ -62,6 +62,9 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <p className="dm-muted">{t("launcher.remoteNativePending")}</p>
         ) : null}
       </div>
+      {isFast && !nativeUrl ? <p className="dm-muted">{locale === "ja"
+        ? "FAST完全版への接続先が利用できません。遠隔端末では管理者が別HTTPSホストを設定し、FASTの認証を維持する必要があります。以下の基本操作・試験版は完全版の代替ではありません。"
+        : "Full FAST is unavailable at this entry. Remote access requires an explicitly configured separate HTTPS host with FAST authentication. Basic operations below are not the full workspace."}</p> : null}
       {module.id === "fast" ? <><p>{basic === "ready" ?
         <a className="dm-button" href="/apps/fast/">{t("launcher.fastBasicExperimental")}</a> :
         <span className="dm-muted">{(locale === "ja" ? {

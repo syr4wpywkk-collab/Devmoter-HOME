@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { localModuleLink, moduleLocalWorkspaceLink, moduleWorkspaceHref, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
+import { nativeFastLink, localModuleLink, moduleLocalWorkspaceLink, moduleWorkspaceHref, routeFromHistory, routeFromLink, ROUTE_STATE_KEY } from "../src/hooks/route.ts";
 
 test("same-address history state restores the selected screen", () => {
   assert.equal(routeFromHistory("", { [ROUTE_STATE_KEY]: "development" }), "development");
@@ -58,4 +58,12 @@ test("Agent and Wrapper primary mounts are internal while host maintenance links
     assert.equal(moduleLocalWorkspaceLink(id, hostUrl, "pc.tailnet.ts.net"), null);
     assert.equal(moduleLocalWorkspaceLink(id, hostUrl, "localhost"), hostUrl);
   }
+});
+
+test("full FAST link uses explicit remote HTTPS or local host only, never the basic mount", () => {
+  const report = { state: "running", openUrl: "http://127.0.0.1:8787/" };
+  assert.equal(nativeFastLink(report, "localhost"), report.openUrl);
+  assert.equal(nativeFastLink(report, "home.example.net"), null);
+  assert.equal(nativeFastLink({ ...report, nativeWorkspaceUrl: "https://fast.example.net/" }, "home.example.net"), "https://fast.example.net/");
+  assert.equal(nativeFastLink({ ...report, nativeWorkspaceUrl: "https://home.example.net/" }, "home.example.net"), null);
 });
