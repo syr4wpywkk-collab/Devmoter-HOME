@@ -205,3 +205,34 @@ test('stopping the server waits for the audit record of a request whose caller h
   await stopApiServer(server, 50);
   assert.equal(written, true);
 });
+
+
+test('strict BASE protects metadata as well as queries and reports missing auth', async () => {
+  const dir = await mkdtemp(path.join(os.tmpdir(), 'dmb-strict-api-'));
+  const auth = createKeyStore(path.join(dir, 'keys.json'));
+  const { key } = await auth.create('strict');
+  const logger = createLogger({ sink: () => {} });
+  let allowed = false;
+  const defense = {
+    async check() { return { allowed, reason: 'test' }; },
+    async ping() { return { available: allowed, detail: 'test' }; }
+  };
+  const gated = createApiServer({ databases: [], logger, auth, defense, strictSecurity: true });
+  const missing = createApiServer({ databases: [], logger, defense, strictSecurity: true });
+  await Promise.all([gated, missing].map(s => new Promise<void>(r => s.listen(0, '127.0.0.1', r))));
+  const p = (gated.address() as AddressInfo).port, q = (missing.address() as AddressInfo).port;
+  const headers = { Authorization: 'Bearer ' + key };
+  try {
+    assert.equal((await call(p, 'GET', '/v1/health')).status, 200);
+    assert.equal((await call(p, 'GET', '/v1/databases')).status, 401);
+    assert.equal((await call(p, 'GET', '/v1/databases', headers)).status, 403);
+    assert.equal((await call(q, 'GET', '/v1/databases')).status, 503);
+    assert.equal((await call(p, 'GET', '/v1/integration/readiness')).status, 503);
+    allowed = true;
+    assert.equal((await call(p, 'GET', '/v1/databases', headers)).status, 200);
+    assert.equal((await call(q, 'GET', '/v1/integration/readiness')).status, 503);
+  } finally {
+    await Promise.all([gated,missing].map(s => new Promise<void>(r => s.close(() => r()))));
+    await rm(dir,{recursive:true,force:true});
+  }
+});

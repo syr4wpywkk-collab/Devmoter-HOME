@@ -8,3 +8,9 @@ HOMEとFASTの別HTTPSホストを維持。共有設定 DEVMOTER_HOME_FAST_SSO_O
 - FASTのログアウトはこのgrantのみ終了する。HOMEのログアウトはこのgrantによる新規要求を拒否する。既存の独立ログイン、進行中FAST実行・WebSocket等の即時終了は別課題。FAST利用だけではHOMEのアイドル期限を延長しない。
 
 実機のSafari/Tailscale、実行中の全バックエンド停止、BASEの人向け権限は未検証・未完了。
+
+
+## 継続接続・追加Passkey
+HOME SSOから追加Passkeyを検証した場合も親セッションを保持し、FASTのCookieだけをローテーションする。通常の独立Passkeyログインとは区別する。HOME SSOの保護対象HTTP応答は親とFAST自身のセッションを1秒間隔で再検証し、失効時は応答接続を切断する。WebSocket、独立認証、すでに発生した外部副作用、全種類の実行停止を保証しない。
+
+BASEの厳格設定を有効にした場合、公開ヘルス/統合メタデータ以外のAPIはキーとSecurity Agentの認可を必須とする。BASEへの人間のSSO権限・汎用DBプロキシは追加しない。

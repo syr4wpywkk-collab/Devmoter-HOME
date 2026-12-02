@@ -213,6 +213,22 @@ export class OwnerSessionStore {
     });
   }
 
+  /** A verified passkey step-up rotates the bearer without detaching the HOME parent. */
+  async rotateHomePasskey(token, host, expectedId) {
+    if (!token || !expectedId) return null;
+    const tokenHash = digest(token), normalizedHost = validHost(host);
+    const next = randomBytes(32).toString("base64url");
+    return this.transact((sessions, { now, markDirty }) => {
+      const session = sessions.find(s => s.tokenHash === tokenHash && s.id === expectedId && s.host === normalizedHost);
+      if (!session || session.provider !== "devmoter" || !["home-mfa", "home-passkey"].includes(session.assurance)) return null;
+      session.tokenHash = digest(next);
+      session.assurance = "home-passkey";
+      session.lastUsedAt = now;
+      markDirty();
+      return { token: next, session: publicSession(session) };
+    });
+  }
+
   async revoke(token) {
     if (!token) return false;
     const tokenHash = digest(token);

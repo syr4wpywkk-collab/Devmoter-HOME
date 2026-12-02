@@ -27,6 +27,7 @@ export interface IntegrationReportOptions {
   databases: readonly IntegrationDatabase[];
   dataStore?: IntegrationDataStore | undefined;
   apiKeysConfigured: boolean;
+  strictSecurity?: boolean;
   defense?: DefenseGate | undefined;
   now?: () => Date;
 }
@@ -76,11 +77,12 @@ export async function integrationReadinessReport(options: IntegrationReportOptio
   }
 
 
+  if (options.strictSecurity) checks.push({ id: "api-keys", status: options.apiKeysConfigured ? "pass" : "fail", required: true });
   if (options.defense === undefined) {
-    checks.push({ id: 'security-agent', status: 'skipped', required: false, dependency: 'security-agent', detail: 'the countermeasure gate is not configured' });
+    checks.push({ id: 'security-agent', status: options.strictSecurity ? 'fail' : 'skipped', required: options.strictSecurity === true, dependency: 'security-agent', detail: 'the countermeasure gate is not configured' });
   } else {
     const probe = await options.defense.ping();
-    checks.push({ id: 'security-agent', status: probe.available ? 'pass' : 'fail', required: false, dependency: 'security-agent', detail: probe.detail });
+    checks.push({ id: 'security-agent', status: probe.available ? 'pass' : 'fail', required: options.strictSecurity === true, dependency: 'security-agent', detail: probe.detail });
   }
 
   const ready = !checks.some((check) => check.required && check.status === 'fail');

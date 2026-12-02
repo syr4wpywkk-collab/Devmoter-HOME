@@ -113,6 +113,22 @@ export class ExternalAuth {
     return this.createSession(req, { provider: "local", subject: credentials.username, login: credentials.username, name: "Local recovery" }, { assurance: "password" });
   }
   async passkeyLogin(req) {
+    // This method is reached only after the Passkey verifier has succeeded.
+    // A HOME step-up must not silently mint an independent, non-revocable session.
+    const token = this.token(req), host = this.host(req);
+    const previous = await this.sessions.get(token, host);
+    if (previous?.provider === "devmoter" && ["home-mfa", "home-passkey"].includes(previous.assurance)) {
+      const current = await this.session(req);
+      if (!current || current.id !== previous.id) throw authError("HOME authorization ended; sign in again", 401);
+      const result = await this.sessions.rotateHomePasskey(token, host, current.id);
+      if (!result) throw authError("Session changed; sign in again", 401);
+      if (!await this.verifySession(result.session)) {
+        await this.sessions.revoke(result.token);
+        throw authError("HOME authorization ended; sign in again", 401);
+      }
+      const ttl = Math.max(0, Math.floor((result.session.expiresAt - Date.now()) / 1000));
+      return { ok: true, identity: result.session.identity, session: result.session, cookie: cookie(req, result.token, ttl, this.publicOrigin) };
+    }
     return this.createSession(req, { provider: "passkey", subject: await this.identities.ensureOwner(), name: "Passkey" }, { assurance: "passkey" });
   }
   async status(req) {

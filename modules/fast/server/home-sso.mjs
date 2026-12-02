@@ -28,6 +28,36 @@ async function readForm(req) {
   if ([...p.keys()].length !== 2 || p.getAll("state").length !== 1 || p.getAll("code").length !== 1 || !HEX.test(p.get("state") || "") || !CODE.test(p.get("code") || "")) return null;
   return { state: p.get("state"), code: p.get("code") };
 }
+export function isHomeSsoSession(session) {
+  return session?.provider === "devmoter" && ["home-mfa", "home-passkey"].includes(session.assurance);
+}
+
+/** End an already authorized native response when the parent or local session ends. */
+export function watchHomeSsoResponse(res, verify, intervalMs = 1000) {
+  let timer, stopped = false;
+  const stop = () => {
+    stopped = true;
+    clearTimeout(timer);
+    res.off("close", stop);
+    res.off("finish", stop);
+  };
+  const schedule = () => {
+    if (stopped || res.destroyed || res.writableEnded) { stop(); return; }
+    timer = setTimeout(async () => {
+      let allowed = false;
+      try { allowed = await verify() === true; } catch {}
+      if (stopped || res.destroyed || res.writableEnded) { stop(); return; }
+      if (!allowed) { stop(); res.destroy(); return; }
+      schedule();
+    }, intervalMs);
+    timer.unref?.();
+  };
+  res.once("close", stop);
+  res.once("finish", stop);
+  schedule();
+  return stop;
+}
+
 export function createHomeSsoFlow({ homeOrigin, fastOrigin, owner, request, externalAuth, now = Date.now }) {
   const home = origin(homeOrigin), fast = origin(fastOrigin);
   const configured = !!home && !!fast && new URL(home).hostname !== new URL(fast).hostname && /^[a-zA-Z0-9._-]{1,64}$/.test(owner || "") && typeof request === "function";
@@ -41,8 +71,13 @@ export function createHomeSsoFlow({ homeOrigin, fastOrigin, owner, request, exte
       clean();
       const b = bound.get(id);
       if (!configured || !b) return false;
-      const v = await request("verify", { grant: b.grant });
-      return v?.active === true && v.owner === owner && bound.get(id) === b;
+      // Coalesce only an in-flight check, never cache an allow decision.
+      if (!b.checking) b.checking = Promise.resolve().then(() => request("verify", { grant: b.grant })).catch(() => null)
+        .finally(() => { b.checking = null; });
+      const v = await b.checking;
+      const ok = v?.active === true && v.owner === owner && bound.get(id) === b;
+      if (!ok && bound.get(id) === b) bound.delete(id);
+      return ok;
     },
     async end(id) {
       const b = bound.get(id);
