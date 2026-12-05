@@ -44,7 +44,7 @@ export function SecurityCenter({ data, module, compact = false, user }: { data: 
         </div>
         {!compact && report ? <AgentReportView report={report} /> : null}
         {!compact ? <SandboxPanel /> : null}
-        {module ? (
+        {!compact && module ? (
           <ul className="dm-security__areas" aria-label={t("securityCenter.capabilities")}>
             {module.capabilities.map((capability) => (
               <li key={capability.id}>
@@ -70,26 +70,28 @@ export function SecurityCenter({ data, module, compact = false, user }: { data: 
             </ul>
           </div>
         ) : null}
-        <div className="dm-security__recovery">
-          <a className="dm-button" href="/recovery.html">
-            <Icon name="lifebuoy" size={16} />
-            {t("securityCenter.recovery")}
-          </a>
-          <p className="dm-muted">{t("securityCenter.recoveryNote")}</p>
-          <h3>{t("auth.recovery.title")}</h3>
-          <p className="dm-muted">{t("auth.recovery.note")}</p>
-          <ul className="dm-auth__list">
-            {recoverySteps(security?.agent === "connected" ? (security.report?.recovery ?? null) : null, user ?? "").map((s) => (
-              <li key={s.label}>
-                <span>
-                  {t(s.label)}
-                  <code className="dm-muted">{s.command}</code>
-                </span>
-                {s.due ? <StatusBadge tone="warning" label={t("auth.recovery.due")} /> : null}
-              </li>
-            ))}
-          </ul>
-        </div>
+        {!compact ? (
+          <div className="dm-security__recovery">
+            <a className="dm-button" href="/recovery.html">
+              <Icon name="lifebuoy" size={16} />
+              {t("securityCenter.recovery")}
+            </a>
+            <p className="dm-muted">{t("securityCenter.recoveryNote")}</p>
+            <h3>{t("auth.recovery.title")}</h3>
+            <p className="dm-muted">{t("auth.recovery.note")}</p>
+            <ul className="dm-auth__list">
+              {recoverySteps(security?.agent === "connected" ? (security.report?.recovery ?? null) : null, user ?? "").map((s) => (
+                <li key={s.label}>
+                  <span>
+                    {t(s.label)}
+                    <code className="dm-muted">{s.command}</code>
+                  </span>
+                  {s.due ? <StatusBadge tone="warning" label={t("auth.recovery.due")} /> : null}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ) : null}
       </div>
     </section>
   );

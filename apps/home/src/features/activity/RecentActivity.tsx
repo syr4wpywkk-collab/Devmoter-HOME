@@ -4,6 +4,7 @@ import { Icon, StatusBadge, type IconName, type StatusTone } from "@devmoter/ui"
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
+import { routeHref } from "../../hooks/route.ts";
 import { devAgentTaskState, fastOperations, readModuleIntegration } from "../integration/model.ts";
 import { activityFeedState, moduleReasonEnv, type ActivityFeedState } from "./model.ts";
 
@@ -42,11 +43,12 @@ function ActivityNotice({ tone, label, detail, fact }: { tone: StatusTone; label
   );
 }
 
-export function RecentActivity({ data, modules, limit = 6, connection }: {
+export function RecentActivity({ data, modules, limit = 6, connection, compact = false }: {
   data: HomeOverview | null;
   modules: readonly ModuleDefinition[];
   limit?: number;
   connection: Connection;
+  compact?: boolean;
 }) {
   const { t, formatTime } = useI18n();
   const eventText = useEventText(modules);
@@ -100,13 +102,14 @@ export function RecentActivity({ data, modules, limit = 6, connection }: {
     return <>{children}{currentStateWarning(report)}</>;
   };
 
+  const effectiveLimit = compact ? Math.min(limit, 3) : limit;
   const eventList = (events: SystemEvent[], emptyKey: MessageKey) => {
     if (connection === "connecting" && !hasOverview) return <ActivityNotice tone="muted" label={t("activity.loading")} detail={t("activity.loadingDetail")} />;
     if (!data) return <ActivityNotice tone="danger" label={t("activity.offline")} detail={t("activity.offlineDetail")} />;
     if (events.length === 0) return emptyNotice(emptyKey);
     return (
       <ol className="dm-events">
-        {events.slice(0, limit).map((event) => (
+        {events.slice(0, effectiveLimit).map((event) => (
           <li key={event.id}>
             <time dateTime={event.at}>{formatTime(event.at)}</time>
             <span>{eventText(event)}</span>
@@ -173,14 +176,25 @@ export function RecentActivity({ data, modules, limit = 6, connection }: {
     <section className="dm-section" aria-labelledby="activity-title">
       <div className="dm-section__head">
         <h2 id="activity-title">{t("activity.title")}</h2>
+        {compact ? (
+          <a className="dm-link" href={routeHref("activity")}>
+            {t("activity.open")}
+          </a>
+        ) : null}
       </div>
-      <div className="dm-card dm-activity">
-        <Feed icon="folder" title={t("activity.projects")}>{projectFeed}</Feed>
-        <Feed icon="sparkle" title={t("activity.aiSessions")}>{sessionFeed}</Feed>
-        <Feed icon="agent" title={t("activity.agentTasks")}>{agentFeed}</Feed>
-        <Feed icon="activity" title={t("activity.system")}>{eventList(events.filter((e) => !e.code.startsWith("security.")), "activity.emptyEvents")}</Feed>
-        <Feed icon="shield" title={t("activity.security")}>{eventList(events.filter((e) => e.code.startsWith("security.")), "activity.emptySecurityEvents")}</Feed>
-      </div>
+      {compact ? (
+        <div className="dm-card dm-activity dm-activity--compact">
+          <Feed icon="activity" title={t("activity.system")}>{eventList(events.filter((e) => !e.code.startsWith("security.")), "activity.emptyEvents")}</Feed>
+        </div>
+      ) : (
+        <div className="dm-card dm-activity">
+          <Feed icon="folder" title={t("activity.projects")}>{projectFeed}</Feed>
+          <Feed icon="sparkle" title={t("activity.aiSessions")}>{sessionFeed}</Feed>
+          <Feed icon="agent" title={t("activity.agentTasks")}>{agentFeed}</Feed>
+          <Feed icon="activity" title={t("activity.system")}>{eventList(events.filter((e) => !e.code.startsWith("security.")), "activity.emptyEvents")}</Feed>
+          <Feed icon="shield" title={t("activity.security")}>{eventList(events.filter((e) => e.code.startsWith("security.")), "activity.emptySecurityEvents")}</Feed>
+        </div>
+      )}
     </section>
   );
 }
