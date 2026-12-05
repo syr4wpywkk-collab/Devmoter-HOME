@@ -197,3 +197,20 @@ test("navigation consolidation removes redundant switcher chips, header settings
   assert.equal(headerSrc.includes("noticeTitle"), true);
   assert.equal(simplePagesSrc.includes("settings.sidebarCollapsed"), false);
 });
+
+test("help troubleshooting, empty-state guidance, and API 401/404 error surfacing (#467)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const appSrc = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const simplePagesSrc = readFileSync(new URL("../src/pages/SimplePages.tsx", import.meta.url), "utf8");
+  const overviewHookSrc = readFileSync(new URL("../src/hooks/useOverview.ts", import.meta.url), "utf8");
+  const messagesSrc = readFileSync(new URL("../src/i18n/messages.ts", import.meta.url), "utf8");
+
+  assert.equal(simplePagesSrc.includes("help.troubleshooting.title"), true);
+  assert.equal(simplePagesSrc.includes("help.trouble.moduleTitle"), true);
+  assert.equal(simplePagesSrc.includes("help.trouble.authTitle"), true);
+  assert.equal(overviewHookSrc.includes("errorStatus"), true);
+  assert.equal(appSrc.includes("api.error.401Title"), true);
+  assert.equal(appSrc.includes("api.error.404Title"), true);
+  assert.equal(messagesSrc.includes("projects.fast.empty"), true);
+  assert.equal(messagesSrc.includes("activity.emptyProjects"), true);
+});

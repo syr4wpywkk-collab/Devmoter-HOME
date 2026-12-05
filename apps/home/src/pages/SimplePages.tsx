@@ -196,9 +196,18 @@ export function HelpPage() {
     { keys: ["/"], label: t("shortcut.search"), search: `/ ${t("shortcut.search")}` },
     { keys: ["Ctrl", "/", "⌘", "+", "B"], label: t("shortcut.sidebar"), search: `ctrl cmd b ${t("shortcut.sidebar")}` }
   ];
+  const troubleshooting = [
+    { title: t("help.trouble.moduleTitle"), body: t("help.trouble.moduleBody") },
+    { title: t("help.trouble.authTitle"), body: t("help.trouble.authBody") },
+    { title: t("help.trouble.notFoundTitle"), body: t("help.trouble.notFoundBody") },
+    { title: t("help.trouble.emptyTitle"), body: t("help.trouble.emptyBody") }
+  ];
   const privacyMatches = !q || `${t("settings.privacy")} ${t("settings.privacyBody")}`.toLowerCase().includes(q);
   const matchingShortcuts = q ? shortcuts.filter((s) => s.search.toLowerCase().includes(q) || t("settings.shortcuts").toLowerCase().includes(q)) : shortcuts;
-  const hasResults = privacyMatches || matchingShortcuts.length > 0;
+  const matchingTroubleshooting = q
+    ? troubleshooting.filter((item) => `${item.title} ${item.body} ${t("help.troubleshooting.title")}`.toLowerCase().includes(q))
+    : troubleshooting;
+  const hasResults = privacyMatches || matchingShortcuts.length > 0 || matchingTroubleshooting.length > 0;
 
   return (
     <section className="dm-section" aria-labelledby="help-title">
@@ -214,6 +223,19 @@ export function HelpPage() {
         />
       </div>
       {!hasResults ? <p className="dm-muted">{t("help.noResults")}</p> : null}
+      {matchingTroubleshooting.length > 0 ? (
+        <div className="dm-card">
+          <h2>{t("help.troubleshooting.title")}</h2>
+          <dl className="dm-facts">
+            {matchingTroubleshooting.map((item) => (
+              <div key={item.title} className="dm-facts__row">
+                <dt>{item.title}</dt>
+                <dd>{item.body}</dd>
+              </div>
+            ))}
+          </dl>
+        </div>
+      ) : null}
       {privacyMatches ? (
         <div className="dm-card">
           <h2>{t("settings.privacy")}</h2>
