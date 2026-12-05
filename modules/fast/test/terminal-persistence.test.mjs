@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter } from "node:events";
+import { createHash } from "node:crypto";
 import { mkdtemp, chmod, mkdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { execFile, spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
@@ -282,19 +283,19 @@ test("persistent terminal capabilities are bound to trusted devices and revoked 
     await second.claimSession(request({
       headers: {
         origin: "https://devmoter.example",
-        "x-devmoter-device-token": deviceB,
+        "x-devmoter-device-token": deviceA,
         "x-devmoter-terminal-entry": "explicit"
       }
     }), claim, id);
     assert.equal(claim.statusCode, 200);
     const currentCookie = claim.headers["set-cookie"][0].split(";")[0];
 
-    const oldDeviceAccess = response();
+    const foreignDeviceAccess = response();
     await second.info(request({ headers: {
       cookie: currentCookie,
-      "x-devmoter-device-token": deviceA
-    } }), oldDeviceAccess, id);
-    assert.equal(oldDeviceAccess.statusCode, 403);
+      "x-devmoter-device-token": deviceB
+    } }), foreignDeviceAccess, id);
+    assert.equal(foreignDeviceAccess.statusCode, 403);
     const staleCapability = response();
     await second.info(request({ headers: {
       cookie: oldCookie,
@@ -307,7 +308,7 @@ test("persistent terminal capabilities are bound to trusted devices and revoked 
       headers: {
         cookie: currentCookie,
         origin: "https://devmoter.example",
-        "x-devmoter-device-token": deviceB
+        "x-devmoter-device-token": deviceA
       }
     }), ticketResponse, id);
     assert.equal(ticketResponse.statusCode, 201);
@@ -328,18 +329,228 @@ test("persistent terminal capabilities are bound to trusted devices and revoked 
     };
     second.attachSocket(socketSession, socket);
 
-    const termination = await second.revokeDeviceSessions(deviceB);
+    const termination = await second.revokeDeviceSessions(deviceA);
     assert.equal(termination.terminated, 1);
     assert.equal(socket.closeCode, 1008);
     assert.equal(socket.closeReason, "Trusted device revoked.");
     assert.equal(tmux.active.size, 0);
-    activeDevices.delete(deviceB);
+    activeDevices.delete(deviceA);
     const revokedDeviceList = response();
-    await second.listSessions(request({ headers: { "x-devmoter-device-token": deviceB } }), revokedDeviceList);
+    await second.listSessions(request({ headers: { "x-devmoter-device-token": deviceA } }), revokedDeviceList);
     assert.equal(revokedDeviceList.statusCode, 403);
   } finally {
     first.shutdown();
     second?.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("another trusted device cannot list or claim a persistent terminal it does not own", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "devmoter-terminal-owner-filter-"));
+  const storeFile = join(directory, "sessions.json");
+  const tmux = tmuxHarness();
+  const deviceA = "11111111-1111-4111-8111-111111111111";
+  const deviceB = "22222222-2222-4222-8222-222222222222";
+  const activeDevices = new Set([deviceA, deviceB]);
+  const authenticateDevice = async req => {
+    const id = req.headers["x-devmoter-device-token"];
+    if (!activeDevices.has(id)) throw Object.assign(new Error("revoked"), { status: 401 });
+    return { id };
+  };
+  const manager = makeManager({ storeFile, tmux, children: [], authenticateDevice });
+  try {
+    const origin = "https://devmoter.example";
+    const createFor = async (device, projectId, name) => {
+      const created = response();
+      await manager.create(request({
+        headers: {
+          origin,
+          "x-devmoter-device-token": device,
+          "x-devmoter-terminal-entry": "explicit"
+        },
+        body: JSON.stringify({ projectId, persistent: true, name })
+      }), created);
+      assert.equal(created.statusCode, 201, created.body);
+      return {
+        id: JSON.parse(created.body).session.id,
+        cookie: created.headers["set-cookie"][0].split(";")[0]
+      };
+    };
+    const ownedByA = await createFor(deviceA, "project-a", "device-a-job");
+    const ownedByB = await createFor(deviceB, "project-b", "device-b-job");
+    const ordinaryB = response();
+    await manager.create(request({
+      headers: {
+        origin,
+        "x-devmoter-device-token": deviceB,
+        "x-devmoter-terminal-entry": "explicit"
+      },
+      body: JSON.stringify({ projectId: "project-b" })
+    }), ordinaryB);
+    assert.equal(ordinaryB.statusCode, 201, ordinaryB.body);
+    const ordinaryBId = JSON.parse(ordinaryB.body).session.id;
+    const before = JSON.parse(await readFile(storeFile, "utf8")).sessions.find(item => item.id === ownedByA.id);
+    assert.equal(before.ownerDeviceId, deviceA);
+
+    const listA = response();
+    await manager.listSessions(request({ headers: { "x-devmoter-device-token": deviceA } }), listA);
+    assert.equal(listA.statusCode, 200);
+    assert.deepEqual(JSON.parse(listA.body).sessions.map(item => item.id), [ownedByA.id]);
+    const listB = response();
+    await manager.listSessions(request({ headers: { "x-devmoter-device-token": deviceB } }), listB);
+    assert.equal(listB.statusCode, 200);
+    assert.deepEqual(JSON.parse(listB.body).sessions.map(item => item.id), [ownedByB.id, ordinaryBId]);
+
+    const hijack = response();
+    await manager.claimSession(request({
+      headers: {
+        origin,
+        "x-devmoter-device-token": deviceB,
+        "x-devmoter-terminal-entry": "explicit"
+      }
+    }), hijack, ownedByA.id);
+    assert.equal(hijack.statusCode, 403);
+    assert.equal(hijack.headers["set-cookie"], undefined);
+
+    const hijackWithOwnerCapability = response();
+    await manager.claimSession(request({
+      headers: {
+        origin,
+        cookie: ownedByA.cookie,
+        "x-devmoter-device-token": deviceB,
+        "x-devmoter-terminal-entry": "explicit"
+      }
+    }), hijackWithOwnerCapability, ownedByA.id);
+    assert.equal(hijackWithOwnerCapability.statusCode, 403);
+    assert.equal(hijackWithOwnerCapability.headers["set-cookie"], undefined);
+
+    const after = JSON.parse(await readFile(storeFile, "utf8")).sessions.find(item => item.id === ownedByA.id);
+    assert.equal(after.ownerDeviceId, deviceA);
+    assert.equal(after.tokenHash, before.tokenHash);
+    const originalStillValid = response();
+    await manager.info(request({ headers: {
+      cookie: ownedByA.cookie,
+      "x-devmoter-device-token": deviceA
+    } }), originalStillValid, ownedByA.id);
+    assert.equal(originalStillValid.statusCode, 200);
+
+    const ownerClaim = response();
+    await manager.claimSession(request({
+      headers: {
+        origin,
+        "x-devmoter-device-token": deviceA,
+        "x-devmoter-terminal-entry": "explicit"
+      }
+    }), ownerClaim, ownedByA.id);
+    assert.equal(ownerClaim.statusCode, 200);
+    const rotatedCookie = ownerClaim.headers["set-cookie"][0].split(";")[0];
+    assert.notEqual(rotatedCookie, ownedByA.cookie);
+    const rotatedAccess = response();
+    await manager.info(request({ headers: {
+      cookie: rotatedCookie,
+      "x-devmoter-device-token": deviceA
+    } }), rotatedAccess, ownedByA.id);
+    assert.equal(rotatedAccess.statusCode, 200);
+    const foreignWithRotatedCapability = response();
+    await manager.info(request({ headers: {
+      cookie: rotatedCookie,
+      "x-devmoter-device-token": deviceB
+    } }), foreignWithRotatedCapability, ownedByA.id);
+    assert.equal(foreignWithRotatedCapability.statusCode, 403);
+
+    const foreignInput = response();
+    await manager.input(request({
+      headers: {
+        cookie: rotatedCookie,
+        "x-devmoter-device-token": deviceB
+      },
+      body: JSON.stringify({ data: "printf foreign-device\\r" })
+    }), foreignInput, ownedByA.id);
+    assert.equal(foreignInput.statusCode, 403);
+
+    const foreignTicket = response();
+    await manager.issueSocketTicket(request({ headers: {
+      origin,
+      cookie: rotatedCookie,
+      "x-devmoter-device-token": deviceB
+    } }), foreignTicket, ownedByA.id);
+    assert.equal(foreignTicket.statusCode, 403);
+
+    const foreignClose = response();
+    await manager.close(request({ headers: {
+      cookie: rotatedCookie,
+      "x-devmoter-device-token": deviceB
+    } }), foreignClose, ownedByA.id);
+    assert.equal(foreignClose.statusCode, 403);
+
+    const ownerStillAllowed = response();
+    await manager.info(request({ headers: {
+      cookie: rotatedCookie,
+      "x-devmoter-device-token": deviceA
+    } }), ownerStillAllowed, ownedByA.id);
+    assert.equal(ownerStillAllowed.statusCode, 200);
+  } finally {
+    manager.shutdown();
+    await rm(directory, { recursive: true, force: true });
+  }
+});
+
+test("trusted devices cannot see or claim legacy terminal sessions without an owner", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "devmoter-terminal-unowned-"));
+  const storeFile = join(directory, "sessions.json");
+  const tmux = tmuxHarness();
+  const deviceA = "11111111-1111-4111-8111-111111111111";
+  const authenticateDevice = async req => {
+    const id = req.headers["x-devmoter-device-token"];
+    return id === deviceA ? { id } : null;
+  };
+  const id = "a".repeat(36);
+  const tmuxName = `devmoter-${"b".repeat(24)}`;
+  const capability = "c".repeat(64);
+  tmux.active.add(tmuxName);
+  try {
+    const store = new TerminalSessionStore(storeFile);
+    await store.save([{
+      id,
+      name: "legacy-job",
+      projectId: "project",
+      projectName: "project",
+      cwd: "/tmp/project",
+      tmuxName,
+      tokenHash: createHash("sha256").update(capability).digest("hex"),
+      createdAt: Date.now() - 1000,
+      lastActivityAt: Date.now() - 1000,
+      expiresAt: Date.now() + 60_000
+    }]);
+    const manager = makeManager({ storeFile, tmux, children: [], authenticateDevice });
+    try {
+      const list = response();
+      await manager.listSessions(request({ headers: { "x-devmoter-device-token": deviceA } }), list);
+      assert.equal(list.statusCode, 200);
+      assert.deepEqual(JSON.parse(list.body).sessions, []);
+
+      const claim = response();
+      await manager.claimSession(request({
+        headers: {
+          origin: "https://devmoter.example",
+          "x-devmoter-device-token": deviceA,
+          "x-devmoter-terminal-entry": "explicit",
+          "x-devmoter-terminal-token": capability
+        }
+      }), claim, id);
+      assert.equal(claim.statusCode, 403);
+
+      const info = response();
+      await manager.info(request({ headers: {
+        "x-devmoter-device-token": deviceA,
+        "x-devmoter-terminal-token": capability
+      } }), info, id);
+      assert.equal(info.statusCode, 403);
+      assert.equal(tmux.active.has(tmuxName), true, "denied ownership checks do not disturb the legacy process");
+    } finally {
+      manager.shutdown();
+    }
+  } finally {
     await rm(directory, { recursive: true, force: true });
   }
 });
@@ -581,13 +792,12 @@ test("real tmux session remains usable after the DevMoter manager detaches", {
   }
 });
 
-test("claiming a persistent terminal disconnects previous device sockets and strips server auth secrets from PTY env", async () => {
+test("claiming a persistent terminal rotates its capability, disconnects sockets, and strips server auth secrets from PTY env", async () => {
   const directory = await mkdtemp(join(tmpdir(), "devmoter-terminal-claim-revoke-"));
   const storeFile = join(directory, "sessions.json");
   const tmux = tmuxHarness();
   const children = [];
   const deviceA = "11111111-1111-4111-8111-111111111111";
-  const deviceB = "22222222-2222-4222-8222-222222222222";
   const authenticateDevice = async req => {
     const id = req.headers["x-devmoter-device-token"];
     return id ? { id } : null;
@@ -655,7 +865,7 @@ test("claiming a persistent terminal disconnects previous device sockets and str
     await manager.claimSession(request({
       headers: {
         origin,
-        "x-devmoter-device-token": deviceB,
+        "x-devmoter-device-token": deviceA,
         "x-devmoter-terminal-entry": "explicit"
       }
     }), claimResponse, sessionId);

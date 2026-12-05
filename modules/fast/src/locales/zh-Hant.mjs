@@ -164,7 +164,7 @@ export const zhHant = {
   "errors.server.terminalDisabled": "在設定至少 16 個字元的 DEVMOTER_AUTH_PASSWORD 之前，終端機功能已停用。",
   "errors.server.terminalStateUnavailable": "持續性終端機狀態無法使用。",
   "errors.server.terminalNotFound": "找不到終端機工作階段。",
-  "errors.server.terminalNotOwned": "此終端機工作階段不屬於目前的受信任裝置。若要轉移存取權限，請明確宣告接管。",
+  "errors.server.terminalNotOwned": "此終端機工作階段不屬於目前的受信任裝置。",
   "errors.server.terminalCapabilityInvalid": "終端機工作階段權限憑證無效。",
   "errors.server.terminalAlreadyClosed": "終端機工作階段已關閉。",
   "errors.server.terminalProjectChanged": "專案註冊已變更；已拒絕重新連線至終端機。",

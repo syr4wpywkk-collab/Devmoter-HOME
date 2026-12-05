@@ -502,6 +502,12 @@ export function createTerminalManager(options = {}) {
     return true;
   }
 
+  function sessionOwnedByCaller(session, device) {
+    const ownerDeviceId = session.ownerDeviceId || null;
+    if (ownerDeviceId) return device?.id === ownerDeviceId;
+    return !device;
+  }
+
   async function getAuthorizedSession(req, res, id, { allowClosed = true } = {}) {
     if (!await auth(req, res)) return null;
     try {
@@ -521,8 +527,8 @@ export function createTerminalManager(options = {}) {
       json(res, 403, { error: "Terminal belongs to a different authentication session." }); return null;
     }
     if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
-    if (device && session.ownerDeviceId !== device.id) {
-      json(res, 403, { error: "Terminal session is not owned by this trusted device. Claim it explicitly to transfer access." });
+    if (!sessionOwnedByCaller(session, device)) {
+      json(res, 403, { error: "Terminal session is not owned by this trusted device." });
       return null;
     }
     const supplied = sessionTokenFrom(req, id);
@@ -795,6 +801,7 @@ export function createTerminalManager(options = {}) {
             }
           }
         }
+        if (!sessionOwnedByCaller(session, device)) continue;
         result.push({
           ...publicSession(session),
           status: session.closed ? "exited" : session.process ? "attached" : "detached"
@@ -825,6 +832,10 @@ export function createTerminalManager(options = {}) {
         json(res, 400, { error: "Terminal session claim must be explicit." });
         return;
       }
+      if (!sessionOwnedByCaller(session, device)) {
+        json(res, 403, { error: "Terminal session is not owned by this trusted device." });
+        return;
+      }
       const project = await resolveProject(session.projectId);
       if (project.path !== session.cwd) {
         json(res, 409, { error: "Project registration changed; terminal re-attach denied." });
@@ -842,14 +853,11 @@ export function createTerminalManager(options = {}) {
       }
       const token = randomBytes(32).toString("hex");
       const previousTokenHash = session.tokenHash;
-      const previousOwnerDeviceId = session.ownerDeviceId || null;
       session.tokenHash = tokenHash(token);
-      if (device) session.ownerDeviceId = device.id;
       try {
         await persistSessions();
       } catch {
         session.tokenHash = previousTokenHash;
-        session.ownerDeviceId = previousOwnerDeviceId;
         throw new Error("Persistent terminal state could not be updated safely.");
       }
       if (device && revokedDeviceIds.has(device.id)) {
@@ -859,7 +867,7 @@ export function createTerminalManager(options = {}) {
       for (const [ticket, grant] of socketTickets) {
         if (grant.sessionId === id) socketTickets.delete(ticket);
       }
-      closeSockets(session, 1008, "Terminal session claimed by another device.");
+      closeSockets(session, 1008, "Terminal session capability rotated.");
       setSessionCookie(req, res, id, token, Math.max(0, Math.floor((session.expiresAt - Date.now()) / 1000)));
       json(res, 200, { session: publicSession(session) });
     } catch {

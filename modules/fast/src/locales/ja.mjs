@@ -164,7 +164,7 @@ export const ja = {
   "errors.server.terminalDisabled": "16文字以上の DEVMOTER_AUTH_PASSWORD が設定されるまでターミナルは無効です。",
   "errors.server.terminalStateUnavailable": "永続ターミナルの状態を取得できません。",
   "errors.server.terminalNotFound": "ターミナルセッションが見つかりません。",
-  "errors.server.terminalNotOwned": "このターミナルセッションは別の信頼済み端末が所有しています。アクセスを引き継ぐには明示的に引き取ってください。",
+  "errors.server.terminalNotOwned": "このターミナルセッションは別の信頼済み端末が所有しています。",
   "errors.server.terminalCapabilityInvalid": "ターミナルセッションの権限トークンが無効です。",
   "errors.server.terminalAlreadyClosed": "ターミナルセッションはすでに終了しています。",
   "errors.server.terminalProjectChanged": "プロジェクト登録が変更されたため、ターミナルへの再接続を拒否しました。",
