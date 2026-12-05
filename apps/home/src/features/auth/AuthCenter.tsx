@@ -126,7 +126,10 @@ export function AuthCenter({ status, onChanged }: { status: HomeAuthStatus; onCh
       })
       .catch(() => setFailed(true));
   }, []);
-  useEffect(load, [load]);
+  useEffect(() => {
+    if (status.mode === "off" && !status.session) return;
+    load();
+  }, [load, status.mode, status.session]);
 
   const act = (run: () => Promise<unknown>) => () => {
     run().then(load, () => setFailed(true)).finally(onChanged);
