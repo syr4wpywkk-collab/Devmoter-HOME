@@ -102,6 +102,27 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
       <Header route={route} modules={modules} reports={overview.data?.modules} auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onSelectRoute={navigate} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
       <main id="dm-main" className="dm-main" tabIndex={-1}>
+        {overview.connection === "disconnected" && overview.errorStatus !== null ? (
+          <div className="dm-card dm-notice" role="alert">
+            <div>
+              <strong>
+                {overview.errorStatus === 401
+                  ? t("api.error.401Title")
+                  : overview.errorStatus === 404
+                    ? t("api.error.404Title")
+                    : t("api.error.httpTitle", { status: overview.errorStatus })}
+              </strong>
+              <p className="dm-muted">
+                {overview.errorStatus === 401
+                  ? t("api.error.401Body")
+                  : overview.errorStatus === 404
+                    ? t("api.error.404Body")
+                    : t("api.error.httpBody")}
+              </p>
+            </div>
+            <button type="button" className="dm-button" onClick={overview.refresh}>{t("api.error.retry")}</button>
+          </div>
+        ) : null}
         {page}
       </main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />

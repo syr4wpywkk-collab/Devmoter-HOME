@@ -8,6 +8,7 @@ export interface OverviewState {
   connection: Connection;
   data: HomeOverview | null;
   updatedAt: string | null;
+  errorStatus: number | null;
   refresh: () => void;
 }
 
@@ -16,7 +17,7 @@ const TIMEOUT_MS = 8_000;
 
 /** Polls the local HOME API. On failure the last data is dropped: stale values must not look live. */
 export function useOverview(onUnauthorized?: () => void): OverviewState {
-  const [state, setState] = useState<Omit<OverviewState, "refresh">>({ connection: "connecting", data: null, updatedAt: null });
+  const [state, setState] = useState<Omit<OverviewState, "refresh">>({ connection: "connecting", data: null, updatedAt: null, errorStatus: null });
   const inFlight = useRef<AbortController | null>(null);
 
   const load = useCallback(async (background = false) => {
@@ -26,10 +27,11 @@ export function useOverview(onUnauthorized?: () => void): OverviewState {
     const timer = setTimeout(() => controller.abort(), TIMEOUT_MS);
     try {
       const data = await fetchOverview(controller.signal, background);
-      setState({ connection: "connected", data, updatedAt: new Date().toISOString() });
+      setState({ connection: "connected", data, updatedAt: new Date().toISOString(), errorStatus: null });
     } catch (error) {
-      if (error instanceof HomeApiError && error.status === 401) onUnauthorized?.();
-      if (inFlight.current === controller) setState({ connection: "disconnected", data: null, updatedAt: null });
+      const errorStatus = error instanceof HomeApiError ? (error.status ?? null) : null;
+      if (errorStatus === 401) onUnauthorized?.();
+      if (inFlight.current === controller) setState({ connection: "disconnected", data: null, updatedAt: null, errorStatus });
     } finally {
       clearTimeout(timer);
     }
