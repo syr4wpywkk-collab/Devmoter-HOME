@@ -102,24 +102,6 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
       <Header route={route} modules={modules} reports={overview.data?.modules} auth={auth} connection={overview.connection} security={overview.data?.security} notices={notices} onSelectRoute={navigate} onOpenPalette={(q) => setPalette(q ?? "")} onOpenDrawer={() => setDrawerOpen(true)} />
       <Sidebar route={route} collapsed={preferences.sidebarCollapsed} drawerOpen={drawerOpen} onToggleCollapsed={toggleSidebar} onCloseDrawer={() => setDrawerOpen(false)} />
       <main id="dm-main" className="dm-main" tabIndex={-1}>
-        <nav className="dm-module-switcher" aria-label={locale === "ja" ? "モジュール切替" : "Switch modules"}>
-          <span className="dm-module-switcher__label">{locale === "ja" ? "モジュール切替" : "Switch modules"}</span>
-          <div className="dm-module-switcher__links">
-            <a className="dm-button" href={routeHref("home")} aria-current={route === "home" ? "page" : undefined}>HOME</a>
-            {modules.map((module) => {
-              const report = overview.data?.modules.find(r => r.id === module.id);
-              const native = module.id === "fast" ? nativeFastLink(report, location.hostname) : null;
-              const href = native ?? (module.id === "fast" || (module.id === "wrapper" || module.id === "devagent") && report?.state !== "running" ? routeHref(module.nav) : moduleWorkspaceHref(module.id, module.nav));
-              const internal = href === routeHref(module.nav);
-              const suffix = module.id === "fast" ? (native ? (locale === "ja" ? "（完全版）" : " (full)") : (locale === "ja" ? "（管理）" : " (manage)")) :
-                module.kind === "library" || module.id === "base" || module.id === "security-agent" ? (locale === "ja" ? "（管理）" : " (manage)") : "";
-              return <a key={module.id} className="dm-button" href={href} {...(native ? { target: "_blank", rel: "noopener noreferrer" } : {})} aria-current={internal && route === module.nav ? "page" : undefined}>{module.name}{suffix}</a>;
-            })}
-          </div>
-          <p className="dm-muted dm-module-switcher__hint">{locale === "ja"
-            ? "Agent・WrapperはHOME経由で利用します。FAST完全版は別オリジンで開き、その他のホスト管理用接続は各管理画面で選択してください。"
-            : "Agent and Wrapper use HOME. Full FAST opens on a separate origin; host-only management links are available from module management pages."}</p>
-        </nav>
         {page}
       </main>
       <MobileTabBar route={route} items={MOBILE_PRIMARY} onMore={() => setDrawerOpen(true)} />

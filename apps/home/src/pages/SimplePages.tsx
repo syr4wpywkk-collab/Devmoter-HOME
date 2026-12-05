@@ -166,13 +166,6 @@ export function SettingsPage({ preferences, update, auth, onAuthChanged }: { pre
             ))}
           </div>
         </fieldset>
-        <fieldset>
-          <legend>{t("settings.sidebar")}</legend>
-          <label className="dm-check">
-            <input type="checkbox" checked={preferences.sidebarCollapsed} onChange={(e) => update({ sidebarCollapsed: e.target.checked })} />
-            <span>{t("settings.sidebarCollapsed")}</span>
-          </label>
-        </fieldset>
         <p className="dm-muted">{t("settings.storageNote")}</p>
       </div>
       {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
