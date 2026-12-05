@@ -46,10 +46,9 @@ test("buildCompactStatusSummary aggregates app state and keeps unreported tasks 
   assert.deepEqual(summary.apps, { state: "reported", running: 1, total: 2, error: 1 });
 });
 
-test("QUICK_ACTIONS exposes 8 icon actions with explicit planned status", () => {
+test("QUICK_ACTIONS exposes 8 icon shortcuts", () => {
   assert.equal(QUICK_ACTIONS.length, 8);
   for (const action of QUICK_ACTIONS) {
-    assert.equal(action.status, "planned");
     assert.ok(action.id.length > 0);
     assert.ok(action.icon.length > 0);
   }

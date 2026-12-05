@@ -7,13 +7,11 @@ export interface QuickAction {
   label: MessageKey;
   detail: MessageKey;
   icon: IconName;
-  /** Module the action will delegate to once integrated. */
+  /** Module the shortcut relates to. */
   moduleId: string;
-  /** Existing HOME screen that honestly shows the related module or feature state. */
+  /** Existing HOME screen that shows the related module or feature state. */
   target: NavSection;
   destinationLabel: MessageKey;
-  /** No direct action is wired up yet; navigation is guidance, not feature execution. */
-  status: "planned";
 }
 
 export const QUICK_ACTIONS: readonly QuickAction[] = [
@@ -24,8 +22,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "plus",
     moduleId: "fast",
     target: "development",
-    destinationLabel: "nav.development",
-    status: "planned"
+    destinationLabel: "nav.development"
   },
   {
     id: "ai-session",
@@ -34,8 +31,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "sparkle",
     moduleId: "fast",
     target: "development",
-    destinationLabel: "nav.development",
-    status: "planned"
+    destinationLabel: "nav.development"
   },
   {
     id: "launch-agent",
@@ -44,8 +40,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "play",
     moduleId: "devagent",
     target: "agent",
-    destinationLabel: "nav.agent",
-    status: "planned"
+    destinationLabel: "nav.agent"
   },
   {
     id: "manage-databases",
@@ -54,8 +49,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "database",
     moduleId: "base",
     target: "database",
-    destinationLabel: "nav.database",
-    status: "planned"
+    destinationLabel: "nav.database"
   },
   {
     id: "create-document",
@@ -64,8 +58,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "document",
     moduleId: "office",
     target: "office",
-    destinationLabel: "nav.office",
-    status: "planned"
+    destinationLabel: "nav.office"
   },
   {
     id: "calculator",
@@ -74,8 +67,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "sigma",
     moduleId: "math-engine",
     target: "mathematics",
-    destinationLabel: "nav.mathematics",
-    status: "planned"
+    destinationLabel: "nav.mathematics"
   },
   {
     id: "security-audit",
@@ -84,8 +76,7 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "radar",
     moduleId: "security-agent",
     target: "security",
-    destinationLabel: "nav.security",
-    status: "planned"
+    destinationLabel: "nav.security"
   },
   {
     id: "backup-recovery",
@@ -94,7 +85,6 @@ export const QUICK_ACTIONS: readonly QuickAction[] = [
     icon: "archive",
     moduleId: "security-agent",
     target: "security",
-    destinationLabel: "nav.security",
-    status: "planned"
+    destinationLabel: "nav.security"
   }
 ];
