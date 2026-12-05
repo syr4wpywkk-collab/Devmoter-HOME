@@ -184,3 +184,16 @@ test("Detection Center filters by disposition and severity, and caps expiry by d
   const page2 = paginateFindings(all, 2, 2);
   assert.deepEqual(page2.items.map((x) => x.fingerprint), ["c"]);
 });
+
+test("navigation consolidation removes redundant switcher chips, header settings gear, and duplicate sidebar toggle (#461)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const appSrc = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+  const headerSrc = readFileSync(new URL("../src/layouts/Header.tsx", import.meta.url), "utf8");
+  const simplePagesSrc = readFileSync(new URL("../src/pages/SimplePages.tsx", import.meta.url), "utf8");
+
+  assert.equal(appSrc.includes("dm-module-switcher"), false);
+  assert.equal(headerSrc.includes('t("header.settings")'), false);
+  assert.equal(headerSrc.includes("showSecurityChip"), true);
+  assert.equal(headerSrc.includes("noticeTitle"), true);
+  assert.equal(simplePagesSrc.includes("settings.sidebarCollapsed"), false);
+});
