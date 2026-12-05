@@ -163,7 +163,7 @@ export function IntegrationDashboard({ modules, reports, connection, security }:
                 </span>
                 <span className="dm-dependency-list__meta">
                   <code>{row.versionRange}</code>
-                  {row.targetVersion ? <code>{row.targetVersion}</code> : null}
+                  {row.targetVersion && row.versionRange !== row.targetVersion && row.versionRange !== `^${row.targetVersion}` ? <code>{row.targetVersion}</code> : null}
                   <span className="dm-muted">{stateText(row, t)}</span>
                   <span className="dm-pill">{row.optional ? t("integration.dependencyOptional") : t("integration.dependencyRequired")}</span>
                 </span>
