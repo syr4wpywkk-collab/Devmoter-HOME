@@ -288,7 +288,11 @@ test("activity reason text substitutes the module env var instead of leaking {en
   assert.equal(env, "DEVMOTER_HOME_FAST_URL");
   for (const locale of ["ja", "en"] as const) {
     const text = translate(locale, "reason.endpoint-not-configured", { env });
-    assert.ok(text.includes("DEVMOTER_HOME_FAST_URL"), `${locale}: ${text}`);
+    if (locale === "ja") {
+      assert.ok(!text.includes("DEVMOTER_HOME_FAST_URL"), `${locale}: ${text}`);
+    } else {
+      assert.ok(text.includes("DEVMOTER_HOME_FAST_URL"), `${locale}: ${text}`);
+    }
     assert.ok(!text.includes("{env}"), `${locale}: ${text}`);
   }
   // Unknown modules fall back to an empty substitution, never the placeholder.

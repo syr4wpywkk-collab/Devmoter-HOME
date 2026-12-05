@@ -30,7 +30,7 @@ export function SecurityCenter({ data, module, compact = false, user }: { data: 
           </a>
         ) : null}
       </div>
-      {!compact && <p className="dm-muted">{locale === "ja" ? "Security AgentはAPI専用サービスです。ここで状態を確認し、未起動の場合はホストで devmoter status を確認してください。" : "Security Agent is an API-only service. Check its status here; if stopped, run devmoter status on the host."}</p>}
+      {!compact && <p className="dm-muted">{locale === "ja" ? "Security AgentはAPI専用サービスです。この画面で接続状態を確認できます。" : "Security Agent is an API-only service. Check its connection status here."}</p>}
       <div className="dm-card dm-security">
         <div className="dm-security__status" role="status">
           <Icon name="alert" size={22} className="dm-security__icon" />
@@ -119,6 +119,7 @@ function assessmentText(security: SecurityPosture | undefined, t: T): string {
 function capabilityLabel(id: string, status: "available" | "planned", report: SecurityAgentReport | undefined, t: T): string {
   const live = report?.mechanisms.find((m) => m.id === id);
   if (live) return t(`mechanism.${live.status}` as MessageKey);
+  if (!report && status === "available") return t("securityCenter.notConnected");
   return status === "available" ? t("module.available") : t("module.planned");
 }
 
