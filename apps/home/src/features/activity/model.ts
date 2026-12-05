@@ -1,6 +1,17 @@
 import type { ModuleStatusReport } from "@devmoter/contracts";
+import type { ModuleDefinition } from "@devmoter/module-registry";
 import type { Connection } from "../../hooks/useOverview.ts";
 import { readModuleIntegration } from "../integration/model.ts";
+
+/**
+ * Environment variable named by the `reason.endpoint-not-configured` message
+ * for a report's module. Activity notices must pass this as the `{env}`
+ * template variable; rendering the reason without it leaks the raw
+ * placeholder to the screen.
+ */
+export function moduleReasonEnv(report: ModuleStatusReport, modules: readonly ModuleDefinition[]): string {
+  return modules.find((module) => module.id === report.id)?.health?.urlEnv ?? "";
+}
 
 export type ActivityFeedState =
   | "loading"

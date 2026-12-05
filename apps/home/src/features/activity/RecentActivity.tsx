@@ -5,7 +5,7 @@ import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import type { Connection } from "../../hooks/useOverview.ts";
 import { devAgentTaskState, fastOperations, readModuleIntegration } from "../integration/model.ts";
-import { activityFeedState, type ActivityFeedState } from "./model.ts";
+import { activityFeedState, moduleReasonEnv, type ActivityFeedState } from "./model.ts";
 
 // Events are rendered from fixed codes only; HOME never receives raw upstream logs.
 export function useEventText(modules: readonly ModuleDefinition[]) {
@@ -53,10 +53,13 @@ export function RecentActivity({ data, modules, limit = 6, connection }: {
   const unknown = t("integration.unknownShort");
   const hasOverview = data !== null;
 
+  const reasonText = (report: ModuleStatusReport) =>
+    t(`reason.${report.reason}` as MessageKey, { env: moduleReasonEnv(report, modules) });
+
   const moduleFact = (report: ModuleStatusReport | undefined) => report
     ? t("activity.moduleState", {
       state: t(`state.${report.state}` as MessageKey),
-      reason: t(`reason.${report.reason}` as MessageKey)
+      reason: reasonText(report)
     })
     : null;
 
@@ -79,7 +82,7 @@ export function RecentActivity({ data, modules, limit = 6, connection }: {
     if (!report || report.state === "running") return null;
     return <p className="dm-activity-current">{t("activity.currentState", {
       state: t(`state.${report.state}` as MessageKey),
-      reason: t(`reason.${report.reason}` as MessageKey)
+      reason: reasonText(report)
     })}</p>;
   };
 
