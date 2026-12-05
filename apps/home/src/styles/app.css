@@ -323,6 +323,13 @@ button { font: inherit; color: inherit; }
 
 /* Integration dashboard and module integration details */
 .dm-card-title-row { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
+.dm-status-notes { list-style: none; margin: 0; padding: 0; display: grid; gap: 4px; color: var(--text-2); font-size: 13px; }
+.dm-status-notes li { display: flex; gap: 6px; flex-wrap: wrap; }
+.dm-status-notes strong { color: var(--text); font-weight: 600; }
+.dm-status-subsection { display: grid; gap: 8px; padding-top: 10px; border-top: 1px solid var(--border); }
+.dm-module-status > .dm-operation { padding-top: 10px; border-top: 1px solid var(--border); }
+.dm-capability-details > summary { display: flex; align-items: center; justify-content: space-between; gap: 8px; cursor: pointer; font-size: 14px; font-weight: 600; }
+.dm-capability-details > summary .dm-muted { font-weight: 400; }
 .dm-integration-grid { display: grid; grid-template-columns: minmax(220px, 0.7fr) minmax(0, 1.8fr); gap: 12px; }
 .dm-integration-coverage__value { margin: 0; font-size: 28px; font-weight: 700; }
 .dm-spotlights { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }

@@ -137,6 +137,38 @@ export function readModuleIntegration(report: ModuleStatusReport | undefined): M
   };
 }
 
+export interface IntegrationEndpointIssueGroup {
+  endpoints: IntegrationEndpointKey[];
+  endpoint: IntegrationEndpointStatus;
+}
+
+export function integrationEndpointIssueGroups(integration: ModuleIntegrationReports): IntegrationEndpointIssueGroup[] {
+  if (!integration.endpointStates) return [];
+  const groups = new Map<string, IntegrationEndpointIssueGroup>();
+  const detailKey = (endpoint: IntegrationEndpointStatus): string => {
+    if (endpoint.state === "not_declared") return "not_declared";
+    if (endpoint.state === "unsupported") return "unsupported";
+    if (endpoint.state === "invalid") return "invalid";
+    if (endpoint.state === "unauthorized") {
+      const kind = endpoint.errorCode === "forbidden" ? "forbidden" : "unauthorized";
+      const status = endpoint.status ?? (endpoint.errorCode === "forbidden" ? 403 : 401);
+      return `unauthorized:${kind}:${status}`;
+    }
+    if (endpoint.errorCode === "auth_unavailable") return "auth_unavailable";
+    if (endpoint.errorCode === "dependency_unavailable") return "dependency_unavailable";
+    return "fetch_failed";
+  };
+  for (const key of ENDPOINT_KEYS) {
+    const endpoint = integration.endpointStates[key];
+    if (endpoint.state === "available") continue;
+    const groupKey = detailKey(endpoint);
+    const existing = groups.get(groupKey);
+    if (existing) existing.endpoints.push(key);
+    else groups.set(groupKey, { endpoints: [key], endpoint });
+  }
+  return [...groups.values()];
+}
+
 export interface IntegrationCoverage {
   /** Service modules present in HOME's active status response; libraries are excluded by contract. */
   total: number;
@@ -214,6 +246,24 @@ export function capabilityRows(definition: ModuleDefinition, integration: Module
     rows.push({ id: declared.id, label: declared.label, declared: declared.status, runtime: null, runtimeSource: null, detail: null });
   }
   return rows;
+}
+
+export interface CapabilityListModel {
+  runtimeReported: boolean;
+  runtimeRows: CapabilityRow[];
+  declaredRows: CapabilityRow[];
+  declaredOnlyCount: number;
+}
+
+export function capabilityListModel(definition: ModuleDefinition, integration: ModuleIntegrationReports): CapabilityListModel {
+  const rows = capabilityRows(definition, integration);
+  const runtimeRows = rows.filter((row) => row.runtime !== null);
+  return {
+    runtimeReported: Boolean(integration.capabilities || integration.summary),
+    runtimeRows,
+    declaredRows: rows.filter((row) => row.declared !== null),
+    declaredOnlyCount: rows.length - runtimeRows.length
+  };
 }
 
 export type DependencyAvailability = "satisfied" | "missing" | "incompatible" | "unavailable" | "unknown";

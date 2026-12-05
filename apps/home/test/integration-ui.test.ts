@@ -4,11 +4,13 @@ import type { CapabilityDiscoveryReport, ModuleHealthReport, ModuleOperationalSu
 import { catalogModules, createModuleRegistry } from "@devmoter/module-registry";
 import { isHomeOverview } from "../src/services/home-api.ts";
 import {
+  capabilityListModel,
   capabilityRows,
   dependencyRows,
   devAgentTaskState,
   fastOperations,
   integrationCoverage,
+  integrationEndpointIssueGroups,
   libraryConsumerVerification,
   libraryLoadState,
   readModuleIntegration,
@@ -112,6 +114,63 @@ test("capability rows use runtime discovery first, summary as fallback, and neve
   const empty = capabilityRows(definition, readModuleIntegration(statusReport("fast")));
   assert.ok(empty.length > 0);
   assert.ok(empty.every((row) => row.runtime === null));
+});
+
+test("endpoint issue groups merge identical acquisition failures once (#460)", () => {
+  const unavailable = { state: "unavailable", auth: "none", errorCode: "connection_refused", retryable: true };
+  const read = readModuleIntegration(statusReport("fast", {
+    integration: {
+      endpointStates: {
+        health: unavailable,
+        readiness: { ...unavailable, state: "error" },
+        capabilities: unavailable,
+        summary: unavailable
+      }
+    }
+  }));
+  const groups = integrationEndpointIssueGroups(read);
+  assert.equal(groups.length, 1);
+  assert.deepEqual(groups[0]?.endpoints, ["health", "readiness", "capabilities", "summary"]);
+  assert.equal(groups[0]?.endpoint.errorCode, "connection_refused");
+
+  const mixed = readModuleIntegration(statusReport("fast", {
+    integration: {
+      endpointStates: {
+        health: { state: "available", auth: "none" },
+        readiness: unavailable,
+        capabilities: { state: "unauthorized", auth: "service-token", errorCode: "forbidden", status: 403 },
+        summary: unavailable
+      }
+    }
+  }));
+  const mixedGroups = integrationEndpointIssueGroups(mixed);
+  assert.equal(mixedGroups.length, 2);
+  assert.deepEqual(mixedGroups.find((group) => group.endpoint.state === "unavailable")?.endpoints, ["readiness", "summary"]);
+  assert.deepEqual(mixedGroups.find((group) => group.endpoint.state === "unauthorized")?.endpoints, ["capabilities"]);
+});
+
+test("capability list model separates runtime evidence from declarations (#460)", () => {
+  const definition = moduleDef("fast");
+  const missing = capabilityListModel(definition, readModuleIntegration(statusReport("fast")));
+  assert.equal(missing.runtimeReported, false);
+  assert.deepEqual(missing.runtimeRows, []);
+  assert.deepEqual(missing.declaredRows.map((row) => row.id), ["workspace", "ai-sessions", "office"]);
+  assert.equal(missing.declaredOnlyCount, 3);
+
+  const discovery = capabilityListModel(definition, readModuleIntegration(statusReport("fast", { integration: { capabilities: capabilities("fast") } })));
+  assert.equal(discovery.runtimeReported, true);
+  assert.deepEqual(discovery.runtimeRows.map((row) => row.id), ["home-summary", "ai-sessions"]);
+  assert.equal(discovery.declaredOnlyCount, 2);
+
+  const fallback = capabilityListModel(definition, readModuleIntegration(statusReport("fast", { integration: { summary: summary("fast") } })));
+  assert.equal(fallback.runtimeReported, true);
+  assert.deepEqual(fallback.runtimeRows.map((row) => row.id), ["home-summary"]);
+  assert.equal(fallback.declaredOnlyCount, 3);
+
+  const emptyRuntime = capabilityListModel(definition, readModuleIntegration(statusReport("fast", { integration: { capabilities: { ...capabilities("fast"), capabilities: [] } } })));
+  assert.equal(emptyRuntime.runtimeReported, true);
+  assert.deepEqual(emptyRuntime.runtimeRows, []);
+  assert.equal(emptyRuntime.declaredOnlyCount, 3);
 });
 
 test("dependency rows distinguish satisfied, stopped, incompatible and unreported targets", () => {
