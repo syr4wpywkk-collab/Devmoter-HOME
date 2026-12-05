@@ -224,9 +224,15 @@ button { font: inherit; color: inherit; }
   .dm-app, .dm-app.is-collapsed { grid-template-columns: minmax(0, 1fr); grid-template-areas: "header" "main"; }
   .dm-header { padding: 0 8px; gap: 4px; }
   .dm-header .dm-header__menu, .dm-header .dm-header__search-mobile { display: inline-grid; }
-  .dm-search, .dm-security-chip .dm-badge, .dm-header .dm-header__desktop-only { display: none; }
-  .dm-header__tools { gap: 0; }
+  /* The security chip is icon-only here (badge hidden) and duplicates the
+     tab bar's security entry; hiding it gives the app-picker title room to
+     render in full instead of ellipsising mid-word (#466). */
+  .dm-search, .dm-security-chip, .dm-header .dm-header__desktop-only { display: none; }
+  .dm-header__tools { gap: 0; flex: none; }
   .dm-logo { font-size: 14px; }
+  .dm-app-picker { flex: 1 1 auto; }
+  .dm-app-picker__trigger { width: 100%; padding: 4px 6px; gap: 6px; font-size: 14px; }
+  .dm-app-picker__title { flex: 1; min-width: 0; }
   .dm-sidebar, .dm-sidebar.is-collapsed { position: fixed; z-index: 50; top: 0; bottom: 0; left: 0; height: 100%; width: min(300px, 84vw); transform: translateX(-102%); visibility: hidden; transition: transform 0.2s ease, visibility 0s linear 0.2s; box-shadow: var(--shadow-lg); padding-top: 8px; }
   .dm-sidebar.is-open { transform: none; visibility: visible; transition: transform 0.2s ease; }
   .dm-sidebar.is-collapsed .dm-nav__label { display: inline; }
@@ -236,11 +242,20 @@ button { font: inherit; color: inherit; }
   .dm-scrim { display: block; position: fixed; inset: 0; z-index: 45; background: rgb(10 12 16 / 0.4); }
   .dm-main { padding: 16px max(16px, env(safe-area-inset-right)) calc(var(--tabbar-h) + 24px + env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left)); gap: 22px; }
   .dm-tiles { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .dm-tile { padding: 10px 12px; }
+  .dm-tile__label { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .dm-tile__value { font-size: 15px; overflow-wrap: normal; }
+  .dm-tile__detail { font-size: 11px; overflow-wrap: anywhere; }
+  .dm-module-card__desc, .dm-page-head .dm-muted { line-break: strict; text-wrap: pretty; }
   .dm-launcher { grid-template-columns: minmax(0, 1fr); }
   .dm-actions { grid-template-columns: minmax(0, 1fr); }
   .dm-actions--compact { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .dm-tabbar { display: flex; position: fixed; z-index: 30; left: 0; right: 0; bottom: 0; height: calc(var(--tabbar-h) + env(safe-area-inset-bottom)); padding-bottom: env(safe-area-inset-bottom); background: color-mix(in srgb, var(--surface) 92%, transparent); backdrop-filter: blur(12px); border-top: 1px solid var(--border); }
-  .dm-tabbar a, .dm-tabbar button { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; background: none; color: var(--text-3); font-size: 11px; cursor: pointer; }
+  .dm-tabbar a, .dm-tabbar button { flex: 1 1 0; min-width: 0; padding: 0 2px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 2px; border: 0; background: none; color: var(--text-3); font-size: 10px; line-height: 1.2; cursor: pointer; }
+  /* Longest label (アクティビティ, 7 chars) must stay on one line at 390px:
+     5 items => 78px each, 7 chars at 10px = 70px. Ellipsis is the fallback
+     for narrower screens / longer locales, never a second line. */
+  .dm-tabbar a span, .dm-tabbar button span { max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
   .dm-tabbar [aria-current="page"] { color: var(--accent); }
   .dm-palette { margin-top: 8vh; }
 }
