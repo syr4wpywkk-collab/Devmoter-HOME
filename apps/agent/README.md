@@ -31,6 +31,7 @@ Open http://127.0.0.1:8650 and sign in with the token in `~/.devmoter/agent/acce
 |---|---|---|
 | `DEVMOTER_AGENT_PORT` / `_HOST` | `8650` / `127.0.0.1` | Non-loopback binds are refused unless `DEVMOTER_AGENT_ALLOW_NON_LOOPBACK=1` |
 | `DEVMOTER_AGENT_DATA_DIR` | `~/.devmoter/agent` | Token, settings, audit log (0600) |
+| `DEVMOTER_AGENT_TOOL_AUTH_TOKEN` | generated file | Optional override for the loopback tool-authorization token |
 | `HERMES_API_URL` / `HERMES_API_KEY` | `http://127.0.0.1:8642` / – | Hermes API server |
 | `DEVMOTER_SECURITY_AGENT_URL` | unset | Security Agent; unset means privileged actions are denied |
 | `DEVMOTER_AGENT_ENGINE=mock` | – | Demo engine, labeled in the UI |
@@ -58,6 +59,21 @@ or base URL (even empty), or an `auth.json` (the profile's or the root's) still 
 listed provider (`hermes auth add`, OAuth sign-in, seeded files), which Hermes would pick over the
 Broker token; the error names `hermes auth list <provider>` / `hermes auth remove <provider> <number>`.
 
+### Pre-execution tool authorization hook
+
+Hermes can enforce DevMoter policy before dispatching a tool through its `pre_tool_call` extension point. The bridge is not installed implicitly because a Hermes plugin is executable local code. To opt in for the Hermes home used by the DevMoter gateway:
+
+```bash
+mkdir -p ~/.hermes/plugins/devmoter-policy
+cp apps/agent/integrations/hermes/devmoter-policy/{plugin.yaml,__init__.py} ~/.hermes/plugins/devmoter-policy/
+modules/devagent/hermes plugins enable devmoter-policy
+# restart the Hermes gateway afterwards
+```
+
+The control plane creates `~/.devmoter/agent/tool-authorization-token` (0600). The plugin reads that file locally and calls only the loopback `/api/tool-authorization` endpoint. It sends the session id, tool name, approval target summary and a SHA-256 digest of the canonical arguments — not the argument payload itself. Set `DEVMOTER_AGENT_URL` (loopback `http`) and `DEVMOTER_AGENT_DATA_DIR` in the Hermes process when either side uses a non-default location.
+
+For an active DevMoter run the endpoint applies the same mode ceiling and fail-closed Security Agent decision as the control plane. Side-effecting tools are never approved by that check alone: the bridge returns Hermes' native pre-execution approval prompt, with the allowlist rule bound to the tool plus payload digest. Denial, a missing active run, audit failure, timeout, an unreachable Security Agent/control plane, or a malformed response blocks the tool before dispatch. Read-only tools outside an active DevMoter run are left to Hermes; side-effecting or unknown tools with no active DevMoter run are denied by this bridge. Without the explicitly enabled plugin, Hermes has no pre-dispatch callback and the reactive `tool.started` stop remains only a best-effort fallback.
+
 ## Status
 
 | Area | State |
@@ -67,9 +83,10 @@ Broker token; the error names `hermes auth list <provider>` / `hermes auth remov
 | Automations | Shown when Hermes enables `jobs_admin`; read-only |
 | Agents, Memory, MCP, Projects; Decide/Automation modes; file attachments; pause/resume; FAST/BASE/Office/Math/Wrapper adapters | Not connected (shown as such) |
 
-Enforcement limit: DevMoter can deny before execution only for tools Hermes routes through approval; other
-disallowed tools are stopped as soon as `tool.started` arrives. Hard pre-execution enforcement needs a Hermes-side
-policy hook (Phase 5).
+Enforcement: with the explicitly installed `devmoter-policy` Hermes plugin, side-effecting tools are held before
+execution until the unified mode/Security Agent check and the user approval decision complete; denial, timeout and
+authorization-service failure block the dispatch. Without that plugin Hermes offers no pre-dispatch callback to the
+control plane, so disallowed non-gated tools are still stopped only after `tool.started` as a best-effort fallback.
 
 Run recovery: stream loss is reconciled against Hermes run status before a run is failed, and active run
 ids/modes (not prompts or outputs) are persisted so a restarted control plane can re-adopt supervision. Prompt

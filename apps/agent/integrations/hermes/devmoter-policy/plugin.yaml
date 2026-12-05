@@ -1,0 +1,6 @@
+name: devmoter-policy
+version: "0.1.0"
+description: "DevMoter pre-execution authorization bridge. Before a tool runs, asks the local DevMoter Agent control plane whether policy allows it, requires user approval, or must be blocked."
+author: "DevMoter"
+provides_hooks:
+  - pre_tool_call

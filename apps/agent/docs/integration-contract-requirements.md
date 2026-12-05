@@ -34,10 +34,14 @@ Implemented in the DevMoter control plane:
 - prompt-injection boundary instructions for tool, web, file and cross-module
   content. This is a mitigation, not proof that injection is impossible.
 
-Known enforcement limitation: reliable pre-execution denial exists only for
-Hermes tools routed through the approval path. A disallowed tool that starts
-without an approval request is stopped after `tool.started`; a Hermes-native
-policy hook is still required for complete pre-execution enforcement.
+Pre-execution enforcement: the optional, explicitly enabled `devmoter-policy`
+Hermes plugin invokes the control plane before dispatch and routes
+side-effecting tools through Hermes' native pre-execution approval gate. Denial,
+timeout and authorization-service failure block the dispatch in that
+configuration. Without the plugin, Hermes provides no pre-dispatch callback to
+the control plane; a disallowed non-gated tool is still stopped after
+`tool.started` only as a best-effort fallback. The shared fine-grained service
+authorization contract remains pending as described below.
 
 ## Contract-dependent integration requirements (契約待ち)
 

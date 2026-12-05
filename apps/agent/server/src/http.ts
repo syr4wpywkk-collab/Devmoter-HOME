@@ -1,4 +1,4 @@
-import { randomBytes, timingSafeEqual } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { createReadStream, existsSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, join, normalize, resolve } from 'node:path';
@@ -6,8 +6,10 @@ import { z } from 'zod';
 import type { AuditLog } from './audit.ts';
 import { EngineError, type Engine, type ModelInventory } from './engines/types.ts';
 import { MODES, isModeId } from './policy/modes.ts';
+import { authorizeToolExecution } from './policy/execution.ts';
 import type { SecurityAuthorizer, HomeDelegationAuthorizer, HomeDelegatedIdentity } from './policy/security.ts';
 import { PRODUCT_ADAPTERS, classifyTool } from './policy/tools.ts';
+import { redact } from './redact.ts';
 import { RunError, isTerminal, type RunRecord, type RunSupervisor } from './runs.ts';
 import { Settings, type SettingsStore } from './settings.ts';
 
@@ -20,6 +22,8 @@ export interface AppDeps {
   audit: AuditLog;
   settings: SettingsStore;
   accessToken: string;
+  /** Dedicated bearer for the Hermes pre-execution policy bridge; never a browser session credential. */
+  toolAuthorizationToken?: string;
   allowedHosts: string[];
   staticDir: string | null;
   homeUrl?: string;
@@ -79,6 +83,13 @@ const Approval = z.object({ requestId: z.string().min(1).max(256), choice: z.enu
 const Clarification = z.object({ requestId: z.string().min(1).max(256), answer: z.string().min(1).max(16_384) }).strict();
 const Steer = z.object({ input: z.string().min(1).max(16_384) }).strict();
 const Login = z.object({ token: z.string().min(1).max(512) }).strict();
+const ToolAuthorization = z.object({
+  sessionId: SessionId,
+  tool: z.string().min(1).max(200).regex(/^[^\s]+$/),
+  toolCallId: z.string().min(1).max(256).optional(),
+  payloadHash: z.string().regex(/^[0-9a-f]{64}$/),
+  target: z.string().max(500).optional(),
+}).strict();
 
 function parse<T>(schema: z.ZodType<T>, value: unknown): T {
   const r = schema.safeParse(value);
@@ -108,6 +119,47 @@ export function createApp(deps: AppDeps): Server {
     if (m && sessions.has(m.slice(COOKIE.length + 1))) return true;
     const auth = req.headers.authorization;
     return typeof auth === 'string' && auth.startsWith('Bearer ') && safeEqual(auth.slice(7), deps.accessToken);
+  };
+
+  const authorizeToolHook: Handler = async ({ req, body }) => {
+    const configured = deps.toolAuthorizationToken;
+    if (!configured) throw new HttpError(503, 'tool_authorization_unavailable', 'Tool authorization bridge is not configured');
+    const header = req.headers.authorization;
+    if (typeof header !== 'string' || !header.startsWith('Bearer ') || !safeEqual(header.slice(7), configured)) {
+      throw new HttpError(401, 'unauthorized', 'Tool authorization token is not valid');
+    }
+    const input = parse(ToolAuthorization, await body());
+    const matches = deps.runs.active().filter((run) => run.sessionId === input.sessionId);
+    if (matches.length === 0) {
+      if (!classifyTool(input.tool).sideEffects) return { decision: 'allow', reason: 'not_a_devmoter_run' };
+      return { decision: 'deny', reason: 'run_not_found', message: 'BLOCKED: no active DevMoter run authorized this side-effecting tool' };
+    }
+    if (matches.length > 1) return { decision: 'deny', reason: 'ambiguous_session', message: 'BLOCKED: the session has ambiguous active runs' };
+    const run = matches[0];
+    let outcome = await authorizeToolExecution(deps.security, { tool: input.tool, mode: run.mode, sessionId: run.sessionId });
+    if (outcome.decision !== 'deny' && (outcome.policy.sideEffects || outcome.policy.privileged) && !deps.audit.isAvailable()) {
+      outcome = { ...outcome, decision: 'deny', code: 'audit_unavailable', reason: 'audit_unavailable' };
+    }
+    if (outcome.decision === 'deny') {
+      const reason = redact(outcome.reason ?? 'denied').slice(0, 240);
+      deps.audit.record({ kind: 'tool.pre_authorize', runId: run.runId, tool: input.tool, mode: run.mode.id, decision: 'deny', reason });
+      return { decision: 'deny', reason, message: `BLOCKED: ${input.tool} is not authorized before execution (${reason})` };
+    }
+    if (outcome.decision === 'require_approval') {
+      deps.audit.record({ kind: 'tool.pre_authorize', runId: run.runId, tool: input.tool, mode: run.mode.id, reason: 'approval_required' });
+      if (!deps.audit.isAvailable()) {
+        return { decision: 'deny', reason: 'audit_unavailable', message: 'BLOCKED: audit persistence is unavailable' };
+      }
+      const target = input.target ? redact(input.target).slice(0, 240) : '';
+      const binding = createHash('sha256').update(`${input.tool}\0${input.payloadHash}`).digest('hex').slice(0, 32);
+      return {
+        decision: 'require_approval',
+        reason: 'user_approval_required',
+        ruleKey: `devmoter:${binding}`,
+        message: `DevMoter approval required for side-effecting tool '${input.tool}'.${target ? ` Target: ${target}` : ''} Payload digest: sha256:${input.payloadHash}`,
+      };
+    }
+    return { decision: 'allow', reason: 'policy_allow' };
   };
 
   const ensureModelAllowed = async (model?: string, provider?: string) => {
@@ -180,6 +232,7 @@ export function createApp(deps: AppDeps): Server {
       deps.audit.record({ kind: 'auth.login', decision: 'allow' });
       return { authenticated: true };
     }],
+    ['POST', /^\/api\/tool-authorization$/, authorizeToolHook],
     ['POST', /^\/api\/auth\/logout$/, async ({ req, res }) => {
       const m = (req.headers.cookie ?? '').split(/;\s*/).find((c) => c.startsWith(`${COOKIE}=`));
       if (m) sessions.delete(m.slice(COOKIE.length + 1));

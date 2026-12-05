@@ -9,6 +9,8 @@ export interface AgentConfig {
   dataDir: string;
   /** Token the browser presents to this control plane (never the Hermes key). */
   accessToken: string;
+  /** Dedicated loopback token the Hermes pre-execution policy bridge presents. */
+  toolAuthorizationToken: string;
   homeSso: boolean;
   homeSsoOwner: string;
   engine: 'hermes' | 'mock';
@@ -50,6 +52,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     port,
     dataDir,
     accessToken: env.DEVMOTER_AGENT_TOKEN ?? loadOrCreateToken(dataDir),
+    toolAuthorizationToken: env.DEVMOTER_AGENT_TOOL_AUTH_TOKEN ?? loadOrCreateToken(dataDir, 'tool-authorization-token'),
     homeSso,
     homeSsoOwner,
     engine,
@@ -75,8 +78,8 @@ function loadSecurityToken(env: NodeJS.ProcessEnv): string {
   }
 }
 
-function loadOrCreateToken(dataDir: string): string {
-  const file = join(dataDir, 'access-token');
+function loadOrCreateToken(dataDir: string, name = 'access-token'): string {
+  const file = join(dataDir, name);
   if (existsSync(file)) {
     const token = readFileSync(file, 'utf8').trim();
     if (token.length >= 32) return token;

@@ -24,6 +24,7 @@ const app = createApp({
   audit,
   settings: new SettingsStore(config.dataDir),
   accessToken: config.accessToken,
+  toolAuthorizationToken: config.toolAuthorizationToken,
   authorizeHomeDelegation: config.homeSso && config.securityAgentUrl ? createHomeDelegationAuthorizer(config.securityAgentUrl, config.homeSsoOwner) : undefined,
   allowedHosts: config.allowedHosts,
   homeUrl: config.homeUrl,

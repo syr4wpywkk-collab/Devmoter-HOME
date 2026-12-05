@@ -4,6 +4,7 @@ import type { AuditLog } from './audit.ts';
 import { TERMINAL_EVENTS, type AgentEvent } from './events.ts';
 import { EngineError, type Engine, type EngineFrame, type StartRunInput } from './engines/types.ts';
 import { checkToolForMode, MODES, type ModePolicy } from './policy/modes.ts';
+import { authorizeToolExecution } from './policy/execution.ts';
 import type { SecurityAuthorizer } from './policy/security.ts';
 import { classifyTool } from './policy/tools.ts';
 import { redact } from './redact.ts';
@@ -542,16 +543,14 @@ export class RunSupervisor {
   }
 
   private async checkLiveTool(run: LiveRun, event: Extract<AgentEvent, { type: 'tool.started' }>): Promise<void> {
-    const policy = classifyTool(event.tool);
-    const verdict = checkToolForMode(run.mode, policy);
-    if (!verdict.allowed) {
-      this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: 'deny', reason: verdict.code });
-      return this.violate(run, verdict.code ?? 'mode_denied', `${event.tool} is not allowed in ${run.mode.id} mode`);
+    const decision = await authorizeToolExecution(this.security, { tool: event.tool, mode: run.mode, sessionId: run.sessionId });
+    if (decision.decision === 'deny') {
+      this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: 'deny', reason: decision.reason });
+      return this.violate(run, decision.code ?? 'mode_denied', `${event.tool}: ${decision.reason}`);
     }
-    if (!policy.privileged) return;
-    const decision = await this.security.authorize({ action: 'tool.execute', tool: event.tool, mode: run.mode.id, sessionId: run.sessionId, risk: policy.risk });
-    this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: decision.allow ? 'allow' : 'deny', reason: decision.reason });
-    if (!decision.allow) await this.violate(run, 'security_denied', `${event.tool}: ${decision.reason}`);
+    if (decision.policy.privileged || decision.policy.sideEffects) {
+      this.audit.record({ kind: 'tool.execute', runId: run.runId, tool: event.tool, mode: run.mode.id, decision: 'allow', reason: decision.security?.reason ?? 'no_countermeasure' });
+    }
   }
 
   private async onApproval(run: LiveRun, event: Extract<AgentEvent, { type: 'approval.request' }>, tool = run.currentTool ?? event.tool): Promise<void> {

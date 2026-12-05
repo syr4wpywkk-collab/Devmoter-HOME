@@ -15,6 +15,7 @@ import { classifyTool } from '../src/policy/tools.ts';
 import { SettingsStore } from '../src/settings.ts';
 
 const TOKEN = 'test-token-abcdefghijklmnopqrstuvwxyz012345';
+const HOOK_TOKEN = 'hook-test-token-abcdefghijklmnopqrstuvwxyz01';
 const allowAll: SecurityAuthorizer = {
   status: async () => ({ configured: true, available: true, detail: null }),
   authorize: async () => ({ allow: true, reason: 'test', source: 'security-agent' }),
@@ -24,14 +25,14 @@ let base = '';
 let close = () => {};
 let engine: MockEngine;
 
-async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent(), authorizeHomeDelegation?: HomeDelegationAuthorizer) {
+async function boot(security: SecurityAuthorizer = new UnconfiguredSecurityAgent(), authorizeHomeDelegation?: HomeDelegationAuthorizer, auditLog?: AuditLog) {
   engine = new MockEngine(5);
-  const audit = new AuditLog(null);
+  const audit = auditLog ?? new AuditLog(null);
   const dir = mkdtempSync(join(tmpdir(), 'dm-agent-'));
   const allowedHosts: string[] = [];
   const server = createApp({
     engine, security, audit, runs: new RunSupervisor(engine, security, audit, async () => {}),
-    settings: new SettingsStore(dir), accessToken: TOKEN, allowedHosts, staticDir: null, authorizeHomeDelegation,
+    settings: new SettingsStore(dir), accessToken: TOKEN, toolAuthorizationToken: HOOK_TOKEN, allowedHosts, staticDir: null, authorizeHomeDelegation,
   });
   await new Promise<void>((r) => server.listen(0, '127.0.0.1', r));
   const port = (server.address() as AddressInfo).port;
@@ -47,6 +48,16 @@ async function req(path: string, init: RequestInit & { json?: unknown; auth?: bo
   if (init.json !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(base + path, { ...init, headers: { ...headers, ...(init.headers as object) }, body: init.json === undefined ? init.body : JSON.stringify(init.json) });
   return { status: res.status, body: await res.json().catch(() => null) as any };
+}
+
+async function hookAuthorize(body: Record<string, unknown>, token: string | null = HOOK_TOKEN) {
+  const headers: Record<string, string> = {};
+  if (token !== null) headers.Authorization = `Bearer ${token}`;
+  return req('/api/tool-authorization', { method: 'POST', json: body, auth: false, headers });
+}
+
+function payloadHash(ch: string): string {
+  return ch.repeat(64);
 }
 
 async function events(runId: string): Promise<any[]> {
@@ -143,6 +154,85 @@ describe('control plane', () => {
     const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'RUNTOOL', mode: 'chat', model: 'mock-local', provider: 'mock' } })).body;
     const ev = await events(run.runId);
     expect(ev.some((e) => e.type === 'policy.violation' && e.code === 'mode_risk')).toBe(true);
+  });
+
+
+  it('pre-authorizes side-effecting tools and binds approval to the exact payload digest', async () => {
+    close();
+    await boot(allowAll);
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'SLOW', mode: 'work', model: 'mock-local', provider: 'mock' } })).body;
+    const first = await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('a'), target: 'command=rm -rf /tmp/devmoter-mock-target' });
+    expect(first.status).toBe(200);
+    expect(first.body).toMatchObject({ decision: 'require_approval', reason: 'user_approval_required' });
+    expect(first.body.ruleKey).toMatch(/^devmoter:[0-9a-f]{32}$/);
+    expect(first.body.message).toContain('Payload digest');
+    const second = await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('b') });
+    expect(second.body.ruleKey).not.toBe(first.body.ruleKey);
+    await req(`/api/runs/${run.runId}/stop`, { method: 'POST', json: {} });
+  });
+
+  it('keeps the harmless mock tool incomplete until its approval decision', async () => {
+    close();
+    await boot(allowAll);
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    const run = (await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'RUNTOOL', mode: 'agent', model: 'mock-local', provider: 'mock' } })).body;
+    await waitFor(async () => {
+      const v = (await req(`/api/runs/${run.runId}`)).body;
+      return v.pendingApprovals > 0 ? v : undefined;
+    });
+    expect((await req(`/api/runs/${run.runId}/approval`, { method: 'POST', json: { requestId: 'appr_1', choice: 'once' } })).status).toBe(200);
+    const ev = await events(run.runId);
+    const resolved = ev.findIndex((e) => e.type === 'approval.resolved' && e.choice === 'once');
+    const completed = ev.findIndex((e) => e.type === 'tool.completed');
+    expect(resolved).toBeGreaterThan(-1);
+    expect(completed).toBeGreaterThan(resolved);
+    expect(ev.at(-1).type).toBe('run.completed');
+  });
+
+  it('fails pre-execution authorization closed on security outage, timeout, mode denial, and missing run', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'SLOW', mode: 'work', model: 'mock-local', provider: 'mock' } });
+    const denied = await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('c') });
+    expect(denied.body).toMatchObject({ decision: 'deny', reason: 'security_agent_unavailable' });
+    const readOnly = await hookAuthorize({ sessionId: s.id, tool: 'read_file', toolCallId: 'call-read', payloadHash: payloadHash('d') });
+    expect(readOnly.body.decision).toBe('allow');
+    const missingRun = await hookAuthorize({ sessionId: 'missing-session', tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('e') });
+    expect(missingRun.body).toMatchObject({ decision: 'deny', reason: 'run_not_found' });
+    expect((await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('f') }, 'wrong-token')).status).toBe(401);
+    expect((await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-test', payloadHash: payloadHash('f') }, null)).status).toBe(401);
+
+    const slowSecurity: SecurityAuthorizer = {
+      status: allowAll.status,
+      authorize: () => new Promise(() => {}),
+    };
+    const { authorizeToolExecution } = await import('../src/policy/execution.ts');
+    const timeout = await authorizeToolExecution(slowSecurity, { tool: 'terminal', mode: MODES.work, sessionId: s.id }, 20);
+    expect(timeout).toMatchObject({ decision: 'deny', code: 'security_denied', reason: 'security_agent_timeout' });
+    const throwingSecurity: SecurityAuthorizer = {
+      status: allowAll.status,
+      authorize: async () => { throw new Error('simulated authorization failure'); },
+    };
+    const errored = await authorizeToolExecution(throwingSecurity, { tool: 'terminal', mode: MODES.work, sessionId: s.id });
+    expect(errored).toMatchObject({ decision: 'deny', code: 'security_denied', reason: 'security_agent_error' });
+  });
+
+  it('denies a side-effecting memory write in read-only mode before execution', async () => {
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'SLOW', mode: 'ask', model: 'mock-local', provider: 'mock' } });
+    const denied = await hookAuthorize({ sessionId: s.id, tool: 'memory', toolCallId: 'call-memory', payloadHash: payloadHash('0') });
+    expect(denied.body).toMatchObject({ decision: 'deny', reason: 'mode_write' });
+  });
+
+  it('fails pre-execution authorization closed when audit persistence is unavailable', async () => {
+    close();
+    const auditLog = new AuditLog(null);
+    await boot(allowAll, undefined, auditLog);
+    const s = (await req('/api/sessions', { method: 'POST', json: {} })).body;
+    await req('/api/runs', { method: 'POST', json: { sessionId: s.id, input: 'SLOW', mode: 'work', model: 'mock-local', provider: 'mock' } });
+    auditLog.isAvailable = () => false;
+    const denied = await hookAuthorize({ sessionId: s.id, tool: 'terminal', toolCallId: 'call-audit', payloadHash: payloadHash('2') });
+    expect(denied.body).toMatchObject({ decision: 'deny', reason: 'audit_unavailable' });
   });
 
   it('only accepts approvals that match a pending request and allowed choice', async () => {
