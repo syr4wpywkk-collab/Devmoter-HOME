@@ -17,7 +17,8 @@ import {
   type OperationalSummaryWithExtensions
 } from "../src/features/integration/model.ts";
 import { reasonKey, stateLabelKey } from "../src/features/launcher/status.ts";
-import { activityFeedState } from "../src/features/activity/model.ts";
+import { activityFeedState, moduleReasonEnv } from "../src/features/activity/model.ts";
+import { translate } from "../src/i18n/messages.ts";
 
 const now = "2026-12-01T00:00:00Z";
 const moduleDef = (id: string) => catalogModules.find((module) => module.id === id)!;
@@ -279,6 +280,19 @@ test("activity feed state keeps loading, offline, unreported, invalid, empty and
   assert.equal(activityFeedState({ ...input, report: valid, fieldReported: false }), "field-unreported");
   assert.equal(activityFeedState({ ...input, report: valid, empty: true }), "empty");
   assert.equal(activityFeedState({ ...input, report: valid }), "reported");
+});
+
+test("activity reason text substitutes the module env var instead of leaking {env}", () => {
+  const unconfigured = statusReport("fast", { state: "unavailable", reason: "endpoint-not-configured" });
+  const env = moduleReasonEnv(unconfigured, catalogModules);
+  assert.equal(env, "DEVMOTER_HOME_FAST_URL");
+  for (const locale of ["ja", "en"] as const) {
+    const text = translate(locale, "reason.endpoint-not-configured", { env });
+    assert.ok(text.includes("DEVMOTER_HOME_FAST_URL"), `${locale}: ${text}`);
+    assert.ok(!text.includes("{env}"), `${locale}: ${text}`);
+  }
+  // Unknown modules fall back to an empty substitution, never the placeholder.
+  assert.equal(moduleReasonEnv(statusReport("nope"), catalogModules), "");
 });
 
 test("Wrapper not-configured/offline/online states are distinct and Office/Math Engine are excluded from service denominator", () => {
