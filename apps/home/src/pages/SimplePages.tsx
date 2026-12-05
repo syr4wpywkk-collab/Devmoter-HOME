@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import type { ModuleDefinition } from "@devmoter/module-registry";
-import type { ModuleStatusReport } from "@devmoter/contracts";
+import { HOME_API_PREFIX, type HomeAuthStatus, type ModuleStatusReport, type SecurityRecoveryStatus } from "@devmoter/contracts";
 import { Icon, StatusBadge } from "@devmoter/ui";
 import { fastOperations, readModuleIntegration } from "../features/integration/model.ts";
 import { WrapperOperationsView } from "../features/integration/operations.tsx";
@@ -12,7 +12,6 @@ import { RecentActivity } from "../features/activity/RecentActivity.tsx";
 import { SecurityCenter } from "../features/security/SecurityCenter.tsx";
 import type { OverviewState } from "../hooks/useOverview.ts";
 import type { Preferences, ThemePreference } from "../hooks/preferences.ts";
-import type { HomeAuthStatus, SecurityRecoveryStatus } from "@devmoter/contracts";
 import { AuthCenter } from "../features/auth/AuthCenter.tsx";
 import { DetectionCenter } from "../features/detection/DetectionCenter.tsx";
 import { VaultCenter } from "../features/vault/VaultCenter.tsx";
@@ -171,19 +170,122 @@ export function SettingsPage({ preferences, update, auth, onAuthChanged }: { pre
       {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
       {auth?.session ? <PermissionCenter /> : null}
       {auth?.session ? <VaultCenter /> : null}
-      <div className="dm-card">
-        <h2>{t("settings.backup.title")}</h2>
-        <p className="dm-muted">{t("settings.backup.intro")}</p>
-        <dl className="dm-facts">
-          <dt>{t("settings.backup.target")}</dt><dd>{t("settings.backup.targetValue")}</dd>
-          <dt>{t("settings.backup.destination")}</dt><dd>{t("settings.backup.destinationValue")}</dd>
-          <dt>{t("settings.backup.encryption")}</dt><dd>{t("settings.backup.encryptionValue")}</dd>
-          <dt>{t("settings.backup.schedule")}</dt><dd>{t("settings.backup.scheduleValue")}</dd>
-          <dt>{t("settings.backup.lastResult")}</dt><dd>{t("settings.backup.lastResultValue")}</dd>
-          <dt>{t("settings.backup.restoreTest")}</dt><dd>{t("settings.backup.restoreTestValue")}</dd>
-        </dl>
-      </div>
+      <LocalBackupCard />
     </section>
+  );
+}
+
+interface BackupStatus {
+  enabled: boolean;
+  lastRunAt: string | null;
+  lastStatus: "idle" | "success" | "error";
+  lastBackupFile: string | null;
+  lastBackupSizeBytes: number | null;
+  lastError: string | null;
+}
+
+function LocalBackupCard() {
+  const { t } = useI18n();
+  const [status, setStatus] = useState<BackupStatus | null>(null);
+  const [busy, setBusy] = useState<"toggle" | "run" | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    (async () => {
+      try {
+        const res = await fetch(`${HOME_API_PREFIX}/settings/backup`);
+        if (!res.ok || !active) return;
+        const data = (await res.json()) as BackupStatus;
+        if (active) setStatus(data);
+      } catch {
+        // Ignore initial fetch errors when offline or unauthenticated.
+      }
+    })();
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  async function toggleEnabled() {
+    if (busy) return;
+    const nextEnabled = !(status?.enabled ?? false);
+    setBusy("toggle");
+    setError(null);
+    try {
+      const res = await fetch(`${HOME_API_PREFIX}/settings/backup`, {
+        method: "PUT",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ enabled: nextEnabled })
+      });
+      if (!res.ok) {
+        setError(t("settings.backup.actionFailed"));
+        return;
+      }
+      setStatus((await res.json()) as BackupStatus);
+    } catch {
+      setError(t("settings.backup.actionFailed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  async function runBackup() {
+    if (busy || !status?.enabled) return;
+    setBusy("run");
+    setError(null);
+    try {
+      const res = await fetch(`${HOME_API_PREFIX}/settings/backup/run`, {
+        method: "POST"
+      });
+      if (!res.ok) {
+        setError(t("settings.backup.actionFailed"));
+        return;
+      }
+      setStatus((await res.json()) as BackupStatus);
+    } catch {
+      setError(t("settings.backup.actionFailed"));
+    } finally {
+      setBusy(null);
+    }
+  }
+
+  const enabled = status?.enabled ?? false;
+  const lastResultText = (() => {
+    if (!status || status.lastStatus === "idle") return t("settings.backup.lastResultValue");
+    if (status.lastStatus === "success") {
+      const details = [status.lastBackupFile, status.lastRunAt].filter(Boolean).join(" · ");
+      return details ? `${t("settings.backup.lastResultSuccess")} (${details})` : t("settings.backup.lastResultSuccess");
+    }
+    return status.lastError
+      ? `${t("settings.backup.lastResultError")} (${status.lastError})`
+      : t("settings.backup.lastResultError");
+  })();
+
+  return (
+    <div className="dm-card">
+      <h2>{t("settings.backup.title")}</h2>
+      <p className="dm-muted">{t("settings.backup.intro")}</p>
+      <dl className="dm-facts">
+        <dt>{t("settings.backup.status")}</dt>
+        <dd>{enabled ? t("settings.backup.enabled") : t("settings.backup.disabled")}</dd>
+        <dt>{t("settings.backup.target")}</dt><dd>{t("settings.backup.targetValue")}</dd>
+        <dt>{t("settings.backup.destination")}</dt><dd>{t("settings.backup.destinationValue")}</dd>
+        <dt>{t("settings.backup.encryption")}</dt><dd>{t("settings.backup.encryptionValue")}</dd>
+        <dt>{t("settings.backup.schedule")}</dt><dd>{t("settings.backup.scheduleValue")}</dd>
+        <dt>{t("settings.backup.lastResult")}</dt><dd>{lastResultText}</dd>
+        <dt>{t("settings.backup.restoreTest")}</dt><dd>{t("settings.backup.restoreTestValue")}</dd>
+      </dl>
+      {error ? <p className="dm-muted" role="alert">{error}</p> : null}
+      <div className="dm-actions">
+        <button type="button" className="dm-btn" onClick={() => void toggleEnabled()} disabled={busy !== null}>
+          {busy === "toggle" ? t("settings.backup.saving") : enabled ? t("settings.backup.disable") : t("settings.backup.enable")}
+        </button>
+        <button type="button" className="dm-btn dm-btn-primary" onClick={() => void runBackup()} disabled={!enabled || busy !== null}>
+          {busy === "run" ? t("settings.backup.running") : t("settings.backup.runNow")}
+        </button>
+      </div>
+    </div>
   );
 }
 

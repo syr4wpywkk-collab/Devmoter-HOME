@@ -1,4 +1,5 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
+import path from "node:path";
 import { HOME_API_PREFIX, type HomeOverview, type HomeRuntime, type ModuleState, type ModuleStatusReport } from "@devmoter/contracts";
 import { catalogModules, createModuleRegistry, type ModuleRegistry } from "@devmoter/module-registry";
 import { handleFastChatRead, handleFastChatSend, handleFastChatInterrupt, handleFastChatDecline, handleFastChatAccept } from "./fast-chat-read.ts";
@@ -20,6 +21,7 @@ import { createModuleEventCollector } from "./module-events.ts";
 import { fetchSandbox } from "./sandbox.ts";
 import { securityPosture } from "./security.ts";
 import { fetchAgentReport, SECURITY_URL_ENV, type AgentResult } from "./security-agent.ts";
+import { createSettingsBackupStore } from "./settings-backup.ts";
 
 export interface HomeApiOptions {
   root: string;
@@ -63,6 +65,11 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
   const wrapperWorkspace = createWrapperWorkspaceGateway(options.env, auth);
   const wrapperStatic = createWrapperWorkspaceStatic(options.root, options.allowedHosts);
   const agentWorkspace = createAgentWorkspaceGateway(options.env, auth);
+  const settingsBackup = createSettingsBackupStore({
+    stateDir: options.env.DEVMOTER_HOME_STATE_DIR?.trim() || path.join(options.root, "runtime", "home"),
+    version: options.version,
+    now
+  });
   const fastUi = createFastUiGateway(options.env, auth);
   const fastStatic = createFastUiStatic(options.root, options.env, options.allowedHosts);
   const integrationRegistry = options.integrationRegistry ?? createModuleRegistry(catalogModules);
@@ -197,6 +204,21 @@ export function createHomeApi(options: HomeApiOptions): HomeApi {
         return true;
       }
       await auth.handle(req, res, pathname.slice(`${HOME_API_PREFIX}/auth`.length));
+      return true;
+    }
+    if (pathname.startsWith(`${HOME_API_PREFIX}/settings/`)) {
+      if (auth.mode === "required") {
+        const session = await auth.check(req);
+        if (session === "none") {
+          sendJson(res, 401, { error: "login-required" });
+          return true;
+        }
+        if (session === "unavailable") {
+          sendJson(res, 503, { error: "auth-unavailable" });
+          return true;
+        }
+      }
+      await settingsBackup.handle(req, res, pathname.slice(`${HOME_API_PREFIX}/settings`.length));
       return true;
     }
     if (req.method !== "GET" && req.method !== "HEAD") {
