@@ -127,8 +127,8 @@ button { font: inherit; color: inherit; }
 .dm-actions { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 10px; }
 .dm-actions--compact { grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 8px; }
 .dm-action { width: 100%; height: 100%; display: grid; grid-template-columns: auto 1fr auto; align-items: start; gap: 7px 10px; padding: 12px; border: 1px solid var(--border); border-radius: var(--radius); background: var(--surface); color: var(--text); text-align: left; cursor: pointer; }
-.dm-action--icon { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; gap: 6px; padding: 10px 8px; min-height: 84px; }
-.dm-action__icon-wrap { display: inline-flex; align-items: center; justify-content: center; width: 32px; height: 32px; border-radius: 8px; background: var(--surface-2); color: var(--accent); }
+.dm-action--icon { display: flex; flex-direction: row; align-items: center; justify-content: flex-start; text-align: left; gap: 8px; padding: 8px 10px; min-height: 0; }
+.dm-action__icon-wrap { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; border-radius: 6px; background: var(--surface-2); color: var(--accent); flex: none; }
 .dm-action:hover { border-color: var(--accent); background: var(--surface-2); }
 .dm-action > .dm-icon { margin-top: 2px; }
 .dm-action__label { font-weight: 550; font-size: 13px; line-height: 1.4; }

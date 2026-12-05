@@ -72,7 +72,7 @@ function Shell({ preferences, update, auth, onAuthChanged }: { preferences: Pref
         label: t("actions.paletteGuide", { name: t(a.label), destination: t(a.destinationLabel) }),
         keywords: `${t(a.label)} ${t(a.detail)}`,
         icon: a.icon,
-        hint: t("actions.planned"),
+        hint: t(a.destinationLabel),
         run: () => navigate(a.target)
       })),
       { id: "recovery", group: "actions", label: t("palette.recovery"), icon: "lifebuoy", run: () => location.assign("/recovery.html") },
