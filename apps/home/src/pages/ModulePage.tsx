@@ -48,7 +48,7 @@ export function ModulePage({ module, report, modules, reports, connection }: { m
           <p><a className="dm-button dm-button--primary" href="/apps/agent/">{t("launcher.openWorkspace")}</a></p>
         ) : null}
         {isApiOnlyModule(module.id) ? (
-          <p className="dm-muted">{locale === "ja" ? "API専用サービスです。このHOME管理画面で状態を確認してください。未起動の場合はホストで devmoter status を確認し、必要に応じて devmoter を実行してください。" : "API-only service. Check its status on this HOME management page. If stopped, run devmoter status on the host and devmoter if needed."}</p>
+          <p className="dm-muted">{locale === "ja" ? "API専用サービスです。この管理画面で接続状態を確認できます。" : "API-only service. Check its connection status on this page."}</p>
         ) : nativeUrl ? (
           <a className="dm-button dm-button--primary" href={nativeUrl} target="_blank" rel="noopener noreferrer">{locale === "ja" ? "FAST 完全版を開く" : "Open full FAST"} <Icon name="external" size={16} /></a>
         ) : report?.state === "running" && localUrl ? (

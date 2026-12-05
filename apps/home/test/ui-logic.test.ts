@@ -58,13 +58,23 @@ test("quick actions route to related existing screens", () => {
 test("ja module state labels are localized", () => {
   assert.equal(messages.ja["state.running"], "稼働中");
   assert.equal(messages.ja["state.stopped"], "停止中");
-  assert.equal(messages.ja["state.unavailable"], "利用不可");
+  assert.equal(messages.ja["state.unavailable"], "未接続");
   assert.equal(messages.ja["state.error"], "エラー");
   assert.equal(messages.ja["state.not-integrated"], "未統合");
 });
 
 test("notices never claim safety", () => {
   assert.deepEqual(deriveNotices("disconnected", null, []).map((n) => n.id), ["api-offline"]);
+});
+
+test("ja messages avoid internal terms, env vars, untranslated labels, and fragmented badges (#463)", () => {
+  const jaValues = Object.values(messages.ja);
+  for (const forbidden of ["canonical", "統合レポートの入れ物", "DEVMOTER_HOME_AUTH", "DEVMOTER_HOME_FAST_URL", "DEVMOTER_PASSKEY_", "Unreported", "App state"]) {
+    assert.equal(jaValues.some((v) => v.includes(forbidden)), false, `unexpected term in ja messages: ${forbidden}`);
+  }
+  for (const oldBadge of ["未宣言", "未報告", "未評価", "未検証", "利用不可", "取得失敗"]) {
+    assert.equal(jaValues.includes(oldBadge), false, `unexpected fragmented badge in ja messages: ${oldBadge}`);
+  }
 });
 
 test("ja and en catalogs have the same keys", () => {
