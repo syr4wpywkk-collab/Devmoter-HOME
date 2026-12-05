@@ -164,7 +164,7 @@ export const en = {
   "errors.server.terminalDisabled": "Terminal is disabled until DEVMOTER_AUTH_PASSWORD is configured with at least 16 characters.",
   "errors.server.terminalStateUnavailable": "Persistent terminal state is unavailable.",
   "errors.server.terminalNotFound": "Terminal session not found.",
-  "errors.server.terminalNotOwned": "Terminal session is not owned by this trusted device. Claim it explicitly to transfer access.",
+  "errors.server.terminalNotOwned": "Terminal session is not owned by this trusted device.",
   "errors.server.terminalCapabilityInvalid": "Terminal session capability is invalid.",
   "errors.server.terminalAlreadyClosed": "Terminal session is already closed.",
   "errors.server.terminalProjectChanged": "Project registration changed; terminal re-attach denied.",

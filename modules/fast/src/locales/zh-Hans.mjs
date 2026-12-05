@@ -164,7 +164,7 @@ export const zhHans = {
   "errors.server.terminalDisabled": "在配置至少 16 个字符的 DEVMOTER_AUTH_PASSWORD 之前，终端功能已禁用。",
   "errors.server.terminalStateUnavailable": "持久化终端状态不可用。",
   "errors.server.terminalNotFound": "未找到终端会话。",
-  "errors.server.terminalNotOwned": "此终端会话不属于当前受信任设备。如需接管访问权限，请显式认领。",
+  "errors.server.terminalNotOwned": "此终端会话不属于当前受信任设备。",
   "errors.server.terminalCapabilityInvalid": "终端会话权限凭证无效。",
   "errors.server.terminalAlreadyClosed": "终端会话已关闭。",
   "errors.server.terminalProjectChanged": "项目注册已变更，已拒绝重新连接终端。",
