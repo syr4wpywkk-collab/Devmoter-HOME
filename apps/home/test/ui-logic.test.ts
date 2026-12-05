@@ -214,3 +214,19 @@ test("help troubleshooting, empty-state guidance, and API 401/404 error surfacin
   assert.equal(messagesSrc.includes("projects.fast.empty"), true);
   assert.equal(messagesSrc.includes("activity.emptyProjects"), true);
 });
+
+test("FAST workspace unauthorized guidance, setup links, and UI build status (#464)", async () => {
+  const { readFileSync } = await import("node:fs");
+  const fastWorkspaceSrc = readFileSync(new URL("../src/features/integration/FastWorkspace.tsx", import.meta.url), "utf8");
+  const modulePageSrc = readFileSync(new URL("../src/pages/ModulePage.tsx", import.meta.url), "utf8");
+  const appSrc = readFileSync(new URL("../src/App.tsx", import.meta.url), "utf8");
+
+  assert.equal(fastWorkspaceSrc.includes("workspace.fast.unauthorizedReason"), true);
+  assert.equal(fastWorkspaceSrc.includes("workspace.fast.authDisabledHint"), true);
+  assert.equal(fastWorkspaceSrc.includes("workspace.fast.authSignInHint"), true);
+  assert.equal(fastWorkspaceSrc.includes("#/settings"), true);
+  assert.equal(fastWorkspaceSrc.includes("#/help"), true);
+  assert.equal(modulePageSrc.includes("module.uiStatus"), true);
+  assert.equal(modulePageSrc.includes("workspace.fast.openHelp"), true);
+  assert.equal(appSrc.includes("<ModulePage") && appSrc.includes("auth={auth}"), true);
+});

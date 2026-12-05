@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { FAST_CHAT_MAX_TEXT_BYTES, HOME_API_PREFIX, isObject, parseFastExecution, isFastTurnFinished, parseFastApprovalPreviews, type FastApprovalPreview, type FastExecution } from "@devmoter/contracts";
+import { FAST_CHAT_MAX_TEXT_BYTES, HOME_API_PREFIX, isObject, parseFastExecution, isFastTurnFinished, parseFastApprovalPreviews, type FastApprovalPreview, type FastExecution, type HomeAuthStatus } from "@devmoter/contracts";
 import { useI18n } from "../../i18n/I18nProvider.tsx";
 import type { MessageKey } from "../../i18n/messages.ts";
 import type { projectFastWorkspace } from "../../../server/fast-workspace.ts";
@@ -23,7 +23,7 @@ function validWorkspace(v: unknown): v is Workspace {
       nullableText(s.title) && nullableBoolean(s.active) && nullableText(s.updatedAt));
 }
 
-export function FastWorkspace() {
+export function FastWorkspace({ auth }: { auth?: HomeAuthStatus | null } = {}) {
   const { t, formatTime } = useI18n();
   const [state, setState] = useState<State>({ kind: "loading" });
   const [revision, setRevision] = useState(0);
@@ -66,7 +66,17 @@ export function FastWorkspace() {
       <h2 id="fast-workspace-title">{t("workspace.fast.title")}</h2>
       <button type="button" className="dm-button" onClick={() => { setState({ kind: "loading" }); setRevision(n => n + 1); }}>{t("workspace.fast.refresh")}</button>
     </div>
-    {state.kind !== "ready" ? <p role="status">{t(`workspace.fast.${state.kind}` as MessageKey)}</p> : null}
+    {state.kind === "unauthorized" ? (
+      <div role="status">
+        <p>{t("workspace.fast.unauthorized")}</p>
+        <p className="dm-muted">{t("workspace.fast.unauthorizedReason")}</p>
+        <p className="dm-muted">{auth?.mode === "required" ? t("workspace.fast.authSignInHint") : t("workspace.fast.authDisabledHint")}</p>
+        <p>
+          <a className="dm-button" href="#/settings">{t("workspace.fast.openSettings")}</a>{" "}
+          <a className="dm-button" href="#/help">{t("workspace.fast.openHelp")}</a>
+        </p>
+      </div>
+    ) : state.kind !== "ready" ? <p role="status">{t(`workspace.fast.${state.kind}` as MessageKey)}</p> : null}
     {data ? <>
       <div className="dm-operation__metrics">
         {data.backends.map(b => <div className="dm-metric" key={b.id}>
