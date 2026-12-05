@@ -54,6 +54,7 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
       const payload = await readJson(req);
       if (scope) await scope.require();
       const again = await authenticateDevice(req);
+      if (scope) await scope.require();
       if (again?.id !== device.id) {
         throw Object.assign(new Error("Trusted device required"), { statusCode: 403, code: "device_revoked" });
       }
@@ -168,7 +169,7 @@ export async function handleBrowserApiRequest(req, res, url, manager, { authenti
         result = await manager.act(sessionId, payload.action, {
           holder: "user",
           generation: payload.generation,
-          deviceId: device.id, ...(scope ? { signal: scope.signal, authorize: () => scope.check() } : {})
+          deviceId: device.id, ...(scope ? { signal: scope.signal, authorize: () => !scope.signal.aborted } : {})
         });
       } catch (error) {
         log({ event: "action", sessionId, action, capability: browserActionClass(action.type), ok: false, code: error?.code || "action_failed" });

@@ -327,7 +327,7 @@ export function createQwenRunRegistry() {
 // Validation errors are plain JSON; once qwen starts the response is NDJSON:
 // {type:"start"} {type:"session"} {type:"delta"} {type:"tool"} {type:"ping"}
 // and one final {type:"done"} or {type:"error"}.
-export async function handleQwenChatRequest({ res, payload, cwd, registry, redact: baseRedact = value => value, resolveModel = async () => null, run = runQwenChat, heartbeatMs = HEARTBEAT_MS }) {
+export async function handleQwenChatRequest({ res, payload, cwd, registry, redact: baseRedact = value => value, resolveModel = async () => null, run = runQwenChat, heartbeatMs = HEARTBEAT_MS, homeScope }) {
   const runId = String(payload?.runId || "");
   if (!isQwenId(runId)) throw new QwenChatError("実行IDが不正です");
   const sessionId = payload?.sessionId ? String(payload.sessionId) : null;
@@ -337,8 +337,12 @@ export async function handleQwenChatRequest({ res, payload, cwd, registry, redac
   qwenChatArgs(payload?.prompt, sessionId, modelArgs);
   const secret = selection?.secret ? String(selection.secret) : "";
   const redact = secret ? value => baseRedact(value).split(secret).join("[REDACTED]") : baseRedact;
+  if (homeScope) await homeScope.require();
   const controller = new AbortController();
   const registration = registry.begin(runId, sessionId, controller);
+  const parentAbort = () => controller.abort();
+  homeScope?.signal.addEventListener("abort",parentAbort,{once:true});
+  if (homeScope?.signal.aborted || res.destroyed) controller.abort();
   const write = event => {
     if (res.writableEnded || res.destroyed) return;
     res.write(`${JSON.stringify(event, (_key, value) => (typeof value === "string" ? redact(value) : value))}\n`);
@@ -371,6 +375,7 @@ export async function handleQwenChatRequest({ res, payload, cwd, registry, redac
   } finally {
     clearInterval(heartbeat);
     registry.end(runId, { sessionId: finalSessionId || null });
+    homeScope?.signal.removeEventListener("abort",parentAbort);
     res.off?.("close", onClose);
     if (!res.writableEnded && !res.destroyed) res.end();
   }

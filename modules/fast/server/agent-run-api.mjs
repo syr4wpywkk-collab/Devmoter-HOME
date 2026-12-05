@@ -1,3 +1,5 @@
+import { randomUUID } from "node:crypto";
+import { HOME_SCOPE, scopedStart, scopedKnownStart } from "./home-lifetime.mjs";
 function send(res, status, body) {
   res.writeHead(status, {
     "content-type": "application/json; charset=utf-8",
@@ -49,6 +51,8 @@ export function createAgentRunApi({
       ) return false;
 
       try {
+        const scope = req[HOME_SCOPE];
+        if (scope) await scope.require();
         const device = await authenticateDevice(req);
         if (!device?.id) {
           send(res, 401, { error: "Trusted device required" });
@@ -112,7 +116,11 @@ export function createAgentRunApi({
         if (req.method === "POST" && url.pathname === "/api/agent-runs") {
           if (!claimOperation(req, res, `agent-runs:${device.id}:spawn`)) return true;
           const body = await readBody(req);
-          send(res, 201, { run: await service.spawn(withBrowserDevice(body?.spec || body, device.id)) });
+          const spec = withBrowserDevice(body?.spec || body,device.id);
+          if (scope && (!spec || typeof spec !== "object" || Array.isArray(spec))) throw new Error("Invalid run specification");
+          const id = scope ? randomUUID() : null;
+          const active = async () => id && (await service.getRun(id)) && !["completed","failed","cancelled"].includes((await service.getRun(id))?.state);
+          send(res,201,{run:await scopedKnownStart(scope,"agent-run",()=>service.spawn(scope?{...spec,id}:spec),async()=>{if(await active())await service.cancel(id);},async()=>!await active())});
           return true;
         }
 
@@ -120,12 +128,9 @@ export function createAgentRunApi({
           if (!claimOperation(req, res, `agent-fleets:${device.id}:spawn`)) return true;
           const body = await readBody(req);
           const specs = (Array.isArray(body?.specs) ? body.specs : []).map(spec => withBrowserDevice(spec, device.id));
-          send(res, 201, {
-            fleet: await service.runFleet(specs, {
-              id: body?.id,
-              concurrency: body?.concurrency
-            })
-          });
+          const id=scope?randomUUID():body?.id;
+          const active=async()=>{const current=(await service.list()).fleets.find(f=>f.id===id);return current?.state==="running";};
+          send(res,201,{fleet:await scopedKnownStart(scope,"agent-fleet",()=>service.runFleet(specs,{id,concurrency:body?.concurrency}),async()=>{if(await active())await service.cancelFleet(id);},async()=>!await active())});
           return true;
         }
 
@@ -133,9 +138,8 @@ export function createAgentRunApi({
         if (req.method === "POST" && secondOpinion) {
           const id = decodeURIComponent(secondOpinion[1]);
           if (!claimOperation(req, res, `agent-runs:${device.id}:${id}:second-opinion`)) return true;
-          send(res, 201, {
-            run: await service.spawnSecondOpinion(id, await readBody(req))
-          });
+          const body = await readBody(req);
+          send(res,201,{run:await scopedStart(scope,"agent-second-opinion",()=>service.spawnSecondOpinion(id,body),run=>service.cancel(run.id),async run=>["completed","failed","cancelled"].includes((await service.getRun(run.id))?.state))});
           return true;
         }
 
@@ -156,6 +160,7 @@ export function createAgentRunApi({
             send(res, 400, { error: "Unsupported approval decision" });
             return true;
           }
+          if (scope) await scope.require();
           send(res, 200, { run: await service.respondApproval(id, decision) });
           return true;
         }

@@ -116,3 +116,27 @@ export function attachSocketScope(scope, socket) {
   try { scope.attach(socket, () => socket.terminate()); return true; }
   catch { socket.terminate(); return false; }
 }
+
+// When the server allocates the execution ID, cancellation can be requested
+// even while the backend has not yet returned its start response. The late
+// result is checked again because an early stop may precede registration.
+export async function scopedKnownStart(scope, kind, start, cancel, done) {
+  if (!scope) return start();
+  const slot = scope.reserve(kind);
+  let started = false;
+  try {
+    await scope.require();
+    slot.bind(cancel, async () => started && await done());
+    const result = await start();
+    started = true;
+    if (scope.revoked) { await cancel(); await scope.require(); }
+    await scope.require();
+    return result;
+  } catch (error) {
+    // A failed or uncertain start still needs a targeted best-effort stop.
+    // Cancellation is idempotent for this server-allocated ID.
+    if (scope.revoked || started) await Promise.resolve().then(cancel).catch(()=>{});
+    slot.release();
+    throw error;
+  }
+}

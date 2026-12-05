@@ -1,3 +1,4 @@
+import { createHomeLifetimes, HOME_SCOPE } from "../server/home-lifetime.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
@@ -238,4 +239,39 @@ test("disconnect keeps the PTY alive and reconnect replays only missing output f
     endpoint.close();
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("HOME revocation terminates only the scoped PTY and its WebSocket", async () => {
+  const children=[];
+  const terminal=createTerminalManager({authPassword:PASSWORD,resolveProject:async id=>({id,name:id,path:"/tmp/"+id}),spawnPty:()=>{const child=fakePty();children.push(child);return child;}});
+  const server=http.createServer();
+  await new Promise(resolve=>server.listen(0,"127.0.0.1",resolve));
+  const origin="http://127.0.0.1:"+server.address().port;
+  const endpoint=installTerminalWebSocketEndpoint(server,terminal,{publicOrigin:origin});
+  let live=true;
+  const lifetimes=createHomeLifetimes({verify:async()=>live,intervalMs:5});
+  const scope=lifetimes.scope({id:"terminal-parent"});
+  try {
+    const create=async scoped=>{
+      const req=request({"x-devmoter-terminal-entry":"explicit"},JSON.stringify({projectId:scoped?"home":"independent"}));
+      if(scoped)req[HOME_SCOPE]=scope;
+      const res=response();await terminal.create(req,res);assert.equal(res.statusCode,201);
+      const value=JSON.parse(res.body);
+      const ticketReq=request({origin,"x-devmoter-terminal-token":value.token});
+      if(scoped)ticketReq[HOME_SCOPE]=scope;
+      const ticketRes=response();await terminal.issueSocketTicket(ticketReq,ticketRes,value.session.id);
+      assert.equal(ticketRes.statusCode,201);
+      const socket=openSocket("ws://127.0.0.1:"+server.address().port+"/api/terminal/sessions/"+value.session.id+"/socket",JSON.parse(ticketRes.body).ticket,origin);
+      await once(socket,"open");return socket;
+    };
+    const independent=await create(false), scoped=await create(true);
+    let exits=0,independentExits=0;
+    children[0].on("exit",()=>independentExits++);
+    children[1].on("exit",()=>exits++);
+    const closed=once(scoped,"close");live=false;await closed;
+    for(let i=0;i<100&&!exits;i++)await new Promise(r=>setTimeout(r,5));
+    assert.equal(exits,1);assert.equal(independentExits,0);
+    assert.equal(independent.readyState,WebSocket.OPEN);
+    independent.close();
+  } finally {lifetimes.close();terminal.shutdown();endpoint.close();server.close();}
 });

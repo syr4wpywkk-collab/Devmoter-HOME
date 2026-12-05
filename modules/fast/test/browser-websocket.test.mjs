@@ -1,3 +1,4 @@
+import { createHomeLifetimes } from "../server/home-lifetime.mjs";
 import test from "node:test";
 import assert from "node:assert/strict";
 import { EventEmitter, once } from "node:events";
@@ -233,4 +234,24 @@ test("#154 closing the viewer cancels its action and suppresses late responses",
   socket.emit("close");
   assert.equal(detached, 1);
   assert.deepEqual(sent, []);
+});
+
+test("HOME revocation terminates an established browser WebSocket and rejects another ticket", async t => {
+  const {manager,tickets,issue,connect,origin}=await setup(t);
+  let live=true;
+  const lifetimes=createHomeLifetimes({verify:async()=>live,intervalMs:5});
+  t.after(()=>lifetimes.close());
+  const scope=lifetimes.scope({id:"browser-parent"});
+  const scopedTicket=()=>tickets.issue({sessionId:SESSION,deviceId:"d",origin,generation:manager.state.generation,homeScope:scope}).ticket;
+  const independent=await connect(issue());
+  assert.equal(independent.status,101);
+  const current=await connect(scopedTicket());
+  assert.equal(current.status,101);
+  const next=scopedTicket();
+  const closed=once(current.socket,"close");
+  live=false;
+  await closed;
+  assert.equal(independent.socket.readyState,WebSocket.OPEN);
+  assert.equal((await connect(next)).status,403);
+  independent.socket.close();
 });

@@ -520,7 +520,9 @@ export function createTerminalManager(options = {}) {
     if (req[HOME_SCOPE] && session.homeScope !== req[HOME_SCOPE]) {
       json(res, 403, { error: "Terminal belongs to a different authentication session." }); return null;
     }
-    if (req[HOME_SCOPE]) await req[HOME_SCOPE].require();
+    if (session.homeScope) {
+      try { await session.homeScope.require(); } catch { json(res,403,{error:"HOME authorization ended"});return null; }
+    }
     if (device && session.ownerDeviceId !== device.id) {
       json(res, 403, { error: "Terminal session is not owned by this trusted device. Claim it explicitly to transfer access." });
       return null;
@@ -728,6 +730,7 @@ export function createTerminalManager(options = {}) {
     if (!session) return;
     try {
       const payload = await readJson(req, 48 * 1024);
+      if (session.homeScope) await session.homeScope.require();
       const data = String(payload?.data || "");
       if (!data) {
         json(res, 200, { ok: true });
