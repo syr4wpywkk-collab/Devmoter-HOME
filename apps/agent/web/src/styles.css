@@ -39,8 +39,10 @@ a { color: var(--accent); }
 .engine-dot { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
 .engine-dot .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .engine-dot.online .dot { background: var(--ok); }
+.engine-dot.demo .dot { background: var(--warn); }
 .engine-dot.degraded .dot { background: var(--warn); }
 .engine-dot.offline .dot { background: var(--danger); }
+.engine-dot.unknown .dot { background: var(--muted); }
 .main-col { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .topbar { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--border); background: var(--surface); }
 .topbar h1 { font-size: 16px; margin: 0; }

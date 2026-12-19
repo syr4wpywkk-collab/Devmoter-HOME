@@ -20,7 +20,10 @@ import {
   validateModuleHealthReport,
   validateModuleIntegrationManifest,
   validateModuleOperationalSummary,
-  validateModuleReadinessReport
+  validateModuleReadinessReport,
+  evaluateOperationAuthorization,
+  validateLocalServiceAccessRequirement,
+  validateOperationAuthorizationRequest
 } from "../src/index.ts";
 
 const endpoint = { path: "/v1/integration/health", methods: ["GET"], auth: { scheme: "none" } };
@@ -361,4 +364,50 @@ test("capability events permit canonical policy references but not credentials",
   extra.data.report.capabilities[0].endpoints[0].auth.authorization.principal.token = "example";
   assert.ok(validateCoreModuleEvent(extra).some((i) => i.code === "secret_field"));
   assert.ok(validateCoreModuleEvent({ ...event, type: "custom.event.v1" }).some((i) => i.code === "secret_field"));
+});
+
+test("operation authorization is evaluated per operation and fails closed (#485)", () => {
+  const request = {
+    principal: { kind: "service", id: "home" },
+    action: "read",
+    resource: { kind: "module", id: "fast" },
+    operation: "thread.read",
+    context: { kind: "interactive", requestId: "req-1" },
+    change: false,
+  };
+  const issues = (value: unknown) => {
+    const out: import("../src/index.ts").ContractIssue[] = [];
+    validateOperationAuthorizationRequest(value, "", out);
+    return out;
+  };
+  assert.deepEqual(issues(request), []);
+  assert.deepEqual(evaluateOperationAuthorization(request, { allowed: true, reason: "policy" }), { allowed: true, reason: "allowed" });
+  assert.deepEqual(evaluateOperationAuthorization(request, { allowed: false, reason: "no-grant" }), { allowed: false, reason: "denied" });
+  // Missing, unknown or malformed requests and decisions are denied.
+  assert.deepEqual(evaluateOperationAuthorization(request, null), { allowed: false, reason: "denied" });
+  assert.deepEqual(evaluateOperationAuthorization({ ...request, context: { kind: "unknown" } }, { allowed: true, reason: "policy" }), { allowed: false, reason: "invalid-request" });
+  assert.deepEqual(evaluateOperationAuthorization({ ...request, change: "no" }, { allowed: true, reason: "policy" }), { allowed: false, reason: "invalid-request" });
+  assert.deepEqual(evaluateOperationAuthorization({ ...request, operation: "Thread Read" }, { allowed: true, reason: "policy" }), { allowed: false, reason: "invalid-request" });
+  assert.ok(issues({ ...request, context: { kind: "interactive", requestId: "bad id" } }).some((i) => i.code === "invalid_request_id"));
+  // Permission changes are a separate explicit operation kind/flag.
+  assert.deepEqual(issues({ ...request, operation: "permission.grant", change: true }), []);
+});
+
+test("local service access keeps loopback and authenticated boundaries distinct (#491)", () => {
+  const owner = { boundary: "owner-session", loopbackOnly: true, failClosed: true, exposes: "summary" };
+  const issues = (value: unknown) => {
+    const out: import("../src/index.ts").ContractIssue[] = [];
+    validateLocalServiceAccessRequirement(value, "", out);
+    return out;
+  };
+  assert.deepEqual(issues(owner), []);
+  assert.deepEqual(issues({ ...owner, boundary: "loopback", exposes: "availability" }), []);
+  assert.deepEqual(issues({ ...owner, boundary: "service-token", exposes: "operation" }), []);
+  assert.ok(issues({ ...owner, failClosed: false }).some((i) => i.code === "invalid_boundary"));
+  assert.ok(issues({ ...owner, loopbackOnly: false }).some((i) => i.code === "invalid_boundary"));
+  assert.ok(issues({ ...owner, boundary: "none" }).some((i) => i.code === "invalid_boundary"));
+  assert.ok(issues({ ...owner, exposes: "operation" }).some((i) => i.code === "invalid_exposes"));
+  // Unauthenticated loopback access must not expose operations.
+  assert.ok(issues({ ...owner, boundary: "loopback", exposes: "operation" }).some((i) => i.code === "invalid_exposes"));
+  assert.ok(issues({ ...owner, exposes: "secrets" }).some((i) => i.code === "invalid_exposes"));
 });

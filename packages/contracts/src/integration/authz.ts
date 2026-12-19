@@ -106,3 +106,99 @@ export function validateModuleAuthRequirement(value: unknown, path: string, issu
   }
   if (value.authorization !== undefined) validateAuthorizationRequirement(value.authorization, `${path}.authorization`, issues);
 }
+
+/** Operation-level least-privilege authorization contract (#485). */
+export const OPERATION_CONTEXT_KINDS = ["interactive", "background", "delegated", "scheduled"] as const;
+export type OperationContextKind = (typeof OPERATION_CONTEXT_KINDS)[number];
+
+export interface OperationAuthorizationRequest extends AuthorizationRequirement {
+  /** The exact operation being performed, e.g. "thread.send" or "grant.revoke". */
+  operation: string;
+  context: { kind: OperationContextKind; requestId?: string };
+  /** Permission changes are evaluated separately from ordinary operations. */
+  change: boolean;
+}
+
+export interface OperationAuthorizationDecision {
+  allowed: boolean;
+  reason: "allowed" | "denied" | "invalid-request";
+}
+
+const OPERATION_PATTERN = /^[a-z][a-z0-9_.-]{0,63}$/;
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]{1,128}$/;
+
+export function validateOperationAuthorizationRequest(value: unknown, path: string, issues: ContractIssue[]): void {
+  validateAuthorizationRequirement(value, path, issues);
+  if (!isObject(value)) return;
+  if (typeof value.operation !== "string" || !OPERATION_PATTERN.test(value.operation)) {
+    issues.push(issue(`${path}.operation`, "invalid_operation", "operation names must be lowercase and bounded"));
+  }
+  if (typeof value.change !== "boolean") {
+    issues.push(issue(`${path}.change`, "invalid_type", "change must be a boolean"));
+  }
+  if (!isObject(value.context)) {
+    issues.push(issue(`${path}.context`, "invalid_type", "context must be an object"));
+    return;
+  }
+  if (!OPERATION_CONTEXT_KINDS.includes(value.context.kind as OperationContextKind)) {
+    issues.push(issue(`${path}.context.kind`, "invalid_context", `must be one of: ${OPERATION_CONTEXT_KINDS.join(", ")}`));
+  }
+  const requestId = value.context.requestId;
+  if (requestId !== undefined && (typeof requestId !== "string" || !REQUEST_ID_PATTERN.test(requestId))) {
+    issues.push(issue(`${path}.context.requestId`, "invalid_request_id", "request ids use a bounded safe shape"));
+  }
+}
+
+/**
+ * Unknown or malformed requests and missing decisions are denied (fail closed).
+ * A permission change without an explicit decision is never allowed implicitly.
+ */
+export function evaluateOperationAuthorization(
+  request: unknown,
+  decision: { allowed: boolean; reason: string } | null | undefined
+): OperationAuthorizationDecision {
+  const issues: ContractIssue[] = [];
+  validateOperationAuthorizationRequest(request, "", issues);
+  if (issues.length > 0) return { allowed: false, reason: "invalid-request" };
+  if (!decision || typeof decision.allowed !== "boolean" || !isSafeText(decision.reason, 120)) {
+    return { allowed: false, reason: "denied" };
+  }
+  return { allowed: decision.allowed, reason: decision.allowed ? "allowed" : "denied" };
+}
+
+/** Local service access contract (#491): loopback and authenticated access are distinct. */
+export const LOCAL_SERVICE_AUTH_BOUNDARIES = ["loopback", "owner-session", "service-token", "module-session"] as const;
+export type LocalServiceAuthBoundaryName = (typeof LOCAL_SERVICE_AUTH_BOUNDARIES)[number];
+export const LOCAL_SERVICE_EXPOSURES = ["availability", "summary", "operation"] as const;
+export type LocalServiceExposure = (typeof LOCAL_SERVICE_EXPOSURES)[number];
+
+export interface LocalServiceAccessRequirement {
+  boundary: LocalServiceAuthBoundaryName;
+  /** Local service access must stay on a loopback listener and loopback URL. */
+  loopbackOnly: boolean;
+  /** An unavailable authentication dependency refuses access instead of falling back to none. */
+  failClosed: boolean;
+  exposes: LocalServiceExposure;
+}
+
+export function validateLocalServiceAccessRequirement(value: unknown, path: string, issues: ContractIssue[]): void {
+  if (!isObject(value)) {
+    issues.push(issue(path, "invalid_type", "must be an object"));
+    return;
+  }
+  if (!LOCAL_SERVICE_AUTH_BOUNDARIES.includes(value.boundary as LocalServiceAuthBoundaryName)) {
+    issues.push(issue(`${path}.boundary`, "invalid_boundary", `must be one of: ${LOCAL_SERVICE_AUTH_BOUNDARIES.join(", ")}`));
+  }
+  if (value.loopbackOnly !== true) {
+    issues.push(issue(`${path}.loopbackOnly`, "invalid_boundary", "local service access must stay on loopback"));
+  }
+  if (value.failClosed !== true) {
+    issues.push(issue(`${path}.failClosed`, "invalid_boundary", "authentication failures must fail closed"));
+  }
+  if (!LOCAL_SERVICE_EXPOSURES.includes(value.exposes as LocalServiceExposure)) {
+    issues.push(issue(`${path}.exposes`, "invalid_exposes", "must expose only availability, summary or operation state"));
+  }
+  if (value.boundary === "loopback" && value.exposes === "operation") {
+    issues.push(issue(`${path}.exposes`, "invalid_exposes", "unauthenticated loopback access cannot expose operations"));
+  }
+}

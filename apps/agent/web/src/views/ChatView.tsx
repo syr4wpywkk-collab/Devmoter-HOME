@@ -89,6 +89,7 @@ export function ChatView({ status }: { status: Status | null }) {
     if (defaultMode) modeTouched.current = true;
   }, [defaultMode]);
   const [inventory, setInventory] = useState<ModelInventory | null>(null);
+  const [inventoryFailed, setInventoryFailed] = useState(false);
   const [modelKey, setModelKey] = useState('');
   const [effort, setEffort] = useState('');
   const [draft, setDraft] = useState(() => sessionStorage.getItem(DRAFT_KEY) ?? '');
@@ -141,8 +142,9 @@ export function ChatView({ status }: { status: Status | null }) {
     api.modes().then(setModes).catch(() => {});
     api.models().then((inv) => {
       setInventory(inv);
+      setInventoryFailed(false);
       if (inv.current.model) setModelKey(`${inv.current.provider}::${inv.current.model}`);
-    }).catch(() => {});
+    }).catch(() => setInventoryFailed(true));
   }, []);
   useEffect(() => {
     const id = setTimeout(() => loadSessions(query), 200);
@@ -462,6 +464,11 @@ export function ChatView({ status }: { status: Status | null }) {
                 ))}
               </select>
             </label>
+            {inventoryFailed
+              ? <span className="pill danger">{t('chat.modelsError')}</span>
+              : inventory && inventory.models.length === 0
+                ? <span className="pill muted">{t('chat.modelUnavailable')}</span>
+                : null}
             <label title={selectedModel?.reasoning ? '' : t('chat.reasoningUnsupported')}>
               <span className="sr-only">{t('chat.reasoning')}</span>
               <select aria-label={t('chat.reasoning')} value={effort} onChange={(e) => setEffort(e.target.value)} disabled={!selectedModel?.reasoning || !caps?.reasoningOptions}>

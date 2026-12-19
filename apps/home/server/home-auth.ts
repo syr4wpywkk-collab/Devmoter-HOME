@@ -1,10 +1,11 @@
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { isJsonRequest, matchesHomeBrowserOrigin } from "./public-origin.ts";
 import { createHash, randomBytes } from "node:crypto";
-import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, HOME_API_PREFIX, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
+import { DETECTION_DISPOSITIONS, DETECTION_MAX_DAYS, DETECTION_MAX_REASON, type DetectionChange, type DetectionDisposition, type DetectionFinding, type DetectionMark, type DetectionScanRecord, type HomeAuthMode, type HomeDetection, type HomeAuthSession, type HomeAuthStatus, type HomeLoginActivity, type HomePasskey, type HomePermissionChange, type HomePermissionFinding, type HomePermissionGrant, type HomePermissions, type HomeTrustedDevice, type HomeVaultLease, type HomeVaultSecret, type HomeVaultStatus, VAULT_CATEGORIES, type VaultCategory } from "@devmoter/contracts";
 import { sendJson } from "./http.ts";
 import { parseLoopbackUrl } from "./loopback.ts";
 import { ConfigError, HOME_AUTH_ENV } from "./config.ts";
+import { HOME_DEVICE_MAX_AGE_S, HOME_TRUSTED_MAX_AGE_S, homeCookieHeader, homeSessionMaxAge } from "./session-policy.ts";
 import { parseFinding, readCapped, readToken, SECURITY_URL_ENV } from "./security-agent.ts";
 
 export { HOME_AUTH_ENV };
@@ -12,8 +13,6 @@ export const SESSION_COOKIE = "devmoter_home_session";
 export const DEVICE_COOKIE = "devmoter_home_device";
 export const TRUSTED_COOKIE = "devmoter_home_trusted";
 const MAX_BODY = 4 * 1024;
-const DEVICE_MAX_AGE_S = 400 * 24 * 60 * 60;
-const TRUSTED_MAX_AGE_S = 30 * 24 * 60 * 60;
 const TOKEN = /^dsasess_[A-Za-z0-9_-]{16,128}$/;
 const DEVICE = /^home-[A-Za-z0-9_-]{16,59}$/;
 const TRUSTED = /^dsadev_[0-9a-f]{64}$/;
@@ -294,9 +293,9 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const v = cookies(req).get(TRUSTED_COOKIE);
     return v && TRUSTED.test(v) ? v : null;
   };
-  const secure = (req: IncomingMessage) => (req.headers["x-forwarded-proto"] === "https" ? "; Secure" : "");
+  const secure = (req: IncomingMessage) => req.headers["x-forwarded-proto"] === "https";
   const cookie = (req: IncomingMessage, name: string, value: string, maxAge: number) =>
-    `${name}=${value}; Path=${HOME_API_PREFIX}/; HttpOnly; SameSite=Strict; Max-Age=${maxAge}${secure(req)}`;
+    homeCookieHeader(name, value, maxAge, secure(req));
 
   async function current(req: IncomingMessage): Promise<{ session: HomeAuthSession; failed: number | null } | "none" | "unavailable"> {
     const token = sessionToken(req);
@@ -377,12 +376,12 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
     const token = body.token;
     const session = parseSession(body.session, device);
     if (typeof token !== "string" || !TOKEN.test(token) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
-    const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
-    const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, DEVICE_MAX_AGE_S)];
+    const maxAge = homeSessionMaxAge(session.expiresAt);
+    const set = [cookie(req, SESSION_COOKIE, token, maxAge), cookie(req, DEVICE_COOKIE, device, HOME_DEVICE_MAX_AGE_S)];
     const issued = body.device_token;
-    if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, TRUSTED_MAX_AGE_S));
+    if (typeof issued === "string" && TRUSTED.test(issued)) set.push(cookie(req, TRUSTED_COOKIE, issued, HOME_TRUSTED_MAX_AGE_S));
     // Clear same-name cookies a HOME elsewhere on this host left at Path=/.
-    for (const name of [SESSION_COOKIE, DEVICE_COOKIE]) set.push(`${name}=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0${secure(req)}`);
+    for (const name of [SESSION_COOKIE, DEVICE_COOKIE]) set.push(homeCookieHeader(name, "", 0, secure(req), "/"));
     res.setHeader("Set-Cookie", set);
     sendJson(res, 200, { session });
   }
@@ -400,7 +399,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         const r = await agent("POST", "/v1/auth/rotate", token, "{}", true, deviceId(req));
         const next = r !== "not-connected" && r.status === 200 ? r.body.token : undefined;
         if (typeof next === "string" && TOKEN.test(next)) {
-          const maxAge = Math.max(0, Math.floor((Date.parse(st.session.expiresAt) - Date.now()) / 1000));
+          const maxAge = homeSessionMaxAge(st.session.expiresAt);
           res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, next, maxAge));
         }
       }
@@ -554,7 +553,7 @@ export function createHomeAuth(env: NodeJS.ProcessEnv, fetcher: AuthFetcher = (u
         const next = reply.body.token;
         const session = parseSession(reply.body.session, device);
         if (typeof next !== "string" || !TOKEN.test(next) || !session) return sendJson(res, 503, { error: "agent-unreachable" });
-        const maxAge = Math.max(0, Math.floor((Date.parse(session.expiresAt) - Date.now()) / 1000));
+        const maxAge = homeSessionMaxAge(session.expiresAt);
         res.setHeader("Set-Cookie", cookie(req, SESSION_COOKIE, next, maxAge));
         return sendJson(res, 200, { enabled: true, revoked: Number(reply.body.revoked) || 0, session });
       }

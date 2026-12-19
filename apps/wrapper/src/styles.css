@@ -50,6 +50,10 @@ h3 { font-size: 14px; margin: var(--s4) 0 var(--s2); color: var(--text-muted); f
 .sidebar a:hover { color: var(--text); background: var(--raised); }
 .sidebar a[aria-current="page"] { color: var(--text); border-left-color: var(--accent); background: var(--raised); font-weight: 600; }
 .count { font-family: var(--font-mono); font-size: 12px; color: var(--warn); }
+.nav-meta { display: inline-flex; align-items: center; gap: var(--s2); }
+.nav-status { font-size: 11px; color: var(--text-muted); border-left: 2px solid var(--border-subtle); padding-left: var(--s1); white-space: nowrap; }
+.nav-status-host-only { border-left-color: var(--warn); }
+.nav-status-planned { border-left-color: var(--text-muted); }
 
 .content { padding: var(--s8); max-width: 1280px; width: 100%; min-width: 0; }
 .page-header { margin-bottom: var(--s6); }

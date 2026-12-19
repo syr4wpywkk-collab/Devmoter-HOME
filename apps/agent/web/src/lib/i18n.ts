@@ -3,11 +3,12 @@ import { createContext, useContext } from 'react';
 export type Lang = 'ja' | 'en';
 
 const ja = {
-  'app.title': 'DevMoter Agent', 'app.home': 'HOME に戻る', 'app.mockEngine': 'デモエンジン（モデル未接続）',
+  'app.title': 'DevMoter Agent', 'app.home': 'HOME に戻る', 'app.homeUnset': 'HOME の場所が未設定', 'app.mockEngine': 'デモエンジン（モデル未接続）',
   'nav.chat': 'チャット', 'nav.agents': 'エージェント', 'nav.tasks': 'タスク', 'nav.automations': '自動化', 'nav.memory': 'メモリ',
   'nav.skills': 'スキル', 'nav.tools': 'ツール', 'nav.mcp': 'MCP', 'nav.projects': 'プロジェクト', 'nav.models': 'モデル',
   'nav.activity': 'アクティビティ', 'nav.security': 'セキュリティ', 'nav.settings': '設定',
-  'status.online': 'エンジン接続中', 'status.offline': 'エンジン未接続', 'status.degraded': 'エンジン認証エラー',
+  'status.online': 'エンジン接続中', 'status.demo': 'デモエンジン（実エンジン未接続）', 'status.offline': 'エンジン未接続', 'status.degraded': 'エンジン認証エラー',
+  'status.unknown': '状態未取得（サーバー応答なし）',
   'status.notConnected': '未接続', 'status.notConnectedBody': 'この画面はまだエンジンに接続されていません。今後のフェーズで実装予定です。',
   'status.readOnly': '読み取り専用', 'status.planned': '予定',
   'login.title': 'DevMoter Agent にサインイン', 'login.body': 'サーバーのデータフォルダにある access-token の値を入力してください。', 'login.token': 'アクセストークン', 'login.submit': 'サインイン', 'login.error': 'トークンが正しくありません',
@@ -17,6 +18,7 @@ const ja = {
   'chat.mode': 'モード', 'chat.model': 'モデル', 'chat.reasoning': '推論', 'chat.reasoningDefault': '既定', 'chat.reasoningUnsupported': 'このモデルは推論設定に未対応',
   'chat.tokens': 'トークン', 'chat.cost': '推定コスト', 'chat.costUnknown': '料金情報なし', 'chat.context': 'コンテキスト', 'chat.contextUnknown': '不明',
   'chat.external': '外部AI', 'chat.externalBlocked': '外部AIへの送信は設定でオフになっています',
+  'chat.modelsError': 'モデル一覧を取得できません。', 'chat.modelUnavailable': '利用可能なモデルがありません。',
   'run.running': '実行中', 'run.waiting': '承認待ち', 'run.stopping': '停止中', 'run.completed': '完了', 'run.failed': '失敗', 'run.cancelled': '停止しました',
   'tool.running': '実行中', 'tool.ok': '完了', 'tool.failed': '失敗', 'subagent': 'サブエージェント', 'reasoning.summary': '推論の要約',
   'approval.title': '承認が必要です', 'approval.once': '今回だけ許可', 'approval.session': 'このセッションで許可', 'approval.always': '常に許可', 'approval.deny': '拒否', 'approval.byPolicy': 'ポリシーにより自動拒否',
@@ -33,17 +35,26 @@ const ja = {
   'activity.empty': 'まだアクティビティはありません',
   'tasks.empty': '実行中または最近のタスクはありません', 'tasks.run': '実行', 'tasks.mode': 'モード', 'tasks.status': '状態', 'tasks.started': '開始', 'tasks.tokens': 'トークン', 'tasks.pending': '保留',
   'common.loading': '読み込み中…', 'common.error': 'エラー', 'common.retry': '再試行', 'common.close': '閉じる', 'common.save': '保存', 'common.yes': 'はい', 'common.no': 'いいえ',
+  'common.add': '追加', 'common.delete': '削除',
+  'projects.name': 'プロジェクト名', 'projects.path': '作業領域の絶対パス', 'projects.empty': 'プロジェクトはまだありません。', 'projects.archived': 'アーカイブ済み',
+  'memory.text': '記憶する内容（秘密情報は書かないでください）', 'memory.empty': '記憶はまだありません。',
+  'memoryScope.none': 'なし', 'memoryScope.agent': 'エージェント', 'memoryScope.project': 'プロジェクト',
+  'mcp.name': 'MCP サーバー名', 'mcp.url': 'サーバー URL', 'mcp.envKeys': '環境変数名（カンマ区切り・値は保存しない）', 'mcp.empty': 'MCP サーバーはまだありません。',
+  'mcp.enabled': '有効', 'mcp.disabled': '無効', 'mcp.note': '保存するのは設定だけで、接続確認はまだ行いません。',
+  'agents.name': 'エージェント名', 'agents.role': '役割', 'agents.project': 'プロジェクト', 'agents.memoryScope': 'メモリ範囲', 'agents.empty': 'エージェントはまだありません。',
+  'role.assistant': 'アシスタント', 'role.coder': 'コーディング', 'role.reviewer': 'レビュー', 'role.researcher': '調査', 'role.planner': '計画',
   'shortcut.newChat': '新しいチャット', 'shortcut.search': 'セッション検索', 'shortcut.stop': '実行を停止', 'shortcut.send': '送信', 'shortcut.sidebar': 'サイドバー切替',
 };
 
 type Key = keyof typeof ja;
 
 const en: Record<Key, string> = {
-  'app.title': 'DevMoter Agent', 'app.home': 'Back to HOME', 'app.mockEngine': 'Demo engine (no model)',
+  'app.title': 'DevMoter Agent', 'app.home': 'Back to HOME', 'app.homeUnset': 'HOME location not configured', 'app.mockEngine': 'Demo engine (no model)',
   'nav.chat': 'Chat', 'nav.agents': 'Agents', 'nav.tasks': 'Tasks', 'nav.automations': 'Automations', 'nav.memory': 'Memory',
   'nav.skills': 'Skills', 'nav.tools': 'Tools', 'nav.mcp': 'MCP', 'nav.projects': 'Projects', 'nav.models': 'Models',
   'nav.activity': 'Activity', 'nav.security': 'Security', 'nav.settings': 'Settings',
-  'status.online': 'Engine connected', 'status.offline': 'Engine offline', 'status.degraded': 'Engine auth error',
+  'status.online': 'Engine connected', 'status.demo': 'Demo engine (no real engine)', 'status.offline': 'Engine offline', 'status.degraded': 'Engine auth error',
+  'status.unknown': 'Status unknown (no server response)',
   'status.notConnected': 'Not connected', 'status.notConnectedBody': 'This screen is not connected to the engine yet. It is planned for a later phase.',
   'status.readOnly': 'Read-only', 'status.planned': 'Planned',
   'login.title': 'Sign in to DevMoter Agent', 'login.body': 'Enter the access-token value from the server data folder.', 'login.token': 'Access token', 'login.submit': 'Sign in', 'login.error': 'Token is not valid',
@@ -53,6 +64,7 @@ const en: Record<Key, string> = {
   'chat.mode': 'Mode', 'chat.model': 'Model', 'chat.reasoning': 'Reasoning', 'chat.reasoningDefault': 'Default', 'chat.reasoningUnsupported': 'This model has no reasoning options',
   'chat.tokens': 'Tokens', 'chat.cost': 'Est. cost', 'chat.costUnknown': 'No pricing', 'chat.context': 'Context', 'chat.contextUnknown': 'unknown',
   'chat.external': 'External AI', 'chat.externalBlocked': 'Sending to external AI is turned off in Settings',
+  'chat.modelsError': 'The model list could not be loaded.', 'chat.modelUnavailable': 'No models are available.',
   'run.running': 'Running', 'run.waiting': 'Waiting for approval', 'run.stopping': 'Stopping', 'run.completed': 'Done', 'run.failed': 'Failed', 'run.cancelled': 'Stopped',
   'tool.running': 'running', 'tool.ok': 'done', 'tool.failed': 'failed', 'subagent': 'Sub-agent', 'reasoning.summary': 'Reasoning summary',
   'approval.title': 'Approval needed', 'approval.once': 'Allow once', 'approval.session': 'Allow for session', 'approval.always': 'Always allow', 'approval.deny': 'Deny', 'approval.byPolicy': 'Denied by policy',
@@ -69,6 +81,14 @@ const en: Record<Key, string> = {
   'activity.empty': 'No activity yet',
   'tasks.empty': 'No active or recent tasks', 'tasks.run': 'Run', 'tasks.mode': 'Mode', 'tasks.status': 'Status', 'tasks.started': 'Started', 'tasks.tokens': 'Tokens', 'tasks.pending': 'Pending',
   'common.loading': 'Loading…', 'common.error': 'Error', 'common.retry': 'Retry', 'common.close': 'Close', 'common.save': 'Save', 'common.yes': 'Yes', 'common.no': 'No',
+  'common.add': 'Add', 'common.delete': 'Delete',
+  'projects.name': 'Project name', 'projects.path': 'Absolute workspace path', 'projects.empty': 'No projects yet.', 'projects.archived': 'Archived',
+  'memory.text': 'What to remember (do not include secrets)', 'memory.empty': 'No memories yet.',
+  'memoryScope.none': 'None', 'memoryScope.agent': 'Agent', 'memoryScope.project': 'Project',
+  'mcp.name': 'MCP server name', 'mcp.url': 'Server URL', 'mcp.envKeys': 'Environment variable names (comma-separated, no values)', 'mcp.empty': 'No MCP servers yet.',
+  'mcp.enabled': 'Enabled', 'mcp.disabled': 'Disabled', 'mcp.note': 'Only the configuration is stored; connection checks are not performed yet.',
+  'agents.name': 'Agent name', 'agents.role': 'Role', 'agents.project': 'Project', 'agents.memoryScope': 'Memory scope', 'agents.empty': 'No agents yet.',
+  'role.assistant': 'Assistant', 'role.coder': 'Coding', 'role.reviewer': 'Reviewer', 'role.researcher': 'Research', 'role.planner': 'Planner',
   'shortcut.newChat': 'New chat', 'shortcut.search': 'Search sessions', 'shortcut.stop': 'Stop run', 'shortcut.send': 'Send', 'shortcut.sidebar': 'Toggle sidebar',
 };
 

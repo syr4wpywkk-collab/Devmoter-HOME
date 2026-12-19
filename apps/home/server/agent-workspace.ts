@@ -28,11 +28,13 @@ export function agentWorkspaceRoute(method: string, url: URL): { path: string; s
   const [a = "", b = "", c = ""] = parts;
   const n = parts.length;
   const get = method === "GET", post = method === "POST";
-  const staticReads = ["status", "modes", "settings", "sessions", "runs", "models", "skills", "jobs", "tools", "activity"];
+  const staticReads = ["status", "modes", "settings", "sessions", "runs", "models", "skills", "jobs", "tools", "activity", "projects", "memories", "mcp", "agents"];
+  const resources = ["projects", "memories", "mcp", "agents"];
   const allowed =
     (n === 1 && get && staticReads.includes(a)) ||
-    (n === 1 && post && (a === "sessions" || a === "runs")) ||
+    (n === 1 && post && (a === "sessions" || a === "runs" || resources.includes(a))) ||
     (n === 1 && method === "PUT" && a === "settings") ||
+    (n === 2 && resources.includes(a) && ["PATCH", "DELETE"].includes(method)) ||
     (n === 2 && a === "auth" && ((get && b === "status") || (post && ["login", "logout"].includes(b)))) ||
     (n === 2 && a === "sessions" && ["PATCH", "DELETE"].includes(method)) ||
     (n === 2 && a === "runs" && get) ||

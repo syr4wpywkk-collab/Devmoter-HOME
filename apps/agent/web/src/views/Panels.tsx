@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react';
-import { api, type AuditEntry, type Mode, type ModelInventory, type RunView, type NamedItem, type Status, type ToolsResponse } from '../lib/api';
+import { api, type AgentRole, type AuditEntry, type MemoryScope, type Mode, type ModelInventory, type RunView, type NamedItem, type Status, type ToolsResponse } from '../lib/api';
 import { useI18n, type TKey } from '../lib/i18n';
 import { applyTheme, loadTheme, type ThemePref } from '../lib/theme';
 
@@ -263,6 +263,294 @@ export function SecurityView({ status }: { status: Status | null }) {
       <section className="card">
         <h2>{t('security.denials')}</h2>
         <Loaded state={activity}>{(d) => <AuditTable rows={d.filter((r) => r.decision === 'deny')} />}</Loaded>
+      </section>
+    </div>
+  );
+}
+
+export function ProjectsView() {
+  const { t } = useI18n();
+  const state = useLoad(api.projects);
+  const [name, setName] = useState('');
+  const [workspacePath, setWorkspacePath] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const add = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.createProject({ name: name.trim(), workspacePath: workspacePath.trim() });
+      setName('');
+      setWorkspacePath('');
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await api.removeProject(id);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="panel">
+      <section className="card form">
+        <h2>{t('nav.projects')}</h2>
+        <label>{t('projects.name')}<input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></label>
+        <label>{t('projects.path')}<input value={workspacePath} onChange={(e) => setWorkspacePath(e.target.value)} maxLength={1024} placeholder="/home/owner/work/project" /></label>
+        <button className="btn primary" disabled={busy || !name.trim() || !workspacePath.trim()} onClick={() => void add()}>{t('common.add')}</button>
+        {err && <div className="banner error" role="alert">{err}</div>}
+      </section>
+      <section className="card">
+        <Loaded state={state}>
+          {(items) => items.length === 0 ? <p className="muted">{t('projects.empty')}</p> : (
+            <ul className="items">
+              {items.map((project) => (
+                <li key={project.id} className="row-card">
+                  <strong>{project.name}</strong>
+                  <code>{project.workspacePath}</code>
+                  {project.archived && <span className="pill muted">{t('projects.archived')}</span>}
+                  <button className="link" onClick={() => void remove(project.id)}>{t('common.delete')}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Loaded>
+      </section>
+    </div>
+  );
+}
+
+export function MemoryView() {
+  const { t } = useI18n();
+  const state = useLoad(api.memories);
+  const [text, setText] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const add = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.createMemory({ text: text.trim(), scope: 'agent', projectId: null });
+      setText('');
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await api.removeMemory(id);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="panel">
+      <section className="card form">
+        <h2>{t('nav.memory')}</h2>
+        <label>{t('memory.text')}<textarea value={text} onChange={(e) => setText(e.target.value)} maxLength={4000} rows={3} /></label>
+        <button className="btn primary" disabled={busy || !text.trim()} onClick={() => void add()}>{t('common.add')}</button>
+        {err && <div className="banner error" role="alert">{err}</div>}
+      </section>
+      <section className="card">
+        <Loaded state={state}>
+          {(items) => items.length === 0 ? <p className="muted">{t('memory.empty')}</p> : (
+            <ul className="items">
+              {items.map((memory) => (
+                <li key={memory.id} className="card">
+                  <p>{memory.text}</p>
+                  <p className="muted">
+                    <span className="pill">{t(`memoryScope.${memory.scope}` as TKey)}</span>
+                    {' '}{new Date(memory.updatedAt).toLocaleString()}
+                  </p>
+                  <button className="link" onClick={() => void remove(memory.id)}>{t('common.delete')}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Loaded>
+      </section>
+    </div>
+  );
+}
+
+export function McpView() {
+  const { t } = useI18n();
+  const state = useLoad(api.mcpServers);
+  const [name, setName] = useState('');
+  const [url, setUrl] = useState('');
+  const [envKeys, setEnvKeys] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const add = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      const keys = envKeys.split(',').map((key) => key.trim().toUpperCase()).filter(Boolean);
+      await api.createMcpServer({ name: name.trim(), url: url.trim(), ...(keys.length ? { envKeys: keys } : {}) });
+      setName('');
+      setUrl('');
+      setEnvKeys('');
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = async (id: string, enabled: boolean) => {
+    setErr(null);
+    try {
+      await api.setMcpEnabled(id, enabled);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await api.removeMcpServer(id);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="panel">
+      <section className="card form">
+        <h2>{t('nav.mcp')}</h2>
+        <label>{t('mcp.name')}<input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></label>
+        <label>{t('mcp.url')}<input value={url} onChange={(e) => setUrl(e.target.value)} maxLength={512} placeholder="https://mcp.example.com/mcp" /></label>
+        <label>{t('mcp.envKeys')}<input value={envKeys} onChange={(e) => setEnvKeys(e.target.value)} maxLength={400} placeholder="MCP_TOKEN" /></label>
+        <button className="btn primary" disabled={busy || !name.trim() || !url.trim()} onClick={() => void add()}>{t('common.add')}</button>
+        <p className="muted">{t('mcp.note')}</p>
+        {err && <div className="banner error" role="alert">{err}</div>}
+      </section>
+      <section className="card">
+        <Loaded state={state}>
+          {(items) => items.length === 0 ? <p className="muted">{t('mcp.empty')}</p> : (
+            <ul className="items">
+              {items.map((server) => (
+                <li key={server.id} className="row-card">
+                  <strong>{server.name}</strong>
+                  <code>{server.url}</code>
+                  <span className={`pill ${server.enabled ? 'ok' : 'muted'}`}>{server.enabled ? t('mcp.enabled') : t('mcp.disabled')}</span>
+                  {server.envKeys.length > 0 && <span className="muted">{server.envKeys.join(', ')}</span>}
+                  <button className="link" onClick={() => void toggle(server.id, !server.enabled)}>{server.enabled ? t('mcp.disabled') : t('mcp.enabled')}</button>
+                  <button className="link" onClick={() => void remove(server.id)}>{t('common.delete')}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Loaded>
+      </section>
+    </div>
+  );
+}
+
+export function AgentsView() {
+  const { t } = useI18n();
+  const state = useLoad(api.agents);
+  const projects = useLoad(api.projects);
+  const [name, setName] = useState('');
+  const [role, setRole] = useState<AgentRole>('assistant');
+  const [projectId, setProjectId] = useState('');
+  const [memoryScope, setMemoryScope] = useState<MemoryScope>('agent');
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState<string | null>(null);
+  const roles: AgentRole[] = ['assistant', 'coder', 'reviewer', 'researcher', 'planner'];
+  const scopes: MemoryScope[] = ['none', 'agent', 'project'];
+  const add = async () => {
+    setBusy(true);
+    setErr(null);
+    try {
+      await api.createAgent({
+        name: name.trim(),
+        role,
+        mode: 'chat',
+        projectId: projectId || null,
+        memoryScope: projectId ? memoryScope : 'agent',
+      });
+      setName('');
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+  const toggle = async (id: string, enabled: boolean) => {
+    setErr(null);
+    try {
+      await api.setAgentEnabled(id, enabled);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  const remove = async (id: string) => {
+    setErr(null);
+    try {
+      await api.removeAgent(id);
+      state.reload();
+    } catch (e) {
+      setErr((e as Error).message);
+    }
+  };
+  return (
+    <div className="panel">
+      <section className="card form">
+        <h2>{t('nav.agents')}</h2>
+        <label>{t('agents.name')}<input value={name} onChange={(e) => setName(e.target.value)} maxLength={120} /></label>
+        <label>{t('agents.role')}
+          <select value={role} onChange={(e) => setRole(e.target.value as AgentRole)}>
+            {roles.map((r) => <option key={r} value={r}>{t(`role.${r}` as TKey)}</option>)}
+          </select>
+        </label>
+        <label>{t('agents.project')}
+          <select value={projectId} onChange={(e) => setProjectId(e.target.value)}>
+            <option value="">{t('memoryScope.none')}</option>
+            {projects.data?.map((project) => <option key={project.id} value={project.id}>{project.name}</option>)}
+          </select>
+        </label>
+        <label>{t('agents.memoryScope')}
+          <select value={memoryScope} onChange={(e) => setMemoryScope(e.target.value as MemoryScope)}>
+            {scopes.map((scope) => <option key={scope} value={scope}>{t(`memoryScope.${scope}` as TKey)}</option>)}
+          </select>
+        </label>
+        <button className="btn primary" disabled={busy || !name.trim()} onClick={() => void add()}>{t('common.add')}</button>
+        {err && <div className="banner error" role="alert">{err}</div>}
+      </section>
+      <section className="card">
+        <Loaded state={state}>
+          {(items) => items.length === 0 ? <p className="muted">{t('agents.empty')}</p> : (
+            <ul className="items">
+              {items.map((agent) => (
+                <li key={agent.id} className="row-card">
+                  <strong>{agent.name}</strong>
+                  <span>{t(`role.${agent.role}` as TKey)}</span>
+                  <span>{t(`mode.${agent.mode}` as TKey)}</span>
+                  <span className="muted">{t(`memoryScope.${agent.memoryScope}` as TKey)}</span>
+                  <span className={`pill ${agent.enabled ? 'ok' : 'muted'}`}>{agent.enabled ? t('mcp.enabled') : t('mcp.disabled')}</span>
+                  <button className="link" onClick={() => void toggle(agent.id, !agent.enabled)}>{agent.enabled ? t('mcp.disabled') : t('mcp.enabled')}</button>
+                  <button className="link" onClick={() => void remove(agent.id)}>{t('common.delete')}</button>
+                </li>
+              ))}
+            </ul>
+          )}
+        </Loaded>
       </section>
     </div>
   );

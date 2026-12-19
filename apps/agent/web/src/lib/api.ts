@@ -20,6 +20,12 @@ export interface ToolsResponse { toolsets: { name: string; description: string |
 export interface NamedItem { name: string; description: string | null; enabled: boolean | null }
 export interface AuditEntry { at: number; kind: string; runId?: string; tool?: string; mode?: string; decision?: 'allow' | 'deny'; reason?: string }
 export interface RunView { runId: string; sessionId: string; mode: ModeId; status: string; startedAt: number; endedAt: number | null; inputTokens: number; outputTokens: number; pendingApprovals: number; pendingClarifications: number }
+export interface ProjectItem { id: string; name: string; workspacePath: string; archived: boolean; createdAt: string }
+export interface MemoryItem { id: string; text: string; scope: 'agent' | 'project'; projectId: string | null; createdAt: string; updatedAt: string }
+export interface McpServerItem { id: string; name: string; url: string; enabled: boolean; envKeys: string[]; createdAt: string }
+export type AgentRole = 'assistant' | 'coder' | 'reviewer' | 'researcher' | 'planner';
+export type MemoryScope = 'none' | 'agent' | 'project';
+export interface AgentProfile { id: string; name: string; role: AgentRole; mode: ModeId; model: string | null; projectId: string | null; memoryScope: MemoryScope; enabled: boolean; createdAt: string }
 
 export type AgentEvent =
   | { type: 'run.started'; runId: string; sessionId: string | null }
@@ -107,6 +113,20 @@ export const api = {
   activity: () => call<{ data: AuditEntry[] }>('/api/activity').then((r) => r.data),
   settings: () => call<Settings>('/api/settings'),
   saveSettings: (patch: Partial<Settings>) => call<Settings>('/api/settings', { method: 'PUT', body: JSON.stringify(patch) }),
+  projects: () => call<{ data: ProjectItem[] }>('/api/projects').then((r) => r.data),
+  createProject: (body: { name: string; workspacePath: string }) => post<ProjectItem>('/api/projects', body),
+  removeProject: (id: string) => call<{ ok: boolean }>(`/api/projects/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  memories: () => call<{ data: MemoryItem[] }>('/api/memories').then((r) => r.data),
+  createMemory: (body: { text: string; scope: 'agent' | 'project'; projectId?: string | null }) => post<MemoryItem>('/api/memories', body),
+  removeMemory: (id: string) => call<{ ok: boolean }>(`/api/memories/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  mcpServers: () => call<{ data: McpServerItem[] }>('/api/mcp').then((r) => r.data),
+  createMcpServer: (body: { name: string; url: string; envKeys?: string[] }) => post<McpServerItem>('/api/mcp', body),
+  setMcpEnabled: (id: string, enabled: boolean) => call<McpServerItem>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  removeMcpServer: (id: string) => call<{ ok: boolean }>(`/api/mcp/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  agents: () => call<{ data: AgentProfile[] }>('/api/agents').then((r) => r.data),
+  createAgent: (body: { name: string; role: AgentRole; mode: ModeId; projectId?: string | null; memoryScope?: MemoryScope }) => post<AgentProfile>('/api/agents', body),
+  setAgentEnabled: (id: string, enabled: boolean) => call<AgentProfile>(`/api/agents/${encodeURIComponent(id)}`, { method: 'PATCH', body: JSON.stringify({ enabled }) }),
+  removeAgent: (id: string) => call<{ ok: boolean }>(`/api/agents/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };
 
 /** Subscribe to a run's events; EventSource reconnects and resumes from the last id by itself. */

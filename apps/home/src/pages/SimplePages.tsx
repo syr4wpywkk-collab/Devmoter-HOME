@@ -168,6 +168,13 @@ export function SettingsPage({ preferences, update, auth, onAuthChanged }: { pre
         </fieldset>
         <p className="dm-muted">{t("settings.storageNote")}</p>
       </div>
+      {auth ? (
+        <div className="dm-card">
+          <h2>{t("settings.auth.title")}</h2>
+          <p>{auth.mode === "required" ? t("settings.auth.modeRequired") : t("settings.auth.modeOff")}</p>
+          {auth.mode === "required" ? null : <p className="dm-notice" role="status">{t("settings.auth.offWarning")}</p>}
+        </div>
+      ) : null}
       {auth ? <AuthCenter status={auth} onChanged={onAuthChanged} /> : null}
       {auth?.session ? <PermissionCenter /> : null}
       {auth?.session ? <VaultCenter /> : null}

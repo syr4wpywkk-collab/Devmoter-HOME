@@ -8,6 +8,7 @@ import { MockEngine } from './engines/mock.ts';
 import { createApp } from './http.ts';
 import { HttpSecurityAgent, UnconfiguredSecurityAgent, createHomeDelegationAuthorizer } from './policy/security.ts';
 import { RunSupervisor } from './runs.ts';
+import { ResourceStore } from './resources.ts';
 import { SettingsStore } from './settings.ts';
 
 const config = loadConfig();
@@ -23,6 +24,7 @@ const app = createApp({
   security,
   audit,
   settings: new SettingsStore(config.dataDir),
+  resources: new ResourceStore(config.dataDir),
   accessToken: config.accessToken,
   authorizeHomeDelegation: config.homeSso && config.securityAgentUrl ? createHomeDelegationAuthorizer(config.securityAgentUrl, config.homeSsoOwner) : undefined,
   allowedHosts: config.allowedHosts,

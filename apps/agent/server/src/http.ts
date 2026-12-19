@@ -10,6 +10,9 @@ import type { SecurityAuthorizer, HomeDelegationAuthorizer, HomeDelegatedIdentit
 import { PRODUCT_ADAPTERS, classifyTool } from './policy/tools.ts';
 import { RunError, isTerminal, type RunRecord, type RunSupervisor } from './runs.ts';
 import { Settings, type SettingsStore } from './settings.ts';
+import {
+  AgentPatch, MemoryPatch, McpPatch, NewAgent, NewMemory, NewMcp, NewProject, ProjectPatch, ResourceId, ResourceStore,
+} from './resources.ts';
 
 export const MODULE_VERSION = '0.1.0';
 
@@ -19,6 +22,8 @@ export interface AppDeps {
   security: SecurityAuthorizer;
   audit: AuditLog;
   settings: SettingsStore;
+  /** Local projects, memories, MCP servers and agent profiles (#390-#393). */
+  resources?: ResourceStore;
   accessToken: string;
   allowedHosts: string[];
   staticDir: string | null;
@@ -101,6 +106,17 @@ function runView(r: RunRecord) {
 
 export function createApp(deps: AppDeps): Server {
   const sessions = new Set<string>();
+  const resources = deps.resources ?? new ResourceStore(null);
+  // Fail closed: a management change must be auditable before it is applied.
+  const audited = (kind: string): void => {
+    if (!deps.audit.isAvailable()) throw new HttpError(503, 'audit_unavailable', 'Audit log is unavailable; changes are blocked until it recovers');
+    deps.audit.record({ kind });
+  };
+  const checkProject = (projectId: string | null | undefined): void => {
+    if (projectId !== null && projectId !== undefined && !resources.hasProject(projectId)) {
+      throw new HttpError(400, 'invalid_request', 'projectId must reference a project');
+    }
+  };
 
   const isAuthed = (req: IncomingMessage) => {
     const cookie = req.headers.cookie ?? '';
@@ -202,6 +218,109 @@ export function createApp(deps: AppDeps): Server {
       const patch = parse(Settings.partial().strict(), await body());
       deps.audit.record({ kind: 'settings.update', reason: Object.keys(patch).join(',') });
       return deps.settings.update(patch);
+    }],
+    ['GET', /^\/api\/projects$/, async () => ({ data: resources.listProjects() })],
+    ['POST', /^\/api\/projects$/, async ({ body }) => {
+      const input = parse(NewProject, await body());
+      audited('project.create');
+      return resources.createProject(input);
+    }],
+    ['PATCH', /^\/api\/projects\/([^/]+)$/, async ({ params, body }) => {
+      const id = parse(ResourceId, params[0]);
+      const patch = parse(ProjectPatch, await body());
+      if (!resources.hasProject(id)) throw new HttpError(404, 'not_found', 'No such project');
+      audited('project.update');
+      const updated = resources.updateProject(id, patch);
+      if (!updated) throw new HttpError(404, 'not_found', 'No such project');
+      return updated;
+    }],
+    ['DELETE', /^\/api\/projects\/([^/]+)$/, async ({ params }) => {
+      const id = parse(ResourceId, params[0]);
+      if (!resources.hasProject(id)) throw new HttpError(404, 'not_found', 'No such project');
+      audited('project.delete');
+      if (!resources.removeProject(id)) throw new HttpError(404, 'not_found', 'No such project');
+      return { ok: true };
+    }],
+    ['GET', /^\/api\/memories$/, async () => ({ data: resources.listMemories() })],
+    ['POST', /^\/api\/memories$/, async ({ body }) => {
+      const input = parse(NewMemory, await body());
+      if (input.scope === 'project' && !input.projectId) throw new HttpError(400, 'invalid_request', 'projectId is required for project-scoped memory');
+      checkProject(input.projectId);
+      audited('memory.create');
+      return resources.createMemory(input);
+    }],
+    ['PATCH', /^\/api\/memories\/([^/]+)$/, async ({ params, body }) => {
+      const id = parse(ResourceId, params[0]);
+      const patch = parse(MemoryPatch, await body());
+      const current = resources.listMemories().find((memory) => memory.id === id);
+      if (!current) throw new HttpError(404, 'not_found', 'No such memory');
+      const scope = patch.scope ?? current.scope;
+      const projectId = patch.projectId !== undefined ? patch.projectId : current.projectId;
+      if (scope === 'project' && !projectId) throw new HttpError(400, 'invalid_request', 'projectId is required for project-scoped memory');
+      checkProject(projectId);
+      const normalized = scope === 'project' ? patch : { ...patch, projectId: patch.projectId === undefined ? null : patch.projectId };
+      audited('memory.update');
+      const updated = resources.updateMemory(id, normalized);
+      if (!updated) throw new HttpError(404, 'not_found', 'No such memory');
+      return updated;
+    }],
+    ['DELETE', /^\/api\/memories\/([^/]+)$/, async ({ params }) => {
+      const id = parse(ResourceId, params[0]);
+      if (!resources.listMemories().some((memory) => memory.id === id)) throw new HttpError(404, 'not_found', 'No such memory');
+      audited('memory.delete');
+      if (!resources.removeMemory(id)) throw new HttpError(404, 'not_found', 'No such memory');
+      return { ok: true };
+    }],
+    ['GET', /^\/api\/mcp$/, async () => ({ data: resources.listMcpServers() })],
+    ['POST', /^\/api\/mcp$/, async ({ body }) => {
+      const input = parse(NewMcp, await body());
+      audited('mcp.create');
+      return resources.createMcpServer(input);
+    }],
+    ['PATCH', /^\/api\/mcp\/([^/]+)$/, async ({ params, body }) => {
+      const id = parse(ResourceId, params[0]);
+      const patch = parse(McpPatch, await body());
+      if (!resources.listMcpServers().some((server) => server.id === id)) throw new HttpError(404, 'not_found', 'No such MCP server');
+      audited('mcp.update');
+      const updated = resources.updateMcpServer(id, patch);
+      if (!updated) throw new HttpError(404, 'not_found', 'No such MCP server');
+      return updated;
+    }],
+    ['DELETE', /^\/api\/mcp\/([^/]+)$/, async ({ params }) => {
+      const id = parse(ResourceId, params[0]);
+      if (!resources.listMcpServers().some((server) => server.id === id)) throw new HttpError(404, 'not_found', 'No such MCP server');
+      audited('mcp.delete');
+      if (!resources.removeMcpServer(id)) throw new HttpError(404, 'not_found', 'No such MCP server');
+      return { ok: true };
+    }],
+    ['GET', /^\/api\/agents$/, async () => ({ data: resources.listAgents() })],
+    ['POST', /^\/api\/agents$/, async ({ body }) => {
+      const input = parse(NewAgent, await body());
+      checkProject(input.projectId);
+      if (input.memoryScope === 'project' && !input.projectId) throw new HttpError(400, 'invalid_request', 'projectId is required for project-scoped memory');
+      audited('agent.create');
+      return resources.createAgent(input);
+    }],
+    ['PATCH', /^\/api\/agents\/([^/]+)$/, async ({ params, body }) => {
+      const id = parse(ResourceId, params[0]);
+      const patch = parse(AgentPatch, await body());
+      const current = resources.listAgents().find((agent) => agent.id === id);
+      if (!current) throw new HttpError(404, 'not_found', 'No such agent');
+      const projectId = patch.projectId !== undefined ? patch.projectId : current.projectId;
+      const memoryScope = patch.memoryScope ?? current.memoryScope;
+      checkProject(projectId);
+      if (memoryScope === 'project' && !projectId) throw new HttpError(400, 'invalid_request', 'projectId is required for project-scoped memory');
+      audited('agent.update');
+      const updated = resources.updateAgent(id, patch);
+      if (!updated) throw new HttpError(404, 'not_found', 'No such agent');
+      return updated;
+    }],
+    ['DELETE', /^\/api\/agents\/([^/]+)$/, async ({ params }) => {
+      const id = parse(ResourceId, params[0]);
+      if (!resources.listAgents().some((agent) => agent.id === id)) throw new HttpError(404, 'not_found', 'No such agent');
+      audited('agent.delete');
+      if (!resources.removeAgent(id)) throw new HttpError(404, 'not_found', 'No such agent');
+      return { ok: true };
     }],
     ['GET', /^\/api\/sessions$/, async ({ url }) => ({ data: await deps.engine.listSessions(url.searchParams.get('q')?.slice(0, 200) || undefined) })],
     ['POST', /^\/api\/sessions$/, async ({ body }) => deps.engine.createSession(parse(CreateSession, await body()).title)],

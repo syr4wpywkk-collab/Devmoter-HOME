@@ -58,7 +58,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): AgentConfig {
     securityAgentUrl: env.DEVMOTER_SECURITY_AGENT_URL ? env.DEVMOTER_SECURITY_AGENT_URL.replace(/\/+$/, '') : null,
     securityAgentToken: loadSecurityToken(env),
     staticDir: env.DEVMOTER_AGENT_STATIC_DIR ?? null,
-    homeUrl: /^https?:\/\//.test(env.DEVMOTER_HOME_URL ?? '') ? env.DEVMOTER_HOME_URL! : 'http://127.0.0.1:5178/',
+    homeUrl: /^https?:\/\//.test(env.DEVMOTER_HOME_URL ?? '') ? env.DEVMOTER_HOME_URL! : 'http://127.0.0.1:8790/',
     allowedHosts: [`127.0.0.1:${port}`, `localhost:${port}`, `[::1]:${port}`, ...extraHosts],
   };
 }

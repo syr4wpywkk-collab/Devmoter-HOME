@@ -9,6 +9,7 @@ import { Analyzer } from "./pages/Analyzer.tsx";
 import { Architecture } from "./pages/Architecture.tsx";
 import { Planned, Backend, Databases, Builds, Deployments, ActivityPage, Settings } from "./pages/Lists.tsx";
 import { Security } from "./pages/Security.tsx";
+import { WRAPPER_NAV_STATUS_LABEL, wrapperNavStatus } from "./nav-status.ts";
 
 const NAV = [
   ["overview", "概要"], ["create", "アプリ作成"], ["apps", "アプリ一覧"], ["templates", "テンプレート"], ["analyzer", "サービス解析"],
@@ -59,6 +60,7 @@ export function App() {
   if (!boot || !host) return <main className="boot-error" aria-busy="true"><p>読み込み中…</p></main>;
   const shared: Shared = { boot, host, apps, refresh, go, selected: route.appId };
   const attention = apps.filter((a) => a.status === "awaiting-approval" || a.status === "needs-reapproval" || a.status === "quarantined").length;
+  const mounted = isHomeMounted();
 
   return (
     <div className="shell">
@@ -70,14 +72,20 @@ export function App() {
         </div>
         <nav aria-label="Wrapper">
           <ul>
-            {NAV.map(([id, label]) => (
-              <li key={id}>
-                <a href={`#/${id}`} aria-current={route.page === id ? "page" : undefined}>
-                  {label}
-                  {id === "apps" && attention > 0 && <span className="count" aria-label={`要対応 ${attention} 件`}>{attention}</span>}
-                </a>
-              </li>
-            ))}
+            {NAV.map(([id, label]) => {
+              const status = wrapperNavStatus(id, mounted);
+              return (
+                <li key={id}>
+                  <a href={`#/${id}`} aria-current={route.page === id ? "page" : undefined}>
+                    <span>{label}</span>
+                    <span className="nav-meta">
+                      {status !== "available" && <span className={`nav-status nav-status-${status}`}>{WRAPPER_NAV_STATUS_LABEL[status]}</span>}
+                      {id === "apps" && attention > 0 && <span className="count" aria-label={`要対応 ${attention} 件`}>{attention}</span>}
+                    </span>
+                  </a>
+                </li>
+              );
+            })}
           </ul>
         </nav>
       </aside>
